@@ -39,11 +39,12 @@ const consoleOrigin = (() => {
  */
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://checkout.razorpay.com`,
+  // static.cloudflareinsights.com: Cloudflare Web Analytics, injected by the proxy in production.
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://checkout.razorpay.com https://static.cloudflareinsights.com`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
-  `connect-src 'self' ${apiOrigin} ${consoleOrigin} https://api.razorpay.com${isDev ? " ws: http://localhost:*" : ""}`,
+  `connect-src 'self' ${apiOrigin} ${consoleOrigin} https://api.razorpay.com https://cloudflareinsights.com${isDev ? " ws: http://localhost:*" : ""}`,
   "frame-src https://checkout.razorpay.com https://api.razorpay.com",
   "frame-ancestors 'none'",
   "base-uri 'self'",
