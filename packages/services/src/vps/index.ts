@@ -5,4 +5,12 @@ export * from "./billing";
 export * from "./sshKeys";
 export * from "./admin";
 export * from "./jobs";
-export { DRIVERS, driverFor, simulatorAllowed, DriverError, type ConsoleAccess } from "./virt";
+export * from "./console";
+export {
+  DRIVERS,
+  driverFor,
+  simulatorAllowed,
+  DriverError,
+  type ConsoleAccess,
+  type SerialConsole,
+} from "./virt";

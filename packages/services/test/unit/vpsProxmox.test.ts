@@ -67,7 +67,7 @@ beforeAll(async () => {
       if (p === "/version") return send(200, { version: "9.1.2", release: "9.1" });
       if (p === "/nodes/pve1/status")
         return send(200, {
-          cpuinfo: { model: "AMD EPYC 7B13", cpus: 80, cores: 20, sockets: 2 },
+          cpuinfo: { model: "AMD EPYC 7B13", cpus: 80, cores: 40, sockets: 2 },
           memory: { total: 512 * 1024 ** 3, used: 100 * 1024 ** 3 },
           cpu: 0.25,
           loadavg: ["3.10", "2.9", "2.5"],
@@ -76,7 +76,7 @@ beforeAll(async () => {
         return send(200, { total: 3500 * 1024 ** 3, used: 800 * 1024 ** 3 });
       if (p === "/cluster/nextid") return send(200, "105");
       if ((m = p.match(/^\/nodes\/pve1\/tasks\/(.+)\/status$/))) {
-        const id = decodeURIComponent(m[1]);
+        const id = decodeURIComponent(m[1] ?? "");
         return send(200, {
           status: "stopped",
           exitstatus: failTask && id.includes(failTask) ? "clone failed: storage full" : "OK",
@@ -133,7 +133,7 @@ beforeAll(async () => {
           return send(200, upid("qmrollback", id));
         if ((m = rest.match(/^\/snapshot\/([^/]+)$/)) && call.method === "DELETE")
           return (
-            (vm.snapshots = vm.snapshots.filter((s) => s !== decodeURIComponent(m![1]))),
+            (vm.snapshots = vm.snapshots.filter((s) => s !== decodeURIComponent(m![1] ?? ""))),
             send(200, upid("qmdelsnapshot", id))
           );
         if (rest === "/firewall/rules" && call.method === "GET")
@@ -366,7 +366,7 @@ describe("ProxmoxDriver", () => {
       dport: "5432",
       source: "198.51.100.7/32",
     });
-    expect(vm.rules[2].dport).toBeUndefined();
+    expect(vm.rules[2]?.dport).toBeUndefined();
     const options = calls.filter((c) => c.path.endsWith("/firewall/options"));
     expect(Object.fromEntries(options.at(-1)!.form)).toEqual({
       enable: "1",

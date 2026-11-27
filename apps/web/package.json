@@ -2,7 +2,7 @@
   "name": "@inrent/web",
   "version": "0.1.0",
   "private": true,
-  "description": "INRENT web app \u2014 marketing site, docs, dashboard, playground and admin console.",
+  "description": "INRENT web app — marketing site, docs, dashboard, playground and admin console.",
   "type": "module",
   "scripts": {
     "dev": "next dev --port 3000",
@@ -20,6 +20,8 @@
     "@inrent/services": "workspace:*",
     "@opentelemetry/api": "^1.9.0",
     "@prisma/client": "6.19.3",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
     "better-auth": "1.7.7",
     "bullmq": "^5.61.0",
     "class-variance-authority": "^0.7.1",

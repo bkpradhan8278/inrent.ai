@@ -10,6 +10,7 @@ import {
   deleteInstance,
   deleteSshKey,
   instanceMetrics,
+  issueConsoleTicket,
   loadInstance,
   powerAction,
   reinstallInstance,
@@ -18,6 +19,7 @@ import {
   type MetricsRange,
   type PowerAction,
 } from "@inrent/services/vps";
+import { consoleGatewayUrl } from "@/lib/console";
 import { getWorkspace } from "@/lib/session";
 
 export type VpsResult<T = void> = { ok: true; data: T } | { ok: false; error: string };
@@ -71,4 +73,12 @@ export async function addSshKeyAction(input: { name: string; publicKey: string }
 
 export async function deleteSshKeyAction(id: string) {
   return run(({ userId, orgId, meta }) => deleteSshKey(userId, orgId, id, meta), ["/dashboard/vps/ssh-keys"]);
+}
+
+/** A 60-second, single-use websocket URL for the server's browser console (root access: compute:write). */
+export async function openConsoleAction(id: string) {
+  return run(async ({ userId, orgId, meta }) => {
+    const { ticket } = await issueConsoleTicket(userId, orgId, id, meta);
+    return { url: `${consoleGatewayUrl()}/v1/serial?t=${encodeURIComponent(ticket)}` };
+  }, []);
 }

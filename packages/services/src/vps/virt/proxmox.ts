@@ -9,11 +9,20 @@ import {
   type NodeInfo,
   type NodeRecord,
   type NodeUsage,
+  type SerialConsole,
   type VirtDriver,
   type VmSize,
   type VmSpec,
   type VmUsage,
 } from "./types";
+
+/**
+ * Connections to pinned Proxmox APIs. TLS session resumption is OFF: on a resumed session Node
+ * does not expose the peer certificate (getPeerCertificate() returns {}), so the fingerprint
+ * check below could not run. Every new connection therefore does a full, verifiable handshake;
+ * kept-alive sockets were verified when they were opened.
+ */
+const PINNED_AGENT = new https.Agent({ keepAlive: true, maxCachedSessions: 0 });
 
 /**
  * Proxmox VE driver (KVM/QEMU guests, cloud-init templates).
@@ -106,7 +115,7 @@ export class ProxmoxDriver implements VirtDriver {
               : {}),
           },
           // With a pinned fingerprint we verify the certificate ourselves, below.
-          ...(isHttps && pin ? { rejectUnauthorized: false } : {}),
+          ...(isHttps && pin ? { rejectUnauthorized: false, agent: PINNED_AGENT } : {}),
         },
         (res) => {
           const chunks: Buffer[] = [];
@@ -212,7 +221,8 @@ export class ProxmoxDriver implements VirtDriver {
     ]);
     return {
       cpuModel: status.cpuinfo.model,
-      cpuCores: status.cpuinfo.cores * status.cpuinfo.sockets,
+      // Proxmox reports `cores` as the total physical cores across all sockets (verified on a 2× Xeon Gold 6138: cores 40, sockets 2, cpus 80).
+      cpuCores: status.cpuinfo.cores,
       cpuThreads: status.cpuinfo.cpus,
       ramMb: Math.floor(status.memory.total / 1024 / 1024),
       diskGb: Math.floor(storage.total / 1024 ** 3),
@@ -524,6 +534,25 @@ export class ProxmoxDriver implements VirtDriver {
       port: Number(proxy.port),
       ticket: proxy.ticket,
       path: `/api2/json${this.n}/qemu/${ref}/vncwebsocket?port=${proxy.port}&vncticket=${encodeURIComponent(proxy.ticket)}`,
+    };
+  }
+
+  async serialConsole(ref: string): Promise<SerialConsole> {
+    // termproxy attaches to the VM's serial0 socket and returns a one-time ticket for the websocket.
+    const tp = await this.request<{ port: number | string; ticket: string; user: string }>(
+      "POST",
+      `${this.n}/qemu/${ref}/termproxy`,
+      { serial: "serial0" },
+    );
+    const wsBase = this.base.protocol === "https:" ? "wss:" : "ws:";
+    const port = this.base.port || (this.base.protocol === "https:" ? "8006" : "80");
+    return {
+      kind: "proxmox-termproxy",
+      url: `${wsBase}//${this.base.hostname}:${port}/api2/json${this.n}/qemu/${ref}/vncwebsocket?port=${tp.port}&vncticket=${encodeURIComponent(tp.ticket)}`,
+      headers: { authorization: `PVEAPIToken=${this.token}` },
+      tlsFingerprint: this.cfg.tlsFingerprint,
+      authLine: `${tp.user}:${tp.ticket}
+`,
     };
   }
 }

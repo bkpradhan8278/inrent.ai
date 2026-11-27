@@ -88,6 +88,24 @@ export type ConsoleAccess =
   | { kind: "simulated"; lines: string[] }
   | { kind: "unavailable"; reason: string };
 
+/**
+ * Everything the console gateway needs to open a VM's serial console. Server-side only: it holds
+ * the hypervisor credential and must never be sent to a browser.
+ */
+export type SerialConsole =
+  | {
+      kind: "proxmox-termproxy";
+      /** wss:// URL of Proxmox's vncwebsocket for this console session. */
+      url: string;
+      headers: Record<string, string>;
+      /** SHA-256 certificate fingerprint to pin (uppercase hex, no colons), if configured. */
+      tlsFingerprint?: string;
+      /** First message Proxmox expects on the socket: "<user>:<ticket>
+". */
+      authLine: string;
+    }
+  | { kind: "simulated"; hostname: string };
+
 export interface VirtDriver {
   readonly kind: VpsDriver;
   /** True when no real machine is affected by this driver's calls. */
@@ -117,6 +135,8 @@ export interface VirtDriver {
 
   applyFirewall(ref: string, enabled: boolean, rules: FirewallRule[]): Promise<void>;
   console(ref: string): Promise<ConsoleAccess>;
+  /** Opens a serial-console session (VMs need `serial0: socket`, which INRENT templates have). */
+  serialConsole(ref: string, hostname: string): Promise<SerialConsole>;
 }
 
 export class DriverError extends Error {

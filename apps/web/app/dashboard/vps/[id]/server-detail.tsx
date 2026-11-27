@@ -135,6 +135,11 @@ export function ServerDetail({
         </div>
         {canWrite ? (
           <div className="flex flex-wrap items-center gap-2">
+            <Button asChild size="sm" variant="secondary" className={cn(s.status !== "RUNNING" && "pointer-events-none opacity-50")}>
+              <Link href={`/dashboard/vps/${s.id}/console`} aria-disabled={s.status !== "RUNNING"} tabIndex={s.status !== "RUNNING" ? -1 : undefined}>
+                <Terminal /> Console
+              </Link>
+            </Button>
             {s.status === "STOPPED" ? (
               <Button size="sm" disabled={pending || busy} onClick={() => power("start")}>
                 <Power /> Power on
@@ -227,11 +232,23 @@ export function ServerDetail({
             )}
           </Section>
 
-          <Section title="Connect" description="Log in over SSH with your key or the root password shown when the server was created.">
+          <Section
+            title="Connect"
+            description="Log in over SSH with your key or the root password shown when the server was created."
+            actions={
+              canWrite && s.status === "RUNNING" ? (
+                <Button asChild size="sm" variant="secondary">
+                  <Link href={`/dashboard/vps/${s.id}/console`}>
+                    <Terminal /> Open console
+                  </Link>
+                </Button>
+              ) : null
+            }
+          >
             {sshCmd ? <PlainCode code={sshCmd} /> : <p className="text-sm text-fg-muted">The address appears once the server is created.</p>}
             <p className="mt-3 flex items-start gap-1.5 text-[12.5px] text-fg-subtle">
               <Terminal className="mt-0.5 size-3.5 shrink-0" />
-              The browser console is coming next. Until then, use SSH; the default firewall allows SSH (22), HTTP (80), HTTPS (443) and ping.
+              No SSH? The browser console works even when the network inside the server is broken. The default firewall allows SSH (22), HTTP (80), HTTPS (443) and ping.
             </p>
           </Section>
 

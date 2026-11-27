@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { prisma } from "@inrent/db";
 import {
   round1 as round,
+  type SerialConsole,
   type ConsoleAccess,
   type FirewallRule,
   type NodeInfo,
@@ -170,5 +171,9 @@ export class SimulatorDriver implements VirtDriver {
         "so there is no real machine to attach to. On a Proxmox node this opens the VM display.",
       ],
     };
+  }
+
+  async serialConsole(_ref: string, hostname: string): Promise<SerialConsole> {
+    return { kind: "simulated", hostname };
   }
 }

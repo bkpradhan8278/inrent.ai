@@ -34,4 +34,10 @@ ingress:
     service: http://127.0.0.1:3000
     originRequest:
       httpHostHeader: auth.inrent.ai
+  # Cloud VPS browser console gateway (apps/console). Websockets pass through the tunnel.
+  # Needs a DNS route: cloudflared tunnel route dns inrent-laptop console.inrent.ai
+  - hostname: console.inrent.ai
+    service: http://127.0.0.1:8380
+    originRequest:
+      httpHostHeader: console.inrent.ai
   - service: http_status:404

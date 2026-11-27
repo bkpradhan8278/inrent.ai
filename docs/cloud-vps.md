@@ -7,9 +7,9 @@ INRENT sells KVM virtual servers on its own hardware, in the same account and fr
 | Part | State |
 |---|---|
 | Ordering, placement, IP assignment, job queue, hourly billing from the wallet, suspension on an empty wallet, console pages, admin pages | **Working.** Exercised end to end in the browser against the simulator. |
-| Proxmox VE driver (`packages/services/src/vps/virt/proxmox.ts`) | **Implemented and tested against a protocol-level fake Proxmox API** (`packages/services/test/unit/vpsProxmox.test.ts`): request sequence, cloud-init encoding, task polling, failures, firewall order, snapshots, backups, deletion. **Not yet run against INRENT's own hardware.** Do the acceptance checklist below first. |
+| Proxmox VE driver (`packages/services/src/vps/virt/proxmox.ts`) | **Working on real hardware** (Lenovo SR650, Proxmox VE 9.2.2, 27 Nov 2026): node registration through a limited API token, provisioning from a cloud-init template, reinstall, console. Also covered by protocol-level tests (`vpsProxmox.test.ts`) and a real-TLS pinning test (`vpsProxmoxTls.test.ts`). Snapshots, backups and firewall enforcement still need the acceptance checklist below. |
 | Simulator driver | **Not real.** It creates no machines and returns synthetic metrics, so the platform can be developed without hardware. Everything on it is labelled *Simulated*, and it refuses to run in production unless `ALLOW_VPS_SIMULATOR=true` (staging only). |
-| Browser console | **Not built yet** (needs the console gateway below). Customers use SSH. |
+| Browser console | **Working.** Serial console in the browser (xterm.js) through the console gateway (`apps/console`); tested end to end on a real VM, including a root login. |
 | Snapshots, backups, firewall editing, resize in the console | Driver supports them; customer pages come next. |
 
 ## How it fits together
@@ -94,6 +94,7 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 5. **Plans**: set prices.
 6. Create a test server yourself (below), then switch the node to **Accepting**.
 7. Disable the `in-lab-1` region (development only; it does not exist in production unless seeded).
+8. **Turn on the Proxmox firewall at datacenter level** (Datacenter → Firewall → Options → Firewall: Yes). Until then the per-server rules INRENT writes (SSH, HTTP, HTTPS, ping) are stored but **not enforced**. Before switching it on, add datacenter rules that allow 8006 and 22 from your admin network and Tailscale (100.64.0.0/10), or you can lock yourself out of the host.
 
 ## 5. Acceptance checklist on the first real node
 
@@ -111,9 +112,21 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 
 Failures show with their error in **Admin → Cloud VPS → Jobs**.
 
-## 6. Browser console gateway (to build)
+## 6. Browser console
 
-Proxmox exposes a VM's screen through a VNC websocket that needs the control plane's credentials, so browsers cannot connect directly. A small gateway must accept a short-lived signed token issued by the console, open Proxmox's `vncwebsocket` with the stored API token, relay bytes both ways, and serve noVNC. Until then customers use SSH and staff use the Proxmox UI.
+```
+browser (xterm.js)  ──wss console.inrent.ai/v1/serial?t=<ticket>──►  apps/console  ──wss (API token, pinned TLS)──►  Proxmox termproxy  ──►  VM serial0
+```
+
+- The server page's **Console** button opens `app.inrent.ai/vps/<id>/console`. The page asks the web app for a **ticket** (server action, needs `compute:write` because a console is root access). A ticket is HMAC-signed, names the user, organization and server, lives **60 seconds** and works **once** (nonce stored in Redis).
+- The gateway accepts websockets only from INRENT origins, verifies and consumes the ticket, re-checks the permission and that the server is running, then opens Proxmox's `termproxy` on `serial0` with INRENT's own API token and relays bytes. The browser never sees the token or the hypervisor.
+- Only keystrokes, resize and keep-alive messages are passed on. Sessions close after 30 minutes without typing or 4 hours in total. Every session is in the audit log (`vps.console_ticket`, `vps.console_opened`, `vps.console_closed`).
+- Servers on simulator nodes get a pretend terminal so the flow can be tried without hardware.
+- It is a serial console: templates need `serial0: socket` (the template recipe above has it). Customers log in as root with the password shown at creation or after a reinstall.
+
+**Running it.** Development: `pnpm --filter @inrent/console dev` (port 8380; `pnpm dev` at the root starts it too). Production: run `apps/console` (`pnpm --filter @inrent/console build && node apps/console/dist/index.js`) next to the web app, route `console.inrent.ai` to it (already in `infrastructure/cloudflared/config.yml`; add the DNS route with `cloudflared tunnel route dns inrent-laptop console.inrent.ai`). It needs the same `.env` (database, Redis, `INTERNAL_SERVICE_SECRET`, `INRENT_ENCRYPTION_KEYS`, `NEXT_PUBLIC_ROOT_DOMAIN`).
+
+A graphical (VNC) console for images without a serial getty is a later addition; the driver already has `console()` for Proxmox `vncproxy`.
 
 ## 7. More nodes
 

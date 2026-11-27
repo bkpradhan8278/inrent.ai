@@ -23,6 +23,16 @@ const apiOrigin = (() => {
   }
 })();
 
+// Cloud VPS browser console gateway (apps/console); must match lib/console.ts.
+const consoleOrigin = (() => {
+  const fallback = isDev || !rootHost ? "ws://localhost:8380" : `wss://console.${rootHost}`;
+  try {
+    return new URL(process.env.NEXT_PUBLIC_CONSOLE_URL ?? fallback).origin.replace(/^http/, "ws");
+  } catch {
+    return fallback;
+  }
+})();
+
 /**
  * Content Security Policy. Scripts are limited to our origin (inline allowed for Next.js
  * bootstrapping; a nonce-based policy is a documented hardening step). Framing is denied.
@@ -33,7 +43,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
-  `connect-src 'self' ${apiOrigin} https://api.razorpay.com${isDev ? " ws: http://localhost:*" : ""}`,
+  `connect-src 'self' ${apiOrigin} ${consoleOrigin} https://api.razorpay.com${isDev ? " ws: http://localhost:*" : ""}`,
   "frame-src https://checkout.razorpay.com https://api.razorpay.com",
   "frame-ancestors 'none'",
   "base-uri 'self'",

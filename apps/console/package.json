@@ -1,0 +1,30 @@
+{
+  "name": "@inrent/console",
+  "version": "0.1.0",
+  "private": true,
+  "description": "INRENT console gateway — relays browser terminals to Cloud VPS serial consoles.",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src test",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@inrent/db": "workspace:*",
+    "@inrent/observability": "workspace:*",
+    "@inrent/services": "workspace:*",
+    "@prisma/client": "6.19.3",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@inrent/config": "workspace:*",
+    "@types/node": "^22.18.0",
+    "@types/ws": "^8.18.0",
+    "tsup": "^8.5.0",
+    "tsx": "^4.23.15",
+    "vitest": "^4.1.11"
+  }
+}
