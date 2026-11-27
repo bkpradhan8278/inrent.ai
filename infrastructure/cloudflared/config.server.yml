@@ -1,0 +1,32 @@
+# Cloudflare Tunnel for the server deployment (the `cloudflared` service in docker-compose.prod.yml).
+# Same tunnel as the laptop config, but services are reached on the compose network by name.
+# Credentials are mounted read-only from /etc/inrent/cloudflared on the host — never committed.
+tunnel: 959957bf-5988-4099-a1b6-c55e47b892b2
+credentials-file: /etc/cloudflared/creds/959957bf-5988-4099-a1b6-c55e47b892b2.json
+
+ingress:
+  - hostname: api.inrent.ai
+    service: http://gateway:8080
+    originRequest: { httpHostHeader: api.inrent.ai }
+  - hostname: console.inrent.ai
+    service: http://console:8380
+    originRequest: { httpHostHeader: console.inrent.ai }
+  - hostname: inrent.ai
+    service: http://web:3000
+    originRequest: { httpHostHeader: inrent.ai }
+  - hostname: www.inrent.ai
+    service: http://web:3000
+    originRequest: { httpHostHeader: www.inrent.ai }
+  - hostname: app.inrent.ai
+    service: http://web:3000
+    originRequest: { httpHostHeader: app.inrent.ai }
+  - hostname: admin.inrent.ai
+    service: http://web:3000
+    originRequest: { httpHostHeader: admin.inrent.ai }
+  - hostname: docs.inrent.ai
+    service: http://web:3000
+    originRequest: { httpHostHeader: docs.inrent.ai }
+  - hostname: auth.inrent.ai
+    service: http://web:3000
+    originRequest: { httpHostHeader: auth.inrent.ai }
+  - service: http_status:404

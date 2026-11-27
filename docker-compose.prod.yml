@@ -60,6 +60,9 @@ services:
   worker:
     environment:
       <<: [*prod-env, *provider-keys]
+  console:
+    environment:
+      <<: *prod-env
   web:
     build:
       args:
@@ -67,3 +70,16 @@ services:
     environment:
       # The web app shows each model's availability, which depends on whether a platform credential resolves.
       <<: [*prod-env, *provider-keys]
+
+  # Cloudflare Tunnel as a container (server deployment). Needs the tunnel credentials in
+  # /etc/inrent/cloudflared/ on the host (never in the repo). Enable with: --profile tunnel
+  cloudflared:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:2025.11.1
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--config", "/etc/cloudflared/config.yml", "run"]
+    volumes:
+      - ./infrastructure/cloudflared/config.server.yml:/etc/cloudflared/config.yml:ro
+      - /etc/inrent/cloudflared:/etc/cloudflared/creds:ro
+    depends_on:
+      web: { condition: service_healthy }
+    restart: unless-stopped

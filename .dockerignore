@@ -16,3 +16,6 @@
 sdks/python
 *.log
 .DS_Store
+# Editor/agent worktrees and local scratch never belong in an image
+.kilo
+.claude

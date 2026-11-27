@@ -94,6 +94,21 @@ services:
       redis: { condition: service_healthy }
     restart: unless-stopped
 
+  console:
+    build: { context: ., target: console }
+    image: inrent/console:local
+    init: true
+    environment:
+      <<: *app-env
+      CONSOLE_PORT: 8380
+      CONSOLE_HOST: 0.0.0.0
+      NEXT_PUBLIC_ROOT_DOMAIN: ${NEXT_PUBLIC_ROOT_DOMAIN:-}
+    ports: ["127.0.0.1:8380:8380"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
   web:
     build:
       context: .
