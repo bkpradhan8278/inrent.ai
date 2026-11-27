@@ -68,7 +68,7 @@ export const DASH_NAV: DashNavGroup[] = [
     title: "Compute",
     icon: Server,
     items: [
-      { label: "Cloud VPS", href: "/dashboard/vps", icon: Server, badge: "Soon" },
+      { label: "Cloud VPS", href: "/dashboard/vps", icon: Server },
       { label: "GPU Cloud", href: "/dashboard/gpu", icon: Cpu, badge: "Soon" },
     ],
   },
@@ -112,7 +112,7 @@ export interface CreateItem {
 /** The header's "Create" menu: the fastest way to start any product from anywhere. */
 export const CREATE_ITEMS: CreateItem[] = [
   { label: "API key", description: "Call any model with one key", href: "/dashboard/keys?create=1", icon: KeyRound },
-  { label: "Cloud VPS", description: "A Linux server with root access", href: "/dashboard/vps", icon: Server, soon: true },
+  { label: "Cloud VPS", description: "A Linux server with root access", href: "/dashboard/vps/new", icon: Server },
   { label: "GPU instance", description: "Train, fine-tune or serve models", href: "/dashboard/gpu", icon: Cpu, soon: true },
   { label: "Project", description: "Group keys and resources", href: "/dashboard/projects", icon: FolderKanban },
   { label: "Webhook", description: "Get events delivered to your URL", href: "/dashboard/webhooks", icon: Webhook },

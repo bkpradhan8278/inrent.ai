@@ -1,0 +1,174 @@
+import { createHash } from "node:crypto";
+import { prisma } from "@inrent/db";
+import {
+  round1 as round,
+  type ConsoleAccess,
+  type FirewallRule,
+  type NodeInfo,
+  type NodeRecord,
+  type NodeUsage,
+  type VirtDriver,
+  type VmSize,
+  type VmSpec,
+  type VmUsage,
+} from "./types";
+
+/**
+ * SIMULATOR — no real machine is created, started, stopped or destroyed by this driver.
+ *
+ * It lets the control plane be exercised end to end without hardware. Calls take a realistic
+ * amount of time, state transitions follow the same rules as a real hypervisor, and metrics are
+ * a deterministic function of the VM id and the clock (stable charts, not random noise). Rows
+ * written from this driver carry `simulated = true` and the UI labels them.
+ */
+const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const speed = () => Math.max(0.01, Number(process.env.SIMULATOR_SPEED ?? 1));
+
+/** Stable pseudo-random number in [0, 1) for a string. */
+function unit(seed: string): number {
+  return createHash("sha1").update(seed).digest().readUInt32BE(0) / 2 ** 32;
+}
+
+/** Smooth value in [0, 1): interpolates between per-bucket pseudo-random points. */
+function wave(seed: string, t: number, periodSeconds: number): number {
+  const x = t / 1000 / periodSeconds;
+  const i = Math.floor(x);
+  const f = x - i;
+  const a = unit(`${seed}:${i}`);
+  const b = unit(`${seed}:${i + 1}`);
+  const s = f * f * (3 - 2 * f);
+  return a + (b - a) * s;
+}
+
+export class SimulatorDriver implements VirtDriver {
+  readonly kind = "SIMULATOR" as const;
+  readonly simulated = true;
+
+  constructor(private node: NodeRecord) {}
+
+  async discover(): Promise<NodeInfo> {
+    // A simulated node has no hardware to read: it reports the specification it was registered with.
+    const cfg = this.node.driverConfig as { cpuModel?: string };
+    return {
+      cpuModel: cfg.cpuModel ?? "Simulated CPU",
+      cpuCores: this.node.cpuCores,
+      cpuThreads: this.node.cpuThreads || this.node.cpuCores,
+      ramMb: this.node.ramMb,
+      diskGb: this.node.diskGb,
+      version: "simulator",
+    };
+  }
+
+  async usage(): Promise<NodeUsage> {
+    const alloc = await prisma.vpsInstance.aggregate({
+      where: { nodeId: this.node.id, deletedAt: null, status: "RUNNING" },
+      _sum: { ramMb: true, diskGb: true, vcpu: true },
+    });
+    const ram = alloc._sum.ramMb ?? 0;
+    const disk = alloc._sum.diskGb ?? 0;
+    const vcpu = alloc._sum.vcpu ?? 0;
+    const now = Date.now();
+    const busy = 0.25 + 0.5 * wave(`node:${this.node.id}`, now, 600);
+    const threads = Math.max(1, this.node.cpuThreads || this.node.cpuCores);
+    const cpuPct = Math.min(96, 1.5 + (vcpu / threads) * 100 * busy * 0.35);
+    return {
+      cpuPct: round(cpuPct),
+      ramUsedMb: Math.round(2048 + ram * (0.45 + 0.2 * wave(`noderam:${this.node.id}`, now, 1800))),
+      diskUsedGb: Math.round(12 + disk * 0.3),
+      load1: round((cpuPct / 100) * threads),
+    };
+  }
+
+  async createVm(spec: VmSpec): Promise<{ ref: string }> {
+    await delay(4000 / speed());
+    return { ref: `sim-${spec.instanceId.slice(0, 8)}` };
+  }
+
+  async startVm(): Promise<void> {
+    await delay(1500 / speed());
+  }
+
+  async stopVm(_ref: string, force?: boolean): Promise<void> {
+    await delay((force ? 300 : 2000) / speed());
+  }
+
+  async rebootVm(): Promise<void> {
+    await delay(3000 / speed());
+  }
+
+  async deleteVm(): Promise<void> {
+    await delay(1200 / speed());
+  }
+
+  async reinstallVm(_ref: string, spec: VmSpec): Promise<{ ref: string }> {
+    await delay(5000 / speed());
+    return { ref: `sim-${spec.instanceId.slice(0, 8)}` };
+  }
+
+  async resizeVm(): Promise<void> {
+    await delay(1500 / speed());
+  }
+
+  async vmUsage(ref: string, _size: VmSize): Promise<VmUsage> {
+    const now = Date.now();
+    const base = 4 + 30 * unit(`${ref}:base`);
+    const cpu = base + 35 * wave(`${ref}:cpu`, now, 240) ** 2 + 6 * wave(`${ref}:cpu2`, now, 30);
+    const ram = 28 + 30 * unit(`${ref}:rambase`) + 12 * wave(`${ref}:ram`, now, 1800);
+    const ageDays = (now % (86_400_000 * 365)) / 86_400_000;
+    const disk = Math.min(92, 9 + 22 * unit(`${ref}:disk`) + (ageDays % 60) * 0.15);
+    const traffic = wave(`${ref}:net`, now, 120);
+    return {
+      state: "running",
+      cpuPct: round(Math.min(100, cpu)),
+      ramPct: round(Math.min(98, ram)),
+      diskPct: round(disk),
+      netInKbps: round(40 + 2400 * traffic ** 3),
+      netOutKbps: round(60 + 5200 * traffic ** 3),
+    };
+  }
+
+  async createSnapshot(ref: string, name: string): Promise<{ ref: string; sizeGb: number }> {
+    await delay(2500 / speed());
+    return { ref: `${ref}@${name}`, sizeGb: round(1.5 + 6 * unit(`${ref}:${name}`)) };
+  }
+
+  async restoreSnapshot(): Promise<void> {
+    await delay(3000 / speed());
+  }
+
+  async deleteSnapshot(): Promise<void> {
+    await delay(600 / speed());
+  }
+
+  async createBackup(ref: string): Promise<{ ref: string; sizeGb: number }> {
+    await delay(4000 / speed());
+    const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 12);
+    return { ref: `backup/${ref}-${stamp}`, sizeGb: round(2 + 8 * unit(`${ref}:${stamp}`)) };
+  }
+
+  async deleteBackup(): Promise<void> {
+    await delay(600 / speed());
+  }
+
+  async applyFirewall(_ref: string, _enabled: boolean, _rules: FirewallRule[]): Promise<void> {
+    await delay(500 / speed());
+  }
+
+  async console(ref: string): Promise<ConsoleAccess> {
+    return {
+      kind: "simulated",
+      lines: [
+        `[    0.000000] Linux version 6.8.0 (simulated guest ${ref})`,
+        "[    0.412815] KVM: paravirtualised clock detected",
+        "[    1.203441] virtio_net virtio0 ens18: renamed from eth0",
+        "[    2.118902] cloud-init[512]: Cloud-init v. 24.1 running init-local",
+        "[    4.730115] cloud-init[640]: Generating SSH host keys",
+        "[  OK  ] Started OpenBSD Secure Shell server.",
+        "[  OK  ] Reached target Multi-User System.",
+        "",
+        "This is a simulated console: the server runs on a node that uses the simulator driver,",
+        "so there is no real machine to attach to. On a Proxmox node this opens the VM display.",
+      ],
+    };
+  }
+}

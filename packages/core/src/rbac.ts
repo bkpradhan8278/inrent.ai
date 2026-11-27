@@ -31,6 +31,8 @@ export const ORG_PERMISSIONS = [
   "settings:write",
   "playground:use",
   "audit:read",
+  "compute:read",
+  "compute:write",
 ] as const;
 
 export type OrgPermission = (typeof ORG_PERMISSIONS)[number];
@@ -44,6 +46,7 @@ const READ_ONLY: OrgPermission[] = [
   "byok:read",
   "mcp:read",
   "agents:read",
+  "compute:read",
 ];
 
 const ROLE_PERMISSIONS: Record<MemberRole, ReadonlySet<OrgPermission>> = {
@@ -58,8 +61,9 @@ const ROLE_PERMISSIONS: Record<MemberRole, ReadonlySet<OrgPermission>> = {
     "mcp:write",
     "agents:write",
     "playground:use",
+    "compute:write",
   ]),
-  BILLING: new Set<OrgPermission>(["billing:read", "billing:manage", "usage:read", "projects:read", "audit:read"]),
+  BILLING: new Set<OrgPermission>(["billing:read", "billing:manage", "usage:read", "projects:read", "audit:read", "compute:read"]),
   VIEWER: new Set<OrgPermission>(READ_ONLY),
 };
 
@@ -102,6 +106,8 @@ export const ADMIN_PERMISSIONS = [
   "incidents:write",
   "gpu:read",
   "waitlist:read",
+  "compute:read",
+  "compute:write",
 ] as const;
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
@@ -111,8 +117,8 @@ const ADMIN_READ: AdminPermission[] = ADMIN_PERMISSIONS.filter((p) => p.endsWith
 const PLATFORM_ROLE_PERMISSIONS: Record<PlatformRole, ReadonlySet<AdminPermission>> = {
   USER: new Set(),
   READ_ONLY: new Set(ADMIN_READ),
-  DEVELOPER: new Set<AdminPermission>(["admin:access", "providers:read", "models:read", "health:read", "flags:read", "requests:read", "gpu:read"]),
-  SUPPORT: new Set<AdminPermission>(["admin:access", "users:read", "orgs:read", "requests:read", "tickets:read", "tickets:write", "health:read", "incidents:write", "waitlist:read"]),
+  DEVELOPER: new Set<AdminPermission>(["admin:access", "providers:read", "models:read", "health:read", "flags:read", "requests:read", "gpu:read", "compute:read"]),
+  SUPPORT: new Set<AdminPermission>(["admin:access", "users:read", "orgs:read", "requests:read", "tickets:read", "tickets:write", "health:read", "incidents:write", "waitlist:read", "compute:read"]),
   FINANCE: new Set<AdminPermission>(["admin:access", "orgs:read", "billing:read", "refunds:write", "revenue:read", "models:read", "providers:read"]),
   ADMIN: new Set(ADMIN_PERMISSIONS.filter((p) => p !== "admin:roles")),
   SUPER_ADMIN: new Set(ADMIN_PERMISSIONS),

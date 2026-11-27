@@ -14,7 +14,8 @@
     "./sms": "./src/sms.ts",
     "./queue": "./src/queue.ts",
     "./redis": "./src/redis.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./vps": "./src/vps/index.ts"
   },
   "scripts": {
     "test": "vitest run test/unit",

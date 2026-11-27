@@ -458,15 +458,96 @@ async function seedDemoUsage(organizationId: string, projectId: string) {
   await prisma.usageDaily.createMany({ data: [...byKey.values()], skipDuplicates: true });
 }
 
+// ── Cloud VPS ────────────────────────────────────────────────────────────────
+
+const VPS_IMAGES = [
+  { slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", version: "24.04", minDiskGb: 10 },
+  { slug: "ubuntu-22.04", name: "Ubuntu 22.04 LTS", family: "ubuntu", version: "22.04", minDiskGb: 10 },
+  { slug: "debian-13", name: "Debian 13", family: "debian", version: "13", minDiskGb: 10 },
+  { slug: "debian-12", name: "Debian 12", family: "debian", version: "12", minDiskGb: 10 },
+  { slug: "almalinux-9", name: "AlmaLinux 9", family: "almalinux", version: "9", minDiskGb: 10 },
+  { slug: "rocky-9", name: "Rocky Linux 9", family: "rocky", version: "9", minDiskGb: 10 },
+] as const;
+
+// Sizes only. Prices are an admin decision (Admin → Cloud VPS → Plans); a plan without a price
+// cannot be ordered. labCents is used by the development lab seed and nowhere else.
+const VPS_PLANS = [
+  { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramGb: 1, diskGb: 20, bandwidthTb: 1, tagline: "A sandbox, a bot, a staging box.", labCents: 400 },
+  { slug: "micro", name: "Micro", category: "SHARED", vcpu: 1, ramGb: 2, diskGb: 40, bandwidthTb: 2, tagline: "Small sites and personal projects.", labCents: 600 },
+  { slug: "small", name: "Small", category: "SHARED", vcpu: 2, ramGb: 4, diskGb: 60, bandwidthTb: 3, tagline: "Production apps with a database alongside.", labCents: 1200 },
+  { slug: "medium", name: "Medium", category: "SHARED", vcpu: 4, ramGb: 8, diskGb: 120, bandwidthTb: 5, tagline: "Busy APIs, CI runners, small clusters.", labCents: 2400 },
+  { slug: "large", name: "Large", category: "SHARED", vcpu: 6, ramGb: 16, diskGb: 200, bandwidthTb: 8, tagline: "Databases and memory-hungry services.", labCents: 4800 },
+  { slug: "xl", name: "XL", category: "SHARED", vcpu: 8, ramGb: 32, diskGb: 320, bandwidthTb: 12, tagline: "Analytics, search, inference on CPU.", labCents: 9600 },
+  { slug: "d2", name: "Dedicated 2", category: "DEDICATED", vcpu: 2, ramGb: 8, diskGb: 100, bandwidthTb: 5, tagline: "Two cores that are only yours.", labCents: 4200 },
+  { slug: "d4", name: "Dedicated 4", category: "DEDICATED", vcpu: 4, ramGb: 16, diskGb: 200, bandwidthTb: 8, tagline: "Predictable latency for databases.", labCents: 8400 },
+  { slug: "d8", name: "Dedicated 8", category: "DEDICATED", vcpu: 8, ramGb: 32, diskGb: 400, bandwidthTb: 12, tagline: "Build farms and heavy backends.", labCents: 16800 },
+] as const;
+
+async function seedVpsCatalog() {
+  for (const [i, img] of VPS_IMAGES.entries()) {
+    await prisma.vpsImage.upsert({ where: { slug: img.slug }, create: { ...img, sortOrder: i }, update: {} });
+  }
+  for (const [i, p] of VPS_PLANS.entries()) {
+    await prisma.vpsPlan.upsert({
+      where: { slug: p.slug },
+      create: { slug: p.slug, name: p.name, category: p.category, vcpu: p.vcpu, ramMb: p.ramGb * 1024, diskGb: p.diskGb, bandwidthGb: p.bandwidthTb * 1000, tagline: p.tagline, sortOrder: i },
+      update: {},
+    });
+  }
+}
+
+/**
+ * Development lab: a region whose only node is a SIMULATOR (no real machine), addresses from the
+ * documentation range 203.0.113.0/24 (never routed on the internet), every image mapped, and lab
+ * prices on plans that have none — so ordering can be tried end to end on a laptop.
+ */
+async function seedVpsLab() {
+  const region = await prisma.vpsRegion.upsert({
+    where: { slug: "in-lab-1" },
+    create: { slug: "in-lab-1", name: "India · Lab (simulated)", city: "Simulator", country: "IN", sortOrder: 99 },
+    update: {},
+  });
+  const node = await prisma.vpsNode.upsert({
+    where: { name: "lab-sim-01" },
+    create: {
+      regionId: region.id,
+      name: "lab-sim-01",
+      driver: "SIMULATOR",
+      status: "ONLINE",
+      cpuModel: "Simulated — 40 cores",
+      cpuCores: 40,
+      cpuThreads: 40,
+      ramMb: 65_536,
+      diskGb: 1000,
+      driverConfig: { cpuModel: "Simulated — 40 cores" },
+      notes: "SIMULATOR. Stands in for the first physical server until it is registered as a Proxmox node.",
+      lastSeenAt: new Date(),
+    },
+    update: {},
+  });
+  for (const img of await prisma.vpsImage.findMany()) {
+    await prisma.vpsNodeImage.upsert({ where: { nodeId_imageId: { nodeId: node.id, imageId: img.id } }, create: { nodeId: node.id, imageId: img.id, templateRef: "simulated" }, update: {} });
+  }
+  await prisma.vpsIpAddress.createMany({
+    data: Array.from({ length: 64 }, (_, i) => ({ regionId: region.id, address: `203.0.113.${i + 10}`, gateway: "203.0.113.1", prefixLen: 24 })),
+    skipDuplicates: true,
+  });
+  for (const p of VPS_PLANS) {
+    await prisma.vpsPlan.updateMany({ where: { slug: p.slug, priceMonthlyCents: null }, data: { priceMonthlyCents: p.labCents } });
+  }
+}
+
 async function main() {
   console.log(`Seeding INRENT (${env})…`);
   await seedPlans();
   await seedFlags();
   await seedCatalog();
   await seedGpuProviders();
+  await seedVpsCatalog();
   if (seedDemo) {
     await seedDevMocks();
     await seedDemoOrganization();
+    await seedVpsLab();
   }
   console.log("Seed complete.");
 }

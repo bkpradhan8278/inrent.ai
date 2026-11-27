@@ -5,6 +5,7 @@ import { sendTemplateEmail } from "@inrent/services/email";
 import { closeQueues, emailFromJob, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { closeRedis } from "@inrent/services/redis";
 import { getServerEnv } from "@inrent/services";
+import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, runVpsJob, sweepVpsBilling, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -61,6 +62,18 @@ const workers = [
       case "finops":
         await runFinOps(logger);
         break;
+      case "vps-metrics":
+        await collectVpsMetrics();
+        break;
+      case "vps-billing": {
+        const billed = await sweepVpsBilling();
+        const balances = await enforceVpsBalances();
+        if (billed.charged || balances.suspended || balances.resumed) logger.info({ ...balances, charged: billed.charged, totalNano: billed.totalNano.toString() }, "vps billing");
+        break;
+      }
+      case "vps-janitor":
+        await vpsJanitor();
+        break;
       default:
         logger.warn({ job: job.name }, "unknown maintenance job");
     }
@@ -78,6 +91,9 @@ async function schedule() {
   await maintenance.upsertJobScheduler("auto-recharge-sweep", every(5 * 60_000), { name: "auto-recharge-sweep" });
   await maintenance.upsertJobScheduler("retention", every(6 * 60 * 60_000), { name: "retention" });
   await maintenance.upsertJobScheduler("finops", every(60 * 60_000), { name: "finops" });
+  await maintenance.upsertJobScheduler("vps-metrics", every(30_000), { name: "vps-metrics" });
+  await maintenance.upsertJobScheduler("vps-billing", every(10 * 60_000), { name: "vps-billing" });
+  await maintenance.upsertJobScheduler("vps-janitor", every(60 * 60_000), { name: "vps-janitor" });
   await maintenance.close();
 }
 
@@ -88,12 +104,27 @@ schedule()
     process.exit(1);
   });
 
+/**
+ * Cloud VPS jobs live in Postgres (VpsJob), written in the same transaction as the order or the
+ * action, and are claimed with FOR UPDATE SKIP LOCKED. Each slot runs one job at a time.
+ */
 let stopping = false;
+const vpsSlots = Array.from({ length: Math.max(1, Number(process.env.VPS_WORKER_CONCURRENCY ?? 4)) }, async () => {
+  while (!stopping) {
+    const job = await claimVpsJob().catch((err: unknown) => {
+      logger.error({ err }, "cannot claim a VPS job");
+      return null;
+    });
+    if (job) await runVpsJob(job, (msg, extra) => logger.info(extra ?? {}, msg));
+    else await new Promise((r) => setTimeout(r, 1000));
+  }
+});
+
 async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
   logger.info({ signal }, "worker shutting down");
-  await Promise.allSettled(workers.map((w) => w.close()));
+  await Promise.allSettled([...workers.map((w) => w.close()), ...vpsSlots]);
   await Promise.allSettled([closeQueues(), closeRedis(), prisma.$disconnect(), reporter.flush()]);
   process.exit(0);
 }

@@ -1,32 +1,116 @@
-import { Camera, DatabaseBackup, Globe, KeyRound, Server, Shield, Terminal } from "lucide-react";
+import { FlaskConical, KeyRound, Plus, Server } from "lucide-react";
 import type { Metadata } from "next";
-import { ComingSoonProduct } from "@/components/dashboard/coming-soon";
+import { formatUsd } from "@inrent/core";
+import { listInstances, vpsSpendSummary } from "@inrent/services/vps";
+import { EmptyState, PageHeader, StatCard } from "@/components/dashboard/ui";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import Link from "@/components/ui/link";
+import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
+import { formatCents, formatRam, STATUS_LABEL, STATUS_VARIANT } from "@/components/vps/format";
+import { formatRelative } from "@/lib/format";
+import { requireOrgPermission } from "@/lib/session";
+import { LiveRefresh } from "./live-refresh";
 
 export const metadata: Metadata = { title: "Cloud VPS" };
 
-export default function VpsPage() {
+export default async function VpsPage() {
+  const ws = await requireOrgPermission("compute:read");
+  const [servers, spend] = await Promise.all([listInstances(ws.org.id), vpsSpendSummary(ws.org.id)]);
+  const canWrite = ws.can("compute:write");
+  const busy = servers.some((s) => s.pendingJob || s.status === "PROVISIONING" || s.status === "DELETING");
+
   return (
-    <ComingSoonProduct
-      icon={Server}
-      eyebrow="Compute · Cloud VPS"
-      title="Linux servers in under a minute"
-      description="KVM virtual servers with dedicated resources, root access and a public IPv4 address. Pick an image and a size, add your SSH key, and it's running."
-      steps={["Choose a region", "Choose an image", "Choose a size", "Add SSH key or password", "Review and create"]}
-      preview={[
-        { label: "Region", value: "India" },
-        { label: "Image", value: "Ubuntu 24.04 LTS" },
-        { label: "Size", value: "2 vCPU · 4 GB · 80 GB NVMe" },
-        { label: "Network", value: "1 public IPv4" },
-        { label: "Billing", value: "From your wallet" },
-      ]}
-      features={[
-        { icon: Terminal, title: "Full root access", body: "SSH in with your key. Ubuntu, Debian, AlmaLinux and Rocky images." },
-        { icon: Shield, title: "Cloud firewall", body: "Allow only the ports you need, changed in seconds from the console or API." },
-        { icon: Camera, title: "Snapshots", body: "Save a server's state before a risky change and roll back in one click." },
-        { icon: DatabaseBackup, title: "Automatic backups", body: "Scheduled backups kept off the server, restorable at any time." },
-        { icon: Globe, title: "Public IPv4", body: "Every server gets its own address, with reverse DNS." },
-        { icon: KeyRound, title: "Same keys and wallet", body: "Manage servers with your INRENT API key; usage comes out of the same balance as AI." },
-      ]}
-    />
+    <>
+      <LiveRefresh active={busy} />
+      <PageHeader
+        title="Cloud VPS"
+        description="Linux servers with root access and a public IPv4 address, paid by the hour from your wallet — never more than the monthly price."
+        actions={
+          <>
+            <Button asChild variant="secondary" size="sm">
+              <Link href="/dashboard/vps/ssh-keys">
+                <KeyRound /> SSH keys
+              </Link>
+            </Button>
+            {canWrite ? (
+              <Button asChild size="sm">
+                <Link href="/dashboard/vps/new">
+                  <Plus /> Create server
+                </Link>
+              </Button>
+            ) : null}
+          </>
+        }
+      />
+
+      <div className="mb-6 grid gap-3 sm:grid-cols-3">
+        <StatCard label="Servers" value={servers.length} hint={`${servers.filter((s) => s.status === "RUNNING").length} running`} icon={Server} />
+        <StatCard label="Spent this month" value={formatUsd(spend.monthToDateNano)} hint="From your wallet, alongside AI usage" tone="accent" />
+        <StatCard label="Monthly run-rate" value={formatCents(spend.monthlyRunRateCents)} hint="If every server keeps running all month" />
+      </div>
+
+      {servers.length === 0 ? (
+        <EmptyState
+          icon={Server}
+          title="No servers yet"
+          description="Create a server in under a minute: pick a region, an image and a size. It is paid from the same wallet as your AI usage."
+          action={
+            canWrite ? (
+              <Button asChild>
+                <Link href="/dashboard/vps/new">
+                  <Plus /> Create your first server
+                </Link>
+              </Button>
+            ) : null
+          }
+        />
+      ) : (
+        <div className="panel overflow-hidden rounded-xl">
+          <Table>
+            <THead>
+              <TR>
+                <TH>Name</TH>
+                <TH>Status</TH>
+                <TH>IPv4</TH>
+                <TH className="hidden md:table-cell">Region</TH>
+                <TH className="hidden lg:table-cell">Size</TH>
+                <TH className="text-right">Monthly</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {servers.map((s) => (
+                <TR key={s.id} className="relative hover:bg-surface-2/60">
+                  <TD>
+                    <Link href={`/dashboard/vps/${s.id}`} className="font-medium text-fg after:absolute after:inset-0 hover:text-accent">
+                      {s.name}
+                    </Link>
+                    <div className="text-[12px] text-fg-subtle">
+                      {s.image.name} · created {formatRelative(s.createdAt)}
+                    </div>
+                  </TD>
+                  <TD>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={STATUS_VARIANT[s.status] ?? "neutral"}>{s.pendingJob && s.status !== "PROVISIONING" && s.status !== "DELETING" ? "Working…" : (STATUS_LABEL[s.status] ?? s.status)}</Badge>
+                      {s.simulated ? (
+                        <Badge variant="outline" title="Runs on a simulator node: no real machine">
+                          <FlaskConical /> Simulated
+                        </Badge>
+                      ) : null}
+                    </div>
+                  </TD>
+                  <TD className="font-mono text-[13px]">{s.ipv4 ?? "—"}</TD>
+                  <TD className="hidden text-fg-muted md:table-cell">{s.region.name}</TD>
+                  <TD className="hidden text-fg-muted lg:table-cell">
+                    {s.vcpu} vCPU · {formatRam(s.ramMb)} · {s.diskGb} GB
+                  </TD>
+                  <TD className="text-right tabular-nums">{formatCents(s.priceMonthlyCents)}</TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </div>
+      )}
+    </>
   );
 }

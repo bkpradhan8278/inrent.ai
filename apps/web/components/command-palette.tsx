@@ -24,7 +24,8 @@ const ACTIONS = [
   { label: "Open logs", href: "/dashboard/logs", icon: ScrollText, keywords: "requests errors" },
   { label: "Open settings", href: "/dashboard/settings", icon: Settings, keywords: "privacy retention account" },
   { label: "Dashboard overview", href: "/dashboard", icon: LayoutDashboard, keywords: "home" },
-  { label: "Cloud VPS (coming soon)", href: "/dashboard/vps", icon: Server, keywords: "compute server droplet linux vm" },
+  { label: "Cloud VPS", href: "/dashboard/vps", icon: Server, keywords: "compute server droplet linux vm ssh" },
+  { label: "Create server", href: "/dashboard/vps/new", icon: Server, keywords: "new vps droplet linux vm deploy" },
   { label: "GPU Cloud (coming soon)", href: "/dashboard/gpu", icon: Cpu, keywords: "compute rent gpu waitlist" },
   { label: "System status", href: "/status", icon: Activity, keywords: "uptime incidents" },
 ];

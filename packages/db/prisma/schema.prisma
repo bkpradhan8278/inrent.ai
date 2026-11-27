@@ -48,7 +48,7 @@ model User {
   sessions      Session[]
   accounts      Account[]
   memberships   Membership[]
-  apiKeys       ApiKey[]      @relation("ApiKeyCreatedBy")
+  apiKeys       ApiKey[]       @relation("ApiKeyCreatedBy")
   notifications Notification[]
   savedPrompts  SavedPrompt[]
 
@@ -202,6 +202,8 @@ model Organization {
   savedPrompts    SavedPrompt[]
   gpuInstances    GpuInstance[]
   supportTickets  SupportTicket[]
+  vpsInstances    VpsInstance[]
+  vpsSshKeys      VpsSshKey[]
 
   @@index([planId])
 }
@@ -342,34 +344,34 @@ enum HealthStatus {
 }
 
 model Provider {
-  id                  String              @id @default(uuid()) @db.Uuid
-  slug                String              @unique
-  name                String
-  description         String?
-  websiteUrl          String?
-  adapter             ProviderAdapterType @default(OPENAI_COMPATIBLE)
-  baseUrl             String
+  id                 String              @id @default(uuid()) @db.Uuid
+  slug               String              @unique
+  name               String
+  description        String?
+  websiteUrl         String?
+  adapter            ProviderAdapterType @default(OPENAI_COMPATIBLE)
+  baseUrl            String
   // Reference to where the platform credential lives (env var name or secret-manager path).
   // The secret itself is never stored here and never sent to the browser.
-  credentialRef       String?
-  integrationMode     IntegrationMode     @default(BYOK)
+  credentialRef      String?
+  integrationMode    IntegrationMode     @default(BYOK)
   // Set only after the provider's commercial terms (or a signed agreement) have been reviewed.
-  resaleVerified      Boolean             @default(false)
-  termsUrl            String?
-  termsReviewedAt     DateTime?
-  termsNotes          String?
-  byokSupported       Boolean             @default(true)
-  enabled             Boolean             @default(false)
-  priority            Int                 @default(100)
-  costMultiplier      Decimal             @default(1) @db.Decimal(8, 4)
-  rpmLimit            Int?
-  supportedEndpoints  String[]            @default(["chat"])
-  healthStatus        HealthStatus        @default(UNKNOWN)
-  lastHealthCheckAt   DateTime?
-  latencyP50Ms        Int?
-  errorRate           Float?
-  createdAt           DateTime            @default(now())
-  updatedAt           DateTime            @updatedAt
+  resaleVerified     Boolean             @default(false)
+  termsUrl           String?
+  termsReviewedAt    DateTime?
+  termsNotes         String?
+  byokSupported      Boolean             @default(true)
+  enabled            Boolean             @default(false)
+  priority           Int                 @default(100)
+  costMultiplier     Decimal             @default(1) @db.Decimal(8, 4)
+  rpmLimit           Int?
+  supportedEndpoints String[]            @default(["chat"])
+  healthStatus       HealthStatus        @default(UNKNOWN)
+  lastHealthCheckAt  DateTime?
+  latencyP50Ms       Int?
+  errorRate          Float?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
 
   credentials     ProviderCredential[]
   endpoints       ModelProvider[]
@@ -378,15 +380,15 @@ model Provider {
 }
 
 model ProviderCredential {
-  id            String    @id @default(uuid()) @db.Uuid
-  providerId    String    @db.Uuid
-  provider      Provider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  label         String
+  id         String    @id @default(uuid()) @db.Uuid
+  providerId String    @db.Uuid
+  provider   Provider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  label      String
   // e.g. "env:OPENAI_API_KEY" or "vault:secret/data/providers/openai#key"
-  secretRef     String
-  active        Boolean   @default(true)
-  rotatedAt     DateTime?
-  createdAt     DateTime  @default(now())
+  secretRef  String
+  active     Boolean   @default(true)
+  rotatedAt  DateTime?
+  createdAt  DateTime  @default(now())
 
   @@index([providerId])
 }
@@ -893,17 +895,17 @@ enum AgentStatus {
 }
 
 model Agent {
-  id             String         @id @default(uuid()) @db.Uuid
-  organizationId String         @db.Uuid
-  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  projectId      String?        @db.Uuid
-  project        Project?       @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  projectId      String?      @db.Uuid
+  project        Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
   name           String
   description    String?
-  status         AgentStatus    @default(DRAFT)
+  status         AgentStatus  @default(DRAFT)
   createdById    String?
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
   deletedAt      DateTime?
 
   versions AgentVersion[]
@@ -962,15 +964,15 @@ model AuditLog {
 }
 
 model FeatureFlag {
-  id             String   @id @default(uuid()) @db.Uuid
-  key            String   @unique
-  description    String
-  enabled        Boolean  @default(false)
+  id           String   @id @default(uuid()) @db.Uuid
+  key          String   @unique
+  description  String
+  enabled      Boolean  @default(false)
   // Organizations that get the flag even when it is globally disabled.
-  orgAllowlist   String[]
-  updatedById    String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  orgAllowlist String[]
+  updatedById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 }
 
 model Notification {
@@ -1117,21 +1119,21 @@ model GpuProvider {
 }
 
 model GpuOffer {
-  id                String      @id @default(uuid()) @db.Uuid
-  gpuProviderId     String      @db.Uuid
-  gpuProvider       GpuProvider @relation(fields: [gpuProviderId], references: [id], onDelete: Cascade)
-  externalId        String
-  gpuModel          String
-  gpuCount          Int
-  vramGb            Int
-  cpuCores          Int?
-  ramGb             Int?
-  diskGb            Int?
-  region            String?
-  pricePerHourNano  BigInt?
-  interruptible     Boolean     @default(false)
-  available         Boolean     @default(false)
-  fetchedAt         DateTime    @default(now())
+  id               String      @id @default(uuid()) @db.Uuid
+  gpuProviderId    String      @db.Uuid
+  gpuProvider      GpuProvider @relation(fields: [gpuProviderId], references: [id], onDelete: Cascade)
+  externalId       String
+  gpuModel         String
+  gpuCount         Int
+  vramGb           Int
+  cpuCores         Int?
+  ramGb            Int?
+  diskGb           Int?
+  region           String?
+  pricePerHourNano BigInt?
+  interruptible    Boolean     @default(false)
+  available        Boolean     @default(false)
+  fetchedAt        DateTime    @default(now())
 
   @@unique([gpuProviderId, externalId])
 }
@@ -1151,4 +1153,311 @@ model GpuInstance {
   updatedAt      DateTime          @updatedAt
 
   @@index([organizationId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Cloud VPS
+//
+// KVM virtual machines on INRENT's own servers ("nodes"), controlled through a driver per node:
+// PROXMOX (Proxmox VE API) or SIMULATOR (no real machine — development only, flagged everywhere).
+// Servers belong to an organization and are paid from the same CreditBalance as the AI API:
+// billed by the hour, never more than the monthly price in a calendar month.
+// Provisioning intent is written to VpsJob in the same transaction as the order; the worker
+// carries it out. Plan prices are set by an admin; a plan without a price cannot be ordered.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum VpsDriver {
+  SIMULATOR
+  PROXMOX
+}
+
+enum VpsNodeStatus {
+  ONLINE
+  OFFLINE
+  MAINTENANCE
+  ERROR
+}
+
+enum VpsCategory {
+  SHARED
+  DEDICATED
+}
+
+enum VpsInstanceStatus {
+  PROVISIONING
+  RUNNING
+  STOPPED
+  SUSPENDED
+  REINSTALLING
+  ERROR
+  DELETING
+  DELETED
+}
+
+enum VpsIpStatus {
+  FREE
+  ASSIGNED
+  RESERVED
+  QUARANTINE
+}
+
+enum VpsJobStatus {
+  QUEUED
+  RUNNING
+  DONE
+  FAILED
+}
+
+model VpsRegion {
+  id        String   @id @default(uuid()) @db.Uuid
+  slug      String   @unique
+  name      String
+  city      String
+  country   String   @default("IN")
+  enabled   Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  nodes     VpsNode[]
+  instances VpsInstance[]
+  ips       VpsIpAddress[]
+}
+
+model VpsNode {
+  id             String        @id @default(uuid()) @db.Uuid
+  regionId       String        @db.Uuid
+  region         VpsRegion     @relation(fields: [regionId], references: [id])
+  name           String        @unique
+  driver         VpsDriver
+  apiUrl         String        @default("")
+  // Proxmox API token, AES-256-GCM (services/secrets, aad vpsNode:<id>). Never returned to a client.
+  credentialsEnc String?
+  credentialHint String?
+  // Driver settings: { pveNode, storage, bridge, backupStorage, tlsFingerprint, nameservers, rateMbps }.
+  driverConfig   Json          @default("{}")
+  status         VpsNodeStatus @default(OFFLINE)
+  accepting      Boolean       @default(true)
+  cpuModel       String        @default("")
+  cpuCores       Int           @default(0)
+  cpuThreads     Int           @default(0)
+  ramMb          Int           @default(0)
+  diskGb         Int           @default(0)
+  // Shared vCPUs sold per physical core; dedicated vCPUs take a whole core out of that pool.
+  cpuOvercommit  Float         @default(3)
+  ramOvercommit  Float         @default(1)
+  reservedRamMb  Int           @default(6144)
+  reservedDiskGb Int           @default(50)
+  lastSeenAt     DateTime?
+  lastError      String?
+  notes          String        @default("")
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  images    VpsNodeImage[]
+  instances VpsInstance[]
+  metrics   VpsNodeMetric[]
+
+  @@index([regionId])
+}
+
+model VpsImage {
+  id          String   @id @default(uuid()) @db.Uuid
+  slug        String   @unique
+  name        String
+  family      String
+  version     String
+  minDiskGb   Int      @default(10)
+  defaultUser String   @default("root")
+  enabled     Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  nodes     VpsNodeImage[]
+  instances VpsInstance[]
+}
+
+/// Which template on which node provides an image. Proxmox: templateRef is the template VMID.
+model VpsNodeImage {
+  nodeId      String   @db.Uuid
+  node        VpsNode  @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  imageId     String   @db.Uuid
+  image       VpsImage @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  templateRef String
+
+  @@id([nodeId, imageId])
+  @@index([imageId])
+}
+
+model VpsPlan {
+  id                String      @id @default(uuid()) @db.Uuid
+  slug              String      @unique
+  name              String
+  category          VpsCategory @default(SHARED)
+  vcpu              Int
+  ramMb             Int
+  diskGb            Int
+  bandwidthGb       Int
+  // Null = not priced yet; the plan is shown as unavailable and cannot be ordered.
+  priceMonthlyCents Int?
+  tagline           String      @default("")
+  active            Boolean     @default(true)
+  sortOrder         Int         @default(0)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  instances VpsInstance[]
+}
+
+model VpsInstance {
+  id                String            @id @default(uuid()) @db.Uuid
+  organizationId    String            @db.Uuid
+  organization      Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdById       String?
+  nodeId            String?           @db.Uuid
+  node              VpsNode?          @relation(fields: [nodeId], references: [id])
+  regionId          String            @db.Uuid
+  region            VpsRegion         @relation(fields: [regionId], references: [id])
+  planId            String?           @db.Uuid
+  plan              VpsPlan?          @relation(fields: [planId], references: [id])
+  imageId           String            @db.Uuid
+  image             VpsImage          @relation(fields: [imageId], references: [id])
+  name              String
+  hostname          String
+  status            VpsInstanceStatus @default(PROVISIONING)
+  category          VpsCategory       @default(SHARED)
+  vcpu              Int
+  ramMb             Int
+  diskGb            Int
+  bandwidthGb       Int
+  // Hypervisor handle (Proxmox VMID). Written before any later step so a retried job never makes a second VM.
+  driverRef         String?
+  firewallEnabled   Boolean           @default(true)
+  suspendedReason   String?
+  lastError         String?
+  // Price fixed at order time; hourly rate = monthly / 730, capped at monthly per calendar month.
+  priceMonthlyCents Int
+  // Billing cursor: every hour before this instant has been charged to the wallet.
+  billedThrough     DateTime          @default(now())
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  deletedAt         DateTime?
+
+  ips      VpsIpAddress[]
+  sshKeys  VpsInstanceSshKey[]
+  firewall VpsFirewallRule[]
+  jobs     VpsJob[]
+  metrics  VpsInstanceMetric[]
+
+  @@index([organizationId, deletedAt])
+  @@index([nodeId])
+  @@index([status])
+}
+
+model VpsIpAddress {
+  id         String       @id @default(uuid()) @db.Uuid
+  regionId   String       @db.Uuid
+  region     VpsRegion    @relation(fields: [regionId], references: [id])
+  address    String       @unique
+  gateway    String?
+  prefixLen  Int          @default(24)
+  version    Int          @default(4)
+  status     VpsIpStatus  @default(FREE)
+  instanceId String?      @db.Uuid
+  instance   VpsInstance? @relation(fields: [instanceId], references: [id], onDelete: SetNull)
+  isPrimary  Boolean      @default(false)
+  rdns       String       @default("")
+  releasedAt DateTime?
+  createdAt  DateTime     @default(now())
+
+  @@index([regionId, status])
+  @@index([instanceId])
+}
+
+model VpsSshKey {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  publicKey      String
+  fingerprint    String
+  createdById    String?
+  createdAt      DateTime     @default(now())
+
+  instances VpsInstanceSshKey[]
+
+  @@unique([organizationId, fingerprint])
+}
+
+model VpsInstanceSshKey {
+  instanceId String      @db.Uuid
+  instance   VpsInstance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  sshKeyId   String      @db.Uuid
+  sshKey     VpsSshKey   @relation(fields: [sshKeyId], references: [id], onDelete: Cascade)
+
+  @@id([instanceId, sshKeyId])
+}
+
+model VpsFirewallRule {
+  id         String      @id @default(uuid()) @db.Uuid
+  instanceId String      @db.Uuid
+  instance   VpsInstance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  direction  String      @default("in")
+  action     String      @default("accept")
+  protocol   String
+  portRange  String      @default("")
+  sourceCidr String      @default("0.0.0.0/0")
+  note       String      @default("")
+  position   Int         @default(0)
+  createdAt  DateTime    @default(now())
+
+  @@index([instanceId])
+}
+
+/// Durable intent queue for hypervisor work, claimed with FOR UPDATE SKIP LOCKED by the worker.
+model VpsJob {
+  id             String       @id @default(uuid()) @db.Uuid
+  kind           String
+  instanceId     String?      @db.Uuid
+  instance       VpsInstance? @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  organizationId String?      @db.Uuid
+  payload        Json         @default("{}")
+  status         VpsJobStatus @default(QUEUED)
+  attempts       Int          @default(0)
+  maxAttempts    Int          @default(3)
+  runAt          DateTime     @default(now())
+  lockedAt       DateTime?
+  finishedAt     DateTime?
+  error          String?
+  result         Json?
+  createdAt      DateTime     @default(now())
+
+  @@index([status, runAt])
+  @@index([instanceId, status])
+}
+
+model VpsInstanceMetric {
+  instanceId String      @db.Uuid
+  instance   VpsInstance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  ts         DateTime    @default(now())
+  cpuPct     Float
+  ramPct     Float
+  diskPct    Float
+  netInKbps  Float       @default(0)
+  netOutKbps Float       @default(0)
+  simulated  Boolean     @default(false)
+
+  @@id([instanceId, ts])
+}
+
+model VpsNodeMetric {
+  nodeId     String   @db.Uuid
+  node       VpsNode  @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  ts         DateTime @default(now())
+  cpuPct     Float
+  ramUsedMb  Int
+  diskUsedGb Int
+  load1      Float    @default(0)
+  simulated  Boolean  @default(false)
+
+  @@id([nodeId, ts])
 }

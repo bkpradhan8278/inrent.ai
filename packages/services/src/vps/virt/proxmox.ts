@@ -1,0 +1,529 @@
+import http from "node:http";
+import https from "node:https";
+import type { TLSSocket } from "node:tls";
+import {
+  DriverError,
+  round1 as round,
+  type ConsoleAccess,
+  type FirewallRule,
+  type NodeInfo,
+  type NodeRecord,
+  type NodeUsage,
+  type VirtDriver,
+  type VmSize,
+  type VmSpec,
+  type VmUsage,
+} from "./types";
+
+/**
+ * Proxmox VE driver (KVM/QEMU guests, cloud-init templates).
+ *
+ * Node configuration (`VpsNode.driverConfig`):
+ *   pveNode          Proxmox node name, e.g. "pve1"                         (required)
+ *   storage          Storage for VM disks, e.g. "local-zfs"                 (required)
+ *   bridge           Network bridge, default "vmbr0"
+ *   backupStorage    Storage for vzdump backups, default = storage
+ *   tlsFingerprint   SHA-256 fingerprint of the API certificate. Proxmox ships a self-signed
+ *                    certificate; pin it here instead of disabling verification.
+ *   nameservers      Space-separated resolvers for guests, default "1.1.1.1 8.8.8.8"
+ *   rateMbps         Per-VM network rate limit in megabits per second (optional)
+ *
+ * Credentials (`VpsNode.credentialsEnc`, AES-256-GCM, opened by the caller): an API token
+ * in the form user@realm!tokenid=uuid
+ * Use a dedicated token with the PVEVMAdmin, PVEDatastoreUser and PVESDNUser roles — not root.
+ * See docs/cloud-vps.md for the exact pveum commands.
+ */
+interface PveConfig {
+  pveNode: string;
+  storage: string;
+  bridge: string;
+  backupStorage: string;
+  tlsFingerprint?: string;
+  nameservers: string;
+  rateMbps?: number;
+}
+
+type Form = Record<string, string | number | boolean | undefined>;
+
+export class ProxmoxDriver implements VirtDriver {
+  readonly kind = "PROXMOX" as const;
+  readonly simulated = false;
+  private cfg: PveConfig;
+  private token: string;
+  private base: URL;
+
+  constructor(node: NodeRecord) {
+    const c = node.driverConfig as Partial<PveConfig>;
+    if (!node.apiUrl) throw new DriverError(`Node ${node.name}: API URL is not set.`, false);
+    if (!c.pveNode || !c.storage)
+      throw new DriverError(`Node ${node.name}: pveNode and storage must be configured.`, false);
+    if (!node.token) throw new DriverError(`Node ${node.name}: no API token stored.`, false);
+    this.cfg = {
+      pveNode: c.pveNode,
+      storage: c.storage,
+      bridge: c.bridge || "vmbr0",
+      backupStorage: c.backupStorage || c.storage,
+      tlsFingerprint: c.tlsFingerprint?.replace(/[^0-9a-f]/gi, "").toUpperCase() || undefined,
+      nameservers: c.nameservers || "1.1.1.1 8.8.8.8",
+      rateMbps: c.rateMbps,
+    };
+    this.token = node.token;
+    this.base = new URL(node.apiUrl.replace(/\/+$/, ""));
+  }
+
+  // ── HTTP ─────────────────────────────────────────────────────────────────────
+
+  private request<T>(method: string, path: string, form?: Form): Promise<T> {
+    const body = form
+      ? Object.entries(form)
+          .filter(([, v]) => v !== undefined)
+          .map(
+            ([k, v]) =>
+              `${encodeURIComponent(k)}=${encodeURIComponent(typeof v === "boolean" ? (v ? 1 : 0) : (v as string | number))}`,
+          )
+          .join("&")
+      : undefined;
+    const isHttps = this.base.protocol === "https:";
+    const pin = this.cfg.tlsFingerprint;
+
+    return new Promise<T>((resolve, reject) => {
+      const req = (isHttps ? https : http).request(
+        {
+          protocol: this.base.protocol,
+          hostname: this.base.hostname,
+          port: this.base.port || (isHttps ? 8006 : 80),
+          path: `/api2/json${path}`,
+          method,
+          timeout: 30_000,
+          headers: {
+            authorization: `PVEAPIToken=${this.token}`,
+            accept: "application/json",
+            ...(body !== undefined
+              ? {
+                  "content-type": "application/x-www-form-urlencoded",
+                  "content-length": Buffer.byteLength(body),
+                }
+              : {}),
+          },
+          // With a pinned fingerprint we verify the certificate ourselves, below.
+          ...(isHttps && pin ? { rejectUnauthorized: false } : {}),
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const text = Buffer.concat(chunks).toString("utf8");
+            const status = res.statusCode ?? 0;
+            if (status >= 200 && status < 300) {
+              try {
+                resolve((text ? JSON.parse(text).data : null) as T);
+              } catch {
+                reject(
+                  new DriverError(`Proxmox returned a non-JSON response for ${method} ${path}.`),
+                );
+              }
+              return;
+            }
+            let detail = res.statusMessage ?? "";
+            try {
+              const parsed = JSON.parse(text);
+              detail = parsed.errors ? JSON.stringify(parsed.errors) : parsed.message || detail;
+            } catch {
+              /* keep status text */
+            }
+            // 4xx means the request itself is wrong; retrying will not help.
+            reject(
+              new DriverError(
+                `Proxmox ${method} ${path} failed: ${status} ${detail}`.trim(),
+                status >= 500 || status === 0,
+              ),
+            );
+          });
+        },
+      );
+      if (isHttps && pin) {
+        req.on("socket", (socket) => {
+          socket.on("secureConnect", () => {
+            const actual = (socket as TLSSocket)
+              .getPeerCertificate()
+              .fingerprint256?.replace(/:/g, "")
+              .toUpperCase();
+            if (actual !== pin)
+              req.destroy(
+                new DriverError(
+                  "Proxmox TLS certificate does not match the pinned fingerprint.",
+                  false,
+                ),
+              );
+          });
+        });
+      }
+      req.on("timeout", () => req.destroy(new DriverError(`Proxmox ${method} ${path} timed out.`)));
+      req.on("error", (err) =>
+        reject(
+          err instanceof DriverError
+            ? err
+            : new DriverError(`Cannot reach Proxmox at ${this.base.host}: ${err.message}`),
+        ),
+      );
+      if (body !== undefined) req.write(body);
+      req.end();
+    });
+  }
+
+  private get n() {
+    return `/nodes/${encodeURIComponent(this.cfg.pveNode)}`;
+  }
+
+  /** Proxmox runs long operations as tasks and returns a UPID. Wait for it to finish. */
+  private async task(upid: string | null, what: string, timeoutMs = 600_000): Promise<void> {
+    if (!upid || !String(upid).startsWith("UPID:")) return;
+    const deadline = Date.now() + timeoutMs;
+    const interval = Number(process.env.PVE_POLL_MS ?? 1500);
+    while (Date.now() < deadline) {
+      const s = await this.request<{ status: string; exitstatus?: string }>(
+        "GET",
+        `${this.n}/tasks/${encodeURIComponent(upid)}/status`,
+      );
+      if (s.status === "stopped") {
+        if (s.exitstatus === "OK") return;
+        throw new DriverError(
+          `${what} failed on the hypervisor: ${s.exitstatus ?? "unknown error"}`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, interval));
+    }
+    throw new DriverError(`${what} did not finish within ${Math.round(timeoutMs / 1000)}s.`);
+  }
+
+  // ── Node ─────────────────────────────────────────────────────────────────────
+
+  async discover(): Promise<NodeInfo> {
+    const [status, version, storage] = await Promise.all([
+      this.request<{
+        cpuinfo: { model: string; cpus: number; cores: number; sockets: number };
+        memory: { total: number };
+      }>("GET", `${this.n}/status`),
+      this.request<{ version: string }>("GET", "/version"),
+      this.request<{ total: number }>(
+        "GET",
+        `${this.n}/storage/${encodeURIComponent(this.cfg.storage)}/status`,
+      ),
+    ]);
+    return {
+      cpuModel: status.cpuinfo.model,
+      cpuCores: status.cpuinfo.cores * status.cpuinfo.sockets,
+      cpuThreads: status.cpuinfo.cpus,
+      ramMb: Math.floor(status.memory.total / 1024 / 1024),
+      diskGb: Math.floor(storage.total / 1024 ** 3),
+      version: `Proxmox VE ${version.version}`,
+    };
+  }
+
+  async usage(): Promise<NodeUsage> {
+    const [status, storage] = await Promise.all([
+      this.request<{ cpu: number; memory: { used: number }; loadavg: string[] }>(
+        "GET",
+        `${this.n}/status`,
+      ),
+      this.request<{ used: number }>(
+        "GET",
+        `${this.n}/storage/${encodeURIComponent(this.cfg.storage)}/status`,
+      ),
+    ]);
+    return {
+      cpuPct: round(status.cpu * 100),
+      ramUsedMb: Math.round(status.memory.used / 1024 / 1024),
+      diskUsedGb: Math.round(storage.used / 1024 ** 3),
+      load1: Number(status.loadavg?.[0] ?? 0),
+    };
+  }
+
+  // ── VM lifecycle ─────────────────────────────────────────────────────────────
+
+  async createVm(spec: VmSpec): Promise<{ ref: string }> {
+    const template = Number(spec.templateRef);
+    if (!Number.isInteger(template) || template <= 0)
+      throw new DriverError(
+        `No Proxmox template is mapped for this image on this node (got "${spec.templateRef}").`,
+        false,
+      );
+    const vmid = Number(await this.request<string | number>("GET", "/cluster/nextid"));
+    const vm = `${this.n}/qemu/${vmid}`;
+
+    await this.task(
+      await this.request<string>("POST", `${this.n}/qemu/${template}/clone`, {
+        newid: vmid,
+        name: spec.hostname,
+        full: 1,
+        storage: this.cfg.storage,
+        description: `inrent:${spec.instanceId}`,
+      }),
+      "Cloning the image",
+    );
+
+    const net = [
+      `virtio`,
+      `bridge=${this.cfg.bridge}`,
+      "firewall=1",
+      this.cfg.rateMbps ? `rate=${round(this.cfg.rateMbps / 8)}` : "",
+    ]
+      .filter(Boolean)
+      .join(",");
+    await this.task(
+      await this.request<string | null>("POST", `${vm}/config`, {
+        cores: spec.vcpu,
+        memory: spec.ramMb,
+        balloon: 0,
+        // Dedicated plans get the highest scheduler weight; the scheduler never overcommits their cores.
+        cpuunits: spec.dedicated ? 4096 : 1024,
+        onboot: 1,
+        net0: net,
+        ciuser: "root",
+        cipassword: spec.rootPassword,
+        // Proxmox requires the key list to be URL-encoded inside the form value (so it is encoded twice on the wire).
+        sshkeys: spec.sshKeys.length ? encodeURIComponent(spec.sshKeys.join("\n")) : undefined,
+        ipconfig0: spec.ip
+          ? `ip=${spec.ip.address}/${spec.ip.prefixLen}${spec.ip.gateway ? `,gw=${spec.ip.gateway}` : ""}`
+          : "ip=dhcp",
+        nameserver: this.cfg.nameservers,
+      }),
+      "Configuring the VM",
+    );
+
+    await this.task(
+      await this.request<string | null>("PUT", `${vm}/resize`, {
+        disk: "scsi0",
+        size: `${spec.diskGb}G`,
+      }),
+      "Resizing the disk",
+    );
+    await this.task(await this.request<string>("POST", `${vm}/status/start`), "Starting the VM");
+    return { ref: String(vmid) };
+  }
+
+  async startVm(ref: string): Promise<void> {
+    await this.task(
+      await this.request<string>("POST", `${this.n}/qemu/${ref}/status/start`),
+      "Start",
+    );
+  }
+
+  async stopVm(ref: string, force = false): Promise<void> {
+    await this.task(
+      force
+        ? await this.request<string>("POST", `${this.n}/qemu/${ref}/status/stop`)
+        : await this.request<string>("POST", `${this.n}/qemu/${ref}/status/shutdown`, {
+            timeout: 90,
+            forceStop: 1,
+          }),
+      "Stop",
+    );
+  }
+
+  async rebootVm(ref: string): Promise<void> {
+    await this.task(
+      await this.request<string>("POST", `${this.n}/qemu/${ref}/status/reboot`, { timeout: 90 }),
+      "Reboot",
+    );
+  }
+
+  async deleteVm(ref: string): Promise<void> {
+    const state = await this.request<{ status: string }>(
+      "GET",
+      `${this.n}/qemu/${ref}/status/current`,
+    ).catch((err: DriverError) => {
+      // Already gone: deleting is idempotent.
+      if (/ 404 | 500 .*does not exist/i.test(err.message)) return null;
+      throw err;
+    });
+    if (!state) return;
+    if (state.status !== "stopped") await this.stopVm(ref, true);
+    await this.task(
+      await this.request<string>(
+        "DELETE",
+        `${this.n}/qemu/${ref}?purge=1&destroy-unreferenced-disks=1`,
+      ),
+      "Delete",
+    );
+  }
+
+  async reinstallVm(ref: string, spec: VmSpec): Promise<{ ref: string }> {
+    await this.deleteVm(ref);
+    return this.createVm(spec);
+  }
+
+  async resizeVm(ref: string, spec: VmSize): Promise<void> {
+    const vm = `${this.n}/qemu/${ref}`;
+    await this.task(
+      await this.request<string | null>("POST", `${vm}/config`, {
+        cores: spec.vcpu,
+        memory: spec.ramMb,
+      }),
+      "Reconfiguring the VM",
+    );
+    const cfg = await this.request<{ scsi0?: string }>("GET", `${vm}/config`);
+    const current = Number(/size=(\d+)G/.exec(cfg.scsi0 ?? "")?.[1] ?? 0);
+    if (spec.diskGb > current)
+      await this.task(
+        await this.request<string | null>("PUT", `${vm}/resize`, {
+          disk: "scsi0",
+          size: `${spec.diskGb}G`,
+        }),
+        "Resizing the disk",
+      );
+  }
+
+  async vmUsage(ref: string): Promise<VmUsage> {
+    const cur = await this.request<{
+      status: string;
+      cpu: number;
+      mem: number;
+      maxmem: number;
+      disk: number;
+      maxdisk: number;
+    }>("GET", `${this.n}/qemu/${ref}/status/current`);
+    if (cur.status !== "running")
+      return { state: "stopped", cpuPct: 0, ramPct: 0, diskPct: 0, netInKbps: 0, netOutKbps: 0 };
+    // Network rates come from the RRD (bytes per second, averaged); status/current only has lifetime counters.
+    const rrd = await this.request<{ netin?: number; netout?: number }[]>(
+      "GET",
+      `${this.n}/qemu/${ref}/rrddata?timeframe=hour&cf=AVERAGE`,
+    ).catch(() => []);
+    const last = [...rrd].reverse().find((p) => typeof p.netin === "number");
+    // Real disk usage is only known through the QEMU guest agent; without it Proxmox reports 0.
+    let diskPct = cur.maxdisk > 0 && cur.disk > 0 ? (cur.disk / cur.maxdisk) * 100 : 0;
+    if (!diskPct) {
+      const fs = await this.request<{
+        result?: { mountpoint: string; "used-bytes"?: number; "total-bytes"?: number }[];
+      }>("GET", `${this.n}/qemu/${ref}/agent/get-fsinfo`).catch(() => null);
+      const root = fs?.result?.find((f) => f.mountpoint === "/");
+      if (root?.["total-bytes"]) diskPct = ((root["used-bytes"] ?? 0) / root["total-bytes"]) * 100;
+    }
+    return {
+      state: "running",
+      cpuPct: round(Math.min(100, cur.cpu * 100)),
+      ramPct: round(cur.maxmem ? (cur.mem / cur.maxmem) * 100 : 0),
+      diskPct: round(diskPct),
+      netInKbps: round(((last?.netin ?? 0) * 8) / 1000),
+      netOutKbps: round(((last?.netout ?? 0) * 8) / 1000),
+    };
+  }
+
+  // ── Snapshots and backups ────────────────────────────────────────────────────
+
+  async createSnapshot(ref: string, name: string): Promise<{ ref: string; sizeGb: number }> {
+    const snapname = `s${name.toLowerCase().replace(/[^a-z0-9_]/g, "_")}`.slice(0, 40);
+    await this.task(
+      await this.request<string>("POST", `${this.n}/qemu/${ref}/snapshot`, {
+        snapname,
+        description: name,
+      }),
+      "Snapshot",
+    );
+    // ZFS/LVM-thin snapshots are copy-on-write; Proxmox does not report their size through the API.
+    return { ref: snapname, sizeGb: 0 };
+  }
+
+  async restoreSnapshot(ref: string, snapshotRef: string): Promise<void> {
+    await this.task(
+      await this.request<string>(
+        "POST",
+        `${this.n}/qemu/${ref}/snapshot/${encodeURIComponent(snapshotRef)}/rollback`,
+      ),
+      "Rollback",
+    );
+    await this.startVm(ref).catch(() => {});
+  }
+
+  async deleteSnapshot(ref: string, snapshotRef: string): Promise<void> {
+    await this.task(
+      await this.request<string>(
+        "DELETE",
+        `${this.n}/qemu/${ref}/snapshot/${encodeURIComponent(snapshotRef)}`,
+      ),
+      "Delete snapshot",
+    );
+  }
+
+  async createBackup(ref: string): Promise<{ ref: string; sizeGb: number }> {
+    await this.task(
+      await this.request<string>("POST", `${this.n}/vzdump`, {
+        vmid: ref,
+        storage: this.cfg.backupStorage,
+        mode: "snapshot",
+        compress: "zstd",
+      }),
+      "Backup",
+      3_600_000,
+    );
+    const content = await this.request<{ volid: string; size: number; ctime: number }[]>(
+      "GET",
+      `${this.n}/storage/${encodeURIComponent(this.cfg.backupStorage)}/content?content=backup&vmid=${ref}`,
+    );
+    const newest = content.sort((a, b) => b.ctime - a.ctime)[0];
+    if (!newest)
+      throw new DriverError("Backup finished but no archive was found on the backup storage.");
+    return { ref: newest.volid, sizeGb: round(newest.size / 1024 ** 3) };
+  }
+
+  async deleteBackup(_ref: string, backupRef: string): Promise<void> {
+    await this.task(
+      await this.request<string | null>(
+        "DELETE",
+        `${this.n}/storage/${encodeURIComponent(this.cfg.backupStorage)}/content/${encodeURIComponent(backupRef)}`,
+      ),
+      "Delete backup",
+    );
+  }
+
+  // ── Firewall ─────────────────────────────────────────────────────────────────
+
+  async applyFirewall(ref: string, enabled: boolean, rules: FirewallRule[]): Promise<void> {
+    const fw = `${this.n}/qemu/${ref}/firewall`;
+    const existing = await this.request<{ pos: number }[]>("GET", `${fw}/rules`);
+    // Positions shift as rules are removed, so delete from the end.
+    for (const rule of [...existing].sort((a, b) => b.pos - a.pos))
+      await this.request("DELETE", `${fw}/rules/${rule.pos}`);
+    // New rules are inserted at position 0, so add them last-first to preserve order.
+    for (const rule of [...rules].reverse()) {
+      await this.request("POST", `${fw}/rules`, {
+        type: rule.direction,
+        action: rule.action === "accept" ? "ACCEPT" : "DROP",
+        enable: 1,
+        pos: 0,
+        proto: rule.protocol === "any" ? undefined : rule.protocol,
+        dport:
+          rule.protocol === "tcp" || rule.protocol === "udp"
+            ? rule.portRange || undefined
+            : undefined,
+        source:
+          rule.direction === "in" && rule.sourceCidr !== "0.0.0.0/0" ? rule.sourceCidr : undefined,
+        comment: rule.note.slice(0, 120) || undefined,
+      });
+    }
+    // Default-deny inbound once the allow rules are in place, so a rule push never locks the VM out mid-way.
+    await this.request("PUT", `${fw}/options`, {
+      enable: enabled ? 1 : 0,
+      policy_in: "DROP",
+      policy_out: "ACCEPT",
+    });
+  }
+
+  // ── Console ──────────────────────────────────────────────────────────────────
+
+  async console(ref: string): Promise<ConsoleAccess> {
+    const proxy = await this.request<{ ticket: string; port: number }>(
+      "POST",
+      `${this.n}/qemu/${ref}/vncproxy`,
+      { websocket: 1 },
+    );
+    return {
+      kind: "vnc",
+      host: this.base.host,
+      port: Number(proxy.port),
+      ticket: proxy.ticket,
+      path: `/api2/json${this.n}/qemu/${ref}/vncwebsocket?port=${proxy.port}&vncticket=${encodeURIComponent(proxy.ticket)}`,
+    };
+  }
+}

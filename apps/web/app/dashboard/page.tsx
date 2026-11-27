@@ -42,7 +42,7 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
   const sp = await searchParams;
   const days = parseDays(sp.days);
   const ws = await getWorkspace();
-  const [overview, keyCount, firstRequest, byokCount, memberCount, recent] = await Promise.all([
+  const [overview, keyCount, firstRequest, byokCount, memberCount, recent, serverCount] = await Promise.all([
     getUsageOverview(ws.org.id, { days }),
     prisma.apiKey.count({ where: { organizationId: ws.org.id, revokedAt: null } }),
     prisma.request.findFirst({ where: { organizationId: ws.org.id, isDemo: false }, select: { id: true } }),
@@ -54,6 +54,7 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
       take: 6,
       select: { requestId: true, createdAt: true, modelSlug: true, modelRequested: true, providerSlug: true, status: true, totalTokens: true, userChargeNano: true, latencyMs: true },
     }),
+    prisma.vpsInstance.count({ where: { organizationId: ws.org.id, deletedAt: null } }),
   ]);
   const balance = ws.org.creditBalance?.balanceNano ?? 0n;
   const t = overview.totals;
@@ -136,7 +137,15 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
             meta={`${formatNumber(keyCount)} active ${keyCount === 1 ? "key" : "keys"} · $${usd(t.spendNano)} in ${days}d`}
             cta="Open playground"
           />
-          <ProductTile href="/dashboard/vps" icon={Server} name="Cloud VPS" body="Linux servers with root access, firewall, snapshots and backups." status={<Badge variant="amber">Coming soon</Badge>} meta="Same wallet and team" cta="See what's coming" />
+          <ProductTile
+            href={serverCount ? "/dashboard/vps" : "/dashboard/vps/new"}
+            icon={Server}
+            name="Cloud VPS"
+            body="Linux servers with root access and a public IPv4, billed by the hour."
+            status={<Badge variant="success">Live</Badge>}
+            meta={`${formatNumber(serverCount)} ${serverCount === 1 ? "server" : "servers"} · same wallet and team`}
+            cta={serverCount ? "Open servers" : "Create a server"}
+          />
           <ProductTile href="/dashboard/gpu" icon={Cpu} name="GPU Cloud" body="GPUs for training, fine-tuning and serving open models." status={<Badge variant="amber">Coming soon</Badge>} meta="Join the waitlist" cta="See what's coming" />
         </div>
       </section>

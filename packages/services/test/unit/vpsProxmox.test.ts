@@ -1,0 +1,438 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ProxmoxDriver } from "../../src/vps/virt/proxmox";
+import { DriverError, type NodeRecord, type VmSpec } from "../../src/vps/virt/types";
+
+/**
+ * The Proxmox driver against a fake Proxmox VE API that speaks the same protocol: the same paths,
+ * form-encoded bodies, PVEAPIToken authentication, `{ data }` envelopes, and asynchronous tasks
+ * (UPIDs that are polled until they stop). It records every request so the tests can assert on
+ * exactly what the driver sent.
+ *
+ * This verifies the driver's half of the contract. It does not replace a run against real
+ * hardware — see docs/cloud-vps.md for the acceptance checklist on the first server.
+ */
+interface Call {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+  form: URLSearchParams;
+  auth: string | undefined;
+}
+
+const TOKEN = "inrent@pve!control=0b1e5c8a-77aa-4f1c-9d2e-3a4b5c6d7e8f";
+let calls: Call[] = [];
+let failTask: string | null = null;
+let rejectPath: RegExp | null = null;
+const vms = new Map<
+  number,
+  {
+    status: string;
+    config: Record<string, string>;
+    snapshots: string[];
+    rules: Record<string, string>[];
+  }
+>();
+let server: http.Server;
+let base = "";
+
+function upid(kind: string, id: number | string) {
+  return `UPID:pve1:0000ABCD:0001:6738F0A0:${kind}:${id}:inrent@pve!control:`;
+}
+
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    const url = new URL(req.url!, "http://x");
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const call: Call = {
+        method: req.method!,
+        path: url.pathname.replace("/api2/json", ""),
+        query: url.searchParams,
+        form: new URLSearchParams(body),
+        auth: req.headers.authorization,
+      };
+      calls.push(call);
+      const send = (status: number, data: unknown) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(status < 300 ? { data } : { errors: data, message: "error" }));
+      };
+      if (call.auth !== `PVEAPIToken=${TOKEN}`) return send(401, { auth: "invalid token" });
+      if (rejectPath?.test(call.path)) return send(400, { param: "invalid" });
+      const p = call.path;
+      let m: RegExpMatchArray | null;
+
+      if (p === "/version") return send(200, { version: "9.1.2", release: "9.1" });
+      if (p === "/nodes/pve1/status")
+        return send(200, {
+          cpuinfo: { model: "AMD EPYC 7B13", cpus: 80, cores: 20, sockets: 2 },
+          memory: { total: 512 * 1024 ** 3, used: 100 * 1024 ** 3 },
+          cpu: 0.25,
+          loadavg: ["3.10", "2.9", "2.5"],
+        });
+      if (p === "/nodes/pve1/storage/local-zfs/status")
+        return send(200, { total: 3500 * 1024 ** 3, used: 800 * 1024 ** 3 });
+      if (p === "/cluster/nextid") return send(200, "105");
+      if ((m = p.match(/^\/nodes\/pve1\/tasks\/(.+)\/status$/))) {
+        const id = decodeURIComponent(m[1]);
+        return send(200, {
+          status: "stopped",
+          exitstatus: failTask && id.includes(failTask) ? "clone failed: storage full" : "OK",
+        });
+      }
+      if ((m = p.match(/^\/nodes\/pve1\/qemu\/(\d+)\/clone$/))) {
+        const newid = Number(call.form.get("newid"));
+        vms.set(newid, {
+          status: "stopped",
+          config: { scsi0: "local-zfs:vm-105-disk-0,size=10G" },
+          snapshots: [],
+          rules: [],
+        });
+        return send(200, upid("qmclone", newid));
+      }
+      if ((m = p.match(/^\/nodes\/pve1\/qemu\/(\d+)(\/.*)?$/))) {
+        const id = Number(m[1]);
+        const rest = m[2] ?? "";
+        const vm = vms.get(id);
+        if (!vm) return send(500, { vmid: `VM ${id} does not exist` });
+        if (rest === "/config" && call.method === "POST") {
+          for (const [k, v] of call.form) vm.config[k] = v;
+          return send(200, null);
+        }
+        if (rest === "/config" && call.method === "GET") return send(200, vm.config);
+        if (rest === "/resize") {
+          vm.config.scsi0 = `local-zfs:vm-${id}-disk-0,size=${call.form.get("size")}`;
+          return send(200, null);
+        }
+        if (rest === "/status/start")
+          return ((vm.status = "running"), send(200, upid("qmstart", id)));
+        if (rest === "/status/shutdown" || rest === "/status/stop")
+          return ((vm.status = "stopped"), send(200, upid("qmstop", id)));
+        if (rest === "/status/reboot") return send(200, upid("qmreboot", id));
+        if (rest === "/status/current")
+          return send(200, {
+            status: vm.status,
+            cpu: 0.42,
+            mem: 2 * 1024 ** 3,
+            maxmem: 4 * 1024 ** 3,
+            disk: 0,
+            maxdisk: 60 * 1024 ** 3,
+          });
+        if (rest.startsWith("/rrddata")) return send(200, [{ netin: 125000, netout: 250000 }]);
+        if (rest === "/agent/get-fsinfo")
+          return send(200, {
+            result: [
+              { mountpoint: "/", "used-bytes": 15 * 1024 ** 3, "total-bytes": 60 * 1024 ** 3 },
+            ],
+          });
+        if (rest === "/snapshot" && call.method === "POST")
+          return (vm.snapshots.push(call.form.get("snapname")!), send(200, upid("qmsnapshot", id)));
+        if ((m = rest.match(/^\/snapshot\/([^/]+)\/rollback$/)))
+          return send(200, upid("qmrollback", id));
+        if ((m = rest.match(/^\/snapshot\/([^/]+)$/)) && call.method === "DELETE")
+          return (
+            (vm.snapshots = vm.snapshots.filter((s) => s !== decodeURIComponent(m![1]))),
+            send(200, upid("qmdelsnapshot", id))
+          );
+        if (rest === "/firewall/rules" && call.method === "GET")
+          return send(
+            200,
+            vm.rules.map((r, pos) => ({ ...r, pos })),
+          );
+        if ((m = rest.match(/^\/firewall\/rules\/(\d+)$/)) && call.method === "DELETE")
+          return (vm.rules.splice(Number(m[1]), 1), send(200, null));
+        if (rest === "/firewall/rules" && call.method === "POST") {
+          const rule = Object.fromEntries(call.form);
+          vm.rules.splice(Number(rule.pos ?? 0), 0, rule);
+          return send(200, null);
+        }
+        if (rest === "/firewall/options") return send(200, null);
+        if (rest === "/vncproxy") return send(200, { ticket: "PVEVNC:ABC", port: "5901" });
+        if (rest === "" && call.method === "DELETE")
+          return (vms.delete(id), send(200, upid("qmdestroy", id)));
+      }
+      if (p === "/nodes/pve1/vzdump") return send(200, upid("vzdump", call.form.get("vmid")!));
+      if (p === "/nodes/pve1/storage/backups/content")
+        return send(200, [
+          {
+            volid: "backups:backup/vzdump-qemu-105-2026_11_21.vma.zst",
+            size: 3 * 1024 ** 3,
+            ctime: 1763700000,
+          },
+        ]);
+      return send(501, { path: `not implemented in fake: ${call.method} ${p}` });
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.PVE_POLL_MS = "5";
+});
+
+afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+beforeEach(() => {
+  calls = [];
+  failTask = null;
+  rejectPath = null;
+  vms.clear();
+});
+
+const node = (overrides: Partial<NodeRecord> = {}): NodeRecord => ({
+  id: "n1",
+  name: "pve-test-01",
+  driver: "PROXMOX",
+  apiUrl: base,
+  token: TOKEN,
+  driverConfig: {
+    pveNode: "pve1",
+    storage: "local-zfs",
+    backupStorage: "backups",
+    bridge: "vmbr0",
+  },
+  cpuCores: 0,
+  cpuThreads: 0,
+  ramMb: 0,
+  diskGb: 0,
+  ...overrides,
+});
+
+const spec: VmSpec = {
+  instanceId: "7a1b2c3d-0000-4000-8000-000000000001",
+  hostname: "web-1",
+  vcpu: 2,
+  ramMb: 4096,
+  diskGb: 60,
+  dedicated: false,
+  templateRef: "9000",
+  ip: { address: "203.0.113.10", prefixLen: 24, gateway: "203.0.113.1" },
+  sshKeys: ["ssh-ed25519 AAAAC3Nza first@laptop", "ssh-ed25519 AAAAC3Nzb second@desk"],
+  rootPassword: "S3cret+Pass/word=",
+};
+
+describe("ProxmoxDriver", () => {
+  it("reads real hardware on discovery", async () => {
+    const info = await new ProxmoxDriver(node()).discover();
+    expect(info).toEqual({
+      cpuModel: "AMD EPYC 7B13",
+      cpuCores: 40,
+      cpuThreads: 80,
+      ramMb: 524288,
+      diskGb: 3500,
+      version: "Proxmox VE 9.1.2",
+    });
+    expect(calls.every((c) => c.auth === `PVEAPIToken=${TOKEN}`)).toBe(true);
+  });
+
+  it("refuses to be built without the configuration it needs", () => {
+    expect(() => new ProxmoxDriver(node({ apiUrl: "" }))).toThrow(DriverError);
+    expect(() => new ProxmoxDriver(node({ token: null }))).toThrow(/token/);
+    expect(() => new ProxmoxDriver(node({ driverConfig: { storage: "x" } }))).toThrow(/pveNode/);
+  });
+
+  it("creates a VM: clone, configure cloud-init, resize, start — waiting for each task", async () => {
+    const { ref } = await new ProxmoxDriver(node()).createVm(spec);
+    expect(ref).toBe("105");
+    const steps = calls
+      .filter((c) => !c.path.includes("/tasks/"))
+      .map((c) => `${c.method} ${c.path}`);
+    expect(steps).toEqual([
+      "GET /cluster/nextid",
+      "POST /nodes/pve1/qemu/9000/clone",
+      "POST /nodes/pve1/qemu/105/config",
+      "PUT /nodes/pve1/qemu/105/resize",
+      "POST /nodes/pve1/qemu/105/status/start",
+    ]);
+    // Each asynchronous step is followed by polling its task until it stops.
+    expect(calls.filter((c) => c.path.includes("/tasks/")).length).toBe(2);
+
+    const clone = calls.find((c) => c.path.endsWith("/clone"))!.form;
+    expect(Object.fromEntries(clone)).toMatchObject({
+      newid: "105",
+      name: "web-1",
+      full: "1",
+      storage: "local-zfs",
+    });
+
+    const cfg = calls.find((c) => c.path.endsWith("/config"))!.form;
+    expect(cfg.get("cores")).toBe("2");
+    expect(cfg.get("memory")).toBe("4096");
+    expect(cfg.get("balloon")).toBe("0");
+    expect(cfg.get("cpuunits")).toBe("1024");
+    expect(cfg.get("net0")).toBe("virtio,bridge=vmbr0,firewall=1");
+    expect(cfg.get("ipconfig0")).toBe("ip=203.0.113.10/24,gw=203.0.113.1");
+    expect(cfg.get("cipassword")).toBe("S3cret+Pass/word=");
+    // Proxmox wants the key list URL-encoded inside the form value.
+    expect(decodeURIComponent(cfg.get("sshkeys")!)).toBe(spec.sshKeys.join("\n"));
+    expect(calls.find((c) => c.path.endsWith("/resize"))!.form.get("size")).toBe("60G");
+  });
+
+  it("gives dedicated plans the highest CPU weight", async () => {
+    await new ProxmoxDriver(node()).createVm({ ...spec, dedicated: true });
+    expect(calls.find((c) => c.path.endsWith("/config"))!.form.get("cpuunits")).toBe("4096");
+  });
+
+  it("surfaces a failed hypervisor task as a retryable error", async () => {
+    failTask = "qmclone";
+    const err = await new ProxmoxDriver(node()).createVm(spec).catch((e) => e);
+    expect(err).toBeInstanceOf(DriverError);
+    expect(err.message).toMatch(/storage full/);
+    expect(err.retryable).toBe(true);
+  });
+
+  it("marks a rejected request (4xx) as not retryable", async () => {
+    rejectPath = /\/clone$/;
+    const err = await new ProxmoxDriver(node()).createVm(spec).catch((e) => e);
+    expect(err).toBeInstanceOf(DriverError);
+    expect(err.retryable).toBe(false);
+  });
+
+  it("refuses an image with no template mapped, without calling the hypervisor", async () => {
+    const err = await new ProxmoxDriver(node())
+      .createVm({ ...spec, templateRef: "simulated" })
+      .catch((e) => e);
+    expect(err.retryable).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("reports a connection failure as retryable", async () => {
+    const err = await new ProxmoxDriver(node({ apiUrl: "http://127.0.0.1:1" }))
+      .discover()
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(DriverError);
+    expect(err.retryable).toBe(true);
+  });
+
+  it("powers a VM off and on, and reads its usage including guest disk", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    expect((await d.vmUsage(ref)).state).toBe("running");
+    const u = await d.vmUsage(ref);
+    expect(u).toMatchObject({
+      cpuPct: 42,
+      ramPct: 50,
+      diskPct: 25,
+      netInKbps: 1000,
+      netOutKbps: 2000,
+    });
+    await d.stopVm(ref);
+    expect(
+      calls.some((c) => c.path.endsWith("/status/shutdown") && c.form.get("forceStop") === "1"),
+    ).toBe(true);
+    expect((await d.vmUsage(ref)).state).toBe("stopped");
+    await d.startVm(ref);
+    await d.stopVm(ref, true);
+    expect(calls.some((c) => c.path.endsWith("/status/stop"))).toBe(true);
+  });
+
+  it("replaces firewall rules in order and only then sets default-deny", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    const rules = [
+      {
+        direction: "in" as const,
+        action: "accept" as const,
+        protocol: "tcp" as const,
+        portRange: "22",
+        sourceCidr: "0.0.0.0/0",
+        note: "SSH",
+      },
+      {
+        direction: "in" as const,
+        action: "accept" as const,
+        protocol: "tcp" as const,
+        portRange: "5432",
+        sourceCidr: "198.51.100.7/32",
+        note: "DB",
+      },
+      {
+        direction: "in" as const,
+        action: "accept" as const,
+        protocol: "icmp" as const,
+        portRange: "",
+        sourceCidr: "0.0.0.0/0",
+        note: "Ping",
+      },
+    ];
+    await d.applyFirewall(ref, true, rules);
+    await d.applyFirewall(ref, true, rules); // idempotent: old rules removed first
+    const vm = vms.get(105)!;
+    expect(vm.rules.map((r) => r.comment)).toEqual(["SSH", "DB", "Ping"]);
+    expect(vm.rules[1]).toMatchObject({
+      type: "in",
+      action: "ACCEPT",
+      proto: "tcp",
+      dport: "5432",
+      source: "198.51.100.7/32",
+    });
+    expect(vm.rules[2].dport).toBeUndefined();
+    const options = calls.filter((c) => c.path.endsWith("/firewall/options"));
+    expect(Object.fromEntries(options.at(-1)!.form)).toEqual({
+      enable: "1",
+      policy_in: "DROP",
+      policy_out: "ACCEPT",
+    });
+    const lastPost = calls
+      .map((c, i) => (c.path.endsWith("/firewall/rules") && c.method === "POST" ? i : -1))
+      .filter((i) => i >= 0)
+      .at(-1)!;
+    expect(calls.findIndex((c) => c.path.endsWith("/firewall/options"))).toBeGreaterThan(-1);
+    expect(calls.lastIndexOf(options.at(-1)!)).toBeGreaterThan(lastPost);
+  });
+
+  it("takes, rolls back to and deletes snapshots with safe names", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    const snap = await d.createSnapshot(ref, "Before Upgrade!");
+    expect(snap.ref).toBe("sbefore_upgrade_");
+    await d.restoreSnapshot(ref, snap.ref);
+    await d.deleteSnapshot(ref, snap.ref);
+    expect(vms.get(105)!.snapshots).toEqual([]);
+  });
+
+  it("backs up with vzdump and finds the archive", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    const b = await d.createBackup(ref);
+    expect(b).toEqual({ ref: "backups:backup/vzdump-qemu-105-2026_11_21.vma.zst", sizeGb: 3 });
+    expect(Object.fromEntries(calls.find((c) => c.path.endsWith("/vzdump"))!.form)).toMatchObject({
+      vmid: "105",
+      storage: "backups",
+      mode: "snapshot",
+      compress: "zstd",
+    });
+  });
+
+  it("deletes a running VM by stopping it first, and treats an already-deleted VM as done", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    await d.deleteVm(ref);
+    expect(vms.has(105)).toBe(false);
+    const del = calls.find((c) => c.method === "DELETE" && c.path === "/nodes/pve1/qemu/105")!;
+    expect(del.query.get("purge")).toBe("1");
+    await expect(d.deleteVm(ref)).resolves.toBeUndefined();
+  });
+
+  it("resizes CPU and memory, and only grows the disk", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    calls = [];
+    await d.resizeVm(ref, { vcpu: 4, ramMb: 8192, diskGb: 40 });
+    expect(calls.some((c) => c.path.endsWith("/resize"))).toBe(false);
+    await d.resizeVm(ref, { vcpu: 4, ramMb: 8192, diskGb: 120 });
+    expect(
+      calls
+        .filter((c) => c.path.endsWith("/resize"))
+        .at(-1)!
+        .form.get("size"),
+    ).toBe("120G");
+  });
+
+  it("opens a VNC proxy ticket for the console", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    const access = await d.console(ref);
+    expect(access).toMatchObject({ kind: "vnc", port: 5901, ticket: "PVEVNC:ABC" });
+  });
+});

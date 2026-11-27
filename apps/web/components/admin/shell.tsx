@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowLeft, BarChart3, Boxes, Building2, Cpu, CreditCard, Flag, LayoutDashboard, LifeBuoy, Menu, ScrollText, Server, ShieldCheck, Users, type LucideIcon } from "lucide-react";
+import { Activity, ArrowLeft, BarChart3, Boxes, Building2, Cpu, CreditCard, Flag, HardDrive, LayoutDashboard, LifeBuoy, type LucideIcon, Menu, ScrollText, Server, ShieldCheck, Users } from "lucide-react";
 import Link from "@/components/ui/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -35,6 +35,7 @@ const NAV: Array<{ title?: string; items: Item[] }> = [
     items: [
       { label: "Providers", href: "/admin/providers", icon: Server, permission: "providers:read" },
       { label: "Models & pricing", href: "/admin/models", icon: Boxes, permission: "models:read" },
+      { label: "Cloud VPS", href: "/admin/vps", icon: HardDrive, permission: "compute:read" },
       { label: "GPU & waitlist", href: "/admin/gpu", icon: Cpu, permission: "gpu:read" },
     ],
   },
