@@ -18,14 +18,40 @@ export default async function AdminVpsPage() {
     <>
       <PageHeader
         title="Cloud VPS"
-        badge={real.length ? <Badge variant="success">{real.length} Proxmox node{real.length === 1 ? "" : "s"}</Badge> : <Badge variant="amber">No real hardware yet</Badge>}
+        badge={
+          real.length ? (
+            <Badge variant="success">
+              {real.length} Proxmox node{real.length === 1 ? "" : "s"}
+            </Badge>
+          ) : (
+            <Badge variant="amber">No real hardware yet</Badge>
+          )
+        }
         description="Physical servers, IP pools, image templates and plans. Customers can order only where a region has an online, accepting node with the image mapped, a free IP and a priced plan."
       />
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard label="Servers" value={data.instances.length} hint={`${data.instances.filter((i) => i.status === "RUNNING").length} running`} />
-        <StatCard label="Nodes online" value={`${online.length}/${data.nodes.length}`} hint={`${real.length} Proxmox · ${data.nodes.length - real.length} simulator`} />
-        <StatCard label="Free IPv4" value={freeIps} hint={`${data.regions.length} region${data.regions.length === 1 ? "" : "s"}`} tone={freeIps < 5 ? "amber" : "default"} />
-        <StatCard label="Plans on sale" value={`${priced}/${data.plans.length}`} hint="A plan needs a price to be ordered" tone={priced ? "default" : "amber"} />
+        <StatCard
+          label="Servers"
+          value={data.instances.length}
+          hint={`${data.instances.filter((i) => i.status === "RUNNING").length} running`}
+        />
+        <StatCard
+          label="Nodes online"
+          value={`${online.length}/${data.nodes.length}`}
+          hint={`${real.length} Proxmox · ${data.nodes.length - real.length} simulator`}
+        />
+        <StatCard
+          label="Free IPv4"
+          value={freeIps}
+          hint={`${data.regions.length} region${data.regions.length === 1 ? "" : "s"}`}
+          tone={freeIps < 5 ? "amber" : "default"}
+        />
+        <StatCard
+          label="Plans on sale"
+          value={`${priced}/${data.plans.length}`}
+          hint="A plan needs a price to be ordered"
+          tone={priced ? "default" : "amber"}
+        />
       </div>
       <VpsAdmin data={data} canWrite={admin.can("compute:write")} />
     </>

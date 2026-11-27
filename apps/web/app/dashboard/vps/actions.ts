@@ -6,7 +6,16 @@ import { hashIp } from "@inrent/core/server";
 import { ServiceError } from "@inrent/services";
 import {
   addSshKey,
+  backupNow,
   createInstance,
+  createSnapshot,
+  deleteSnapshot,
+  renameInstance,
+  resizeInstance,
+  restoreSnapshot,
+  setBackups,
+  setFirewall,
+  type FirewallRuleInput,
   deleteInstance,
   deleteSshKey,
   instanceMetrics,
@@ -81,4 +90,38 @@ export async function openConsoleAction(id: string) {
     const { ticket } = await issueConsoleTicket(userId, orgId, id, meta);
     return { url: `${consoleGatewayUrl()}/v1/serial?t=${encodeURIComponent(ticket)}` };
   }, []);
+}
+
+const server = (id: string) => ["/dashboard/vps", `/dashboard/vps/${id}`];
+
+export async function renameServerAction(id: string, name: string) {
+  return run(({ userId, orgId, meta }) => renameInstance(userId, orgId, id, name, meta), server(id));
+}
+
+export async function setFirewallAction(id: string, input: { enabled: boolean; rules: FirewallRuleInput[] }) {
+  return run(({ userId, orgId, meta }) => setFirewall(userId, orgId, id, input, meta), server(id));
+}
+
+export async function createSnapshotAction(id: string, name: string) {
+  return run(({ userId, orgId, meta }) => createSnapshot(userId, orgId, id, name, meta), server(id));
+}
+
+export async function restoreSnapshotAction(id: string, snapshotId: string) {
+  return run(({ userId, orgId, meta }) => restoreSnapshot(userId, orgId, id, snapshotId, meta), server(id));
+}
+
+export async function deleteSnapshotAction(id: string, snapshotId: string) {
+  return run(({ userId, orgId, meta }) => deleteSnapshot(userId, orgId, id, snapshotId, meta), server(id));
+}
+
+export async function setBackupsAction(id: string, enabled: boolean) {
+  return run(({ userId, orgId, meta }) => setBackups(userId, orgId, id, enabled, meta), server(id));
+}
+
+export async function backupNowAction(id: string) {
+  return run(({ userId, orgId, meta }) => backupNow(userId, orgId, id, meta), server(id));
+}
+
+export async function resizeServerAction(id: string, plan: string) {
+  return run(({ userId, orgId, meta }) => resizeInstance(userId, orgId, id, plan, meta), server(id));
 }

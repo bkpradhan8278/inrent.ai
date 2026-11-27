@@ -85,3 +85,17 @@ export function accrue(input: {
 export function orderDepositNano(priceMonthlyCents: number): bigint {
   return hourlyNano(priceMonthlyCents) * 24n;
 }
+
+/** Automated daily backups add this share of the plan price while they are on. */
+export const BACKUP_SURCHARGE_PCT = 20;
+
+/** Monthly price of a server right now: plan price plus the backup surcharge when backups are on. */
+export function effectiveMonthlyCents(inst: {
+  priceMonthlyCents: number;
+  backupsEnabled: boolean;
+}): number {
+  return (
+    inst.priceMonthlyCents +
+    (inst.backupsEnabled ? Math.round((inst.priceMonthlyCents * BACKUP_SURCHARGE_PCT) / 100) : 0)
+  );
+}

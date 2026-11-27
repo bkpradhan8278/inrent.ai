@@ -1,0 +1,534 @@
+import { isIP } from "node:net";
+import { prisma, type Prisma } from "@inrent/db";
+import { recordAudit } from "../audit";
+import { requireOrgPermission } from "../authz";
+import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
+import { settleInstance } from "./billing";
+import {
+  ConflictError,
+  HOSTNAME,
+  loadInstance,
+  nodeCapacity,
+  UnavailableError,
+  type ActorMeta,
+  type InstanceRow,
+} from "./instances";
+import { BACKUP_SURCHARGE_PCT, effectiveMonthlyCents, hourlyNano } from "./pricing";
+
+/**
+ * Day-two management of a Cloud VPS: rename, firewall, snapshots, backups, resize.
+ * Like the rest of the control plane, these only validate and record intent; hypervisor work is
+ * queued as a VpsJob and carried out by the worker (jobs.ts).
+ */
+
+export const MAX_SNAPSHOTS = 3;
+export const MAX_FIREWALL_RULES = 50;
+export const BACKUPS_KEPT = 7;
+
+async function writable(userId: string, organizationId: string, id: string) {
+  await requireOrgPermission(userId, organizationId, "compute:write");
+  return loadInstance(id, { organizationId });
+}
+
+function assertIdle(row: InstanceRow) {
+  if (row.jobs.length)
+    throw new ConflictError(
+      "Another operation is still running on this server. Wait for it to finish.",
+    );
+}
+
+function assertUsable(row: InstanceRow) {
+  if (!["RUNNING", "STOPPED"].includes(row.status) || !row.driverRef) {
+    throw new ConflictError(
+      `This is not possible while the server is ${row.status.toLowerCase()}.`,
+    );
+  }
+}
+
+const audit = (
+  organizationId: string,
+  userId: string,
+  action: string,
+  targetId: string,
+  meta: ActorMeta,
+  metadata?: Prisma.InputJsonValue,
+  tx?: Prisma.TransactionClient,
+) =>
+  recordAudit(
+    {
+      organizationId,
+      actorType: "USER",
+      actorId: userId,
+      action,
+      targetType: "vps_instance",
+      targetId,
+      metadata,
+      ...meta,
+    },
+    tx,
+  );
+
+// ── Rename ───────────────────────────────────────────────────────────────────
+
+/** Changes the name shown in the console. The hostname inside the server is not changed. */
+export async function renameInstance(
+  userId: string,
+  organizationId: string,
+  id: string,
+  name: string,
+  meta: ActorMeta = {},
+) {
+  const row = await writable(userId, organizationId, id);
+  const next = name.trim().toLowerCase();
+  if (!HOSTNAME.test(next))
+    throw new ValidationError(
+      "Use lowercase letters, digits and hyphens (1–63 characters), starting and ending with a letter or digit.",
+    );
+  if (next === row.name) return;
+  const dup = await prisma.vpsInstance.findFirst({
+    where: { organizationId, name: next, deletedAt: null, id: { not: row.id } },
+    select: { id: true },
+  });
+  if (dup) throw new ConflictError(`You already have a server called "${next}".`);
+  await prisma.vpsInstance.update({ where: { id: row.id }, data: { name: next } });
+  await audit(organizationId, userId, "vps.renamed", row.id, meta, { from: row.name, to: next });
+}
+
+// ── Firewall ─────────────────────────────────────────────────────────────────
+
+export interface FirewallRuleInput {
+  protocol: "tcp" | "udp" | "icmp" | "any";
+  portRange?: string;
+  sourceCidr?: string;
+  note?: string;
+}
+
+export async function getFirewall(organizationId: string, id: string) {
+  const row = await loadInstance(id, { organizationId });
+  const rules = await prisma.vpsFirewallRule.findMany({
+    where: { instanceId: row.id },
+    orderBy: [{ position: "asc" }, { createdAt: "asc" }],
+  });
+  return {
+    enabled: row.firewallEnabled,
+    rules: rules.map((r) => ({
+      id: r.id,
+      protocol: r.protocol,
+      portRange: r.portRange,
+      sourceCidr: r.sourceCidr,
+      note: r.note,
+    })),
+  };
+}
+
+function validCidr(v: string): boolean {
+  const [ip, bits, extra] = v.split("/");
+  if (extra !== undefined || !ip || isIP(ip) !== 4) return false;
+  if (bits === undefined) return true;
+  return /^\d{1,2}$/.test(bits) && Number(bits) <= 32;
+}
+
+function validPorts(v: string): boolean {
+  const m = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(v);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = m[2] === undefined ? a : Number(m[2]);
+  return a >= 1 && b <= 65535 && a <= b;
+}
+
+/**
+ * Replaces the inbound allow-list and turns the firewall on or off. With the firewall on,
+ * everything inbound that no rule allows is dropped; outbound is always allowed.
+ */
+export async function setFirewall(
+  userId: string,
+  organizationId: string,
+  id: string,
+  input: { enabled: boolean; rules: FirewallRuleInput[] },
+  meta: ActorMeta = {},
+) {
+  const row = await writable(userId, organizationId, id);
+  assertIdle(row);
+  if (input.rules.length > MAX_FIREWALL_RULES)
+    throw new ValidationError(`A server can have up to ${MAX_FIREWALL_RULES} firewall rules.`);
+  const rules = input.rules.map((r, i) => {
+    const protocol = r.protocol;
+    if (!["tcp", "udp", "icmp", "any"].includes(protocol))
+      throw new ValidationError(`Rule ${i + 1}: unknown protocol.`);
+    const portRange = (r.portRange ?? "").trim();
+    if ((protocol === "tcp" || protocol === "udp") && !validPorts(portRange))
+      throw new ValidationError(
+        `Rule ${i + 1}: enter a port (22) or a range (8000-8100) between 1 and 65535.`,
+      );
+    const sourceCidr = (r.sourceCidr ?? "").trim() || "0.0.0.0/0";
+    if (!validCidr(sourceCidr))
+      throw new ValidationError(
+        `Rule ${i + 1}: the source must be an IPv4 address or range like 203.0.113.0/24.`,
+      );
+    return {
+      protocol,
+      portRange: protocol === "tcp" || protocol === "udp" ? portRange : "",
+      sourceCidr,
+      note: (r.note ?? "").trim().slice(0, 60),
+      position: i,
+    };
+  });
+  await prisma.$transaction(async (tx) => {
+    await tx.vpsFirewallRule.deleteMany({ where: { instanceId: row.id } });
+    if (rules.length)
+      await tx.vpsFirewallRule.createMany({
+        data: rules.map((r) => ({ ...r, instanceId: row.id })),
+      });
+    await tx.vpsInstance.update({
+      where: { id: row.id },
+      data: { firewallEnabled: input.enabled },
+    });
+    if (row.driverRef)
+      await tx.vpsJob.create({
+        data: { kind: "firewall.apply", instanceId: row.id, organizationId },
+      });
+    await audit(
+      organizationId,
+      userId,
+      "vps.firewall_updated",
+      row.id,
+      meta,
+      { enabled: input.enabled, rules: rules.length },
+      tx,
+    );
+  });
+}
+
+// ── Snapshots and backups ────────────────────────────────────────────────────
+
+export async function listSnapshots(organizationId: string, id: string) {
+  const row = await loadInstance(id, { organizationId });
+  const snaps = await prisma.vpsSnapshot.findMany({
+    where: { instanceId: row.id },
+    orderBy: { createdAt: "desc" },
+  });
+  return snaps.map((s) => ({
+    id: s.id,
+    kind: s.kind,
+    name: s.name,
+    status: s.status,
+    sizeGb: s.sizeGb,
+    automatic: s.automatic,
+    createdAt: s.createdAt.toISOString(),
+  }));
+}
+
+export async function createSnapshot(
+  userId: string,
+  organizationId: string,
+  id: string,
+  name: string,
+  meta: ActorMeta = {},
+) {
+  const row = await writable(userId, organizationId, id);
+  assertUsable(row);
+  assertIdle(row);
+  const label =
+    name.trim().slice(0, 60) ||
+    `snapshot-${new Date().toISOString().slice(0, 16).replace("T", "-")}`;
+  const count = await prisma.vpsSnapshot.count({
+    where: { instanceId: row.id, kind: "SNAPSHOT", status: { not: "ERROR" } },
+  });
+  if (count >= MAX_SNAPSHOTS)
+    throw new ForbiddenError(`A server can keep ${MAX_SNAPSHOTS} snapshots. Delete one first.`);
+  return prisma.$transaction(async (tx) => {
+    const snap = await tx.vpsSnapshot.create({
+      data: { instanceId: row.id, kind: "SNAPSHOT", name: label },
+    });
+    await tx.vpsJob.create({
+      data: {
+        kind: "snapshot.create",
+        instanceId: row.id,
+        organizationId,
+        payload: { snapshotId: snap.id },
+      },
+    });
+    await audit(organizationId, userId, "vps.snapshot_created", row.id, meta, { name: label }, tx);
+    return { id: snap.id };
+  });
+}
+
+/** Rolls the disk back to a snapshot, or restores a backup over the server. Data written since is lost. */
+export async function restoreSnapshot(
+  userId: string,
+  organizationId: string,
+  id: string,
+  snapshotId: string,
+  meta: ActorMeta = {},
+) {
+  const row = await writable(userId, organizationId, id);
+  assertUsable(row);
+  assertIdle(row);
+  const snap = await prisma.vpsSnapshot.findFirst({
+    where: { id: snapshotId, instanceId: row.id },
+  });
+  if (!snap) throw new NotFoundError(snap === null ? "Snapshot" : "Backup");
+  if (snap.status !== "READY" || !snap.driverRef)
+    throw new ConflictError("This copy is not ready yet.");
+  await prisma.$transaction(async (tx) => {
+    await tx.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "RESTORING" } });
+    await tx.vpsJob.create({
+      data: {
+        kind: snap.kind === "BACKUP" ? "backup.restore" : "snapshot.restore",
+        instanceId: row.id,
+        organizationId,
+        payload: { snapshotId: snap.id },
+      },
+    });
+    await audit(
+      organizationId,
+      userId,
+      snap.kind === "BACKUP" ? "vps.backup_restored" : "vps.snapshot_restored",
+      row.id,
+      meta,
+      { name: snap.name },
+      tx,
+    );
+  });
+}
+
+export async function deleteSnapshot(
+  userId: string,
+  organizationId: string,
+  id: string,
+  snapshotId: string,
+  meta: ActorMeta = {},
+) {
+  const row = await writable(userId, organizationId, id);
+  const snap = await prisma.vpsSnapshot.findFirst({
+    where: { id: snapshotId, instanceId: row.id },
+  });
+  if (!snap) throw new NotFoundError("Snapshot");
+  if (snap.status === "CREATING" || snap.status === "RESTORING" || snap.status === "DELETING")
+    throw new ConflictError("Wait for the current operation on this copy to finish.");
+  await prisma.$transaction(async (tx) => {
+    await tx.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "DELETING" } });
+    await tx.vpsJob.create({
+      data: {
+        kind: "snapshot.delete",
+        instanceId: row.id,
+        organizationId,
+        payload: { snapshotId: snap.id },
+      },
+    });
+    await audit(
+      organizationId,
+      userId,
+      "vps.snapshot_deleted",
+      row.id,
+      meta,
+      { name: snap.name, kind: snap.kind },
+      tx,
+    );
+  });
+}
+
+/** Turns automated daily backups on or off. The surcharge applies from now (hours so far are settled first). */
+export async function setBackups(
+  userId: string,
+  organizationId: string,
+  id: string,
+  enabled: boolean,
+  meta: ActorMeta = {},
+) {
+  const row = await writable(userId, organizationId, id);
+  if (row.backupsEnabled === enabled) return { effectiveMonthlyCents: effectiveMonthlyCents(row) };
+  await settleInstance(row.id);
+  await prisma.vpsInstance.update({ where: { id: row.id }, data: { backupsEnabled: enabled } });
+  await audit(organizationId, userId, enabled ? "vps.backups_on" : "vps.backups_off", row.id, meta);
+  return {
+    effectiveMonthlyCents: effectiveMonthlyCents({
+      priceMonthlyCents: row.priceMonthlyCents,
+      backupsEnabled: enabled,
+    }),
+  };
+}
+
+export async function backupNow(
+  userId: string,
+  organizationId: string,
+  id: string,
+  meta: ActorMeta = {},
+) {
+  const row = await writable(userId, organizationId, id);
+  assertUsable(row);
+  assertIdle(row);
+  if (!row.backupsEnabled)
+    throw new ConflictError(
+      `Turn on backups first (+${BACKUP_SURCHARGE_PCT}% of the server price).`,
+    );
+  const recent = await prisma.vpsSnapshot.count({
+    where: {
+      instanceId: row.id,
+      kind: "BACKUP",
+      automatic: false,
+      createdAt: { gt: new Date(Date.now() - 3_600_000) },
+    },
+  });
+  if (recent) throw new ConflictError("You can take one manual backup per hour.");
+  return prisma.$transaction(async (tx) => {
+    const snap = await tx.vpsSnapshot.create({
+      data: {
+        instanceId: row.id,
+        kind: "BACKUP",
+        name: `manual-${new Date().toISOString().slice(0, 16).replace("T", "-")}`,
+      },
+    });
+    await tx.vpsJob.create({
+      data: {
+        kind: "snapshot.create",
+        instanceId: row.id,
+        organizationId,
+        payload: { snapshotId: snap.id },
+      },
+    });
+    await audit(organizationId, userId, "vps.backup_now", row.id, meta, undefined, tx);
+    return { id: snap.id };
+  });
+}
+
+/** Worker: queue a daily backup for every server with backups on that has none from the last 23 hours. */
+export async function scheduleDailyBackups(): Promise<number> {
+  const due = await prisma.vpsInstance.findMany({
+    where: {
+      backupsEnabled: true,
+      deletedAt: null,
+      status: { in: ["RUNNING", "STOPPED"] },
+      driverRef: { not: null },
+      snapshots: {
+        none: { kind: "BACKUP", createdAt: { gt: new Date(Date.now() - 23 * 3_600_000) } },
+      },
+      jobs: { none: { status: { in: ["QUEUED", "RUNNING"] } } },
+    },
+    select: { id: true, organizationId: true },
+    take: 200,
+  });
+  for (const inst of due) {
+    await prisma.$transaction(async (tx) => {
+      const snap = await tx.vpsSnapshot.create({
+        data: {
+          instanceId: inst.id,
+          kind: "BACKUP",
+          name: `auto-${new Date().toISOString().slice(0, 10)}`,
+          automatic: true,
+        },
+      });
+      await tx.vpsJob.create({
+        data: {
+          kind: "snapshot.create",
+          instanceId: inst.id,
+          organizationId: inst.organizationId,
+          payload: { snapshotId: snap.id, auto: true },
+        },
+      });
+    });
+  }
+  return due.length;
+}
+
+// ── Resize ───────────────────────────────────────────────────────────────────
+
+/** Plans this server can move to: priced, active, same CPU type, and no smaller disk (disks only grow). */
+export async function resizeOptions(organizationId: string, id: string) {
+  const row = await loadInstance(id, { organizationId });
+  const plans = await prisma.vpsPlan.findMany({
+    where: {
+      active: true,
+      priceMonthlyCents: { not: null },
+      diskGb: { gte: row.diskGb },
+      category: row.category,
+    },
+    orderBy: [{ sortOrder: "asc" }, { vcpu: "asc" }],
+  });
+  return plans
+    .filter((p) => p.slug !== row.plan?.slug)
+    .map((p) => ({
+      slug: p.slug,
+      name: p.name,
+      vcpu: p.vcpu,
+      ramMb: p.ramMb,
+      diskGb: p.diskGb,
+      bandwidthGb: p.bandwidthGb,
+      priceMonthlyCents: p.priceMonthlyCents!,
+      hourlyNano: hourlyNano(p.priceMonthlyCents!).toString(),
+    }));
+}
+
+/**
+ * Moves a powered-off server to another plan. CPU and memory change; the disk grows (never
+ * shrinks). The new price applies from now; hours so far are charged at the old price.
+ */
+export async function resizeInstance(
+  userId: string,
+  organizationId: string,
+  id: string,
+  planSlug: string,
+  meta: ActorMeta = {},
+) {
+  const row = await writable(userId, organizationId, id);
+  assertIdle(row);
+  if (row.status !== "STOPPED")
+    throw new ConflictError(
+      "Shut the server down before resizing it. It stays off afterwards; power it on when you are ready.",
+    );
+  if (row.priceMonthlyCents === 0)
+    throw new ForbiddenError("Staff test servers cannot be resized.");
+  const plan = await prisma.vpsPlan.findFirst({ where: { slug: planSlug, active: true } });
+  if (!plan || plan.priceMonthlyCents === null)
+    throw new ValidationError("That plan is not available.");
+  if (plan.category !== row.category)
+    throw new ValidationError("Resize stays within the same CPU type (shared or dedicated).");
+  if (plan.diskGb < row.diskGb)
+    throw new ValidationError(`Disks cannot shrink: choose a plan with at least ${row.diskGb} GB.`);
+  if (!row.nodeId) throw new UnavailableError("The server is not assigned to a machine.");
+
+  await prisma.$transaction(async (tx) => {
+    // Lock the node so a concurrent order cannot take the same headroom.
+    await tx.$queryRaw`SELECT id FROM "VpsNode" WHERE id = ${row.nodeId}::uuid FOR UPDATE`;
+    const cap = (await nodeCapacity(tx)).find((n) => n.id === row.nodeId);
+    if (!cap) throw new UnavailableError("The server's machine is unavailable.");
+    const dedicated = row.category === "DEDICATED";
+    const extraUnits = (plan.vcpu - row.vcpu) * (dedicated ? cap.cpuOvercommit : 1);
+    if (
+      cap.cpu.used + extraUnits > cap.cpu.total ||
+      cap.ramMb.used + (plan.ramMb - row.ramMb) > cap.ramMb.total ||
+      cap.diskGb.used + (plan.diskGb - row.diskGb) > cap.diskGb.total
+    ) {
+      throw new UnavailableError(
+        "The machine this server runs on has no room for that size right now. Try a smaller step, or contact support.",
+      );
+    }
+  });
+  // Charge the hours used at the old price before the price changes.
+  await settleInstance(row.id);
+  await prisma.$transaction(async (tx) => {
+    await tx.vpsInstance.update({
+      where: { id: row.id },
+      data: {
+        planId: plan.id,
+        vcpu: plan.vcpu,
+        ramMb: plan.ramMb,
+        diskGb: plan.diskGb,
+        bandwidthGb: plan.bandwidthGb,
+        priceMonthlyCents: plan.priceMonthlyCents!,
+      },
+    });
+    await tx.vpsJob.create({
+      data: { kind: "instance.resize", instanceId: row.id, organizationId },
+    });
+    await audit(
+      organizationId,
+      userId,
+      "vps.resized",
+      row.id,
+      meta,
+      { from: row.plan?.slug ?? null, to: plan.slug },
+      tx,
+    );
+  });
+}

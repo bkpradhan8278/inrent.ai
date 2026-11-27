@@ -147,6 +147,10 @@ export class SimulatorDriver implements VirtDriver {
     return { ref: `backup/${ref}-${stamp}`, sizeGb: round(2 + 8 * unit(`${ref}:${stamp}`)) };
   }
 
+  async restoreBackup(): Promise<void> {
+    await delay(5000 / speed());
+  }
+
   async deleteBackup(): Promise<void> {
     await delay(600 / speed());
   }

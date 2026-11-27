@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { ServiceError } from "@inrent/services";
 import {
   addVpsIpRange,
+  adminCreateTestServer,
   adminVpsInstanceAction,
   createVpsNode,
   createVpsPlan,
@@ -23,7 +24,10 @@ import { requireAdmin } from "@/lib/session";
 export type VpsAdminResult<T = void> = { ok: true; data: T } | { ok: false; error: string };
 
 /** Re-checks the platform role here; every service function checks it again. */
-async function run<T>(write: boolean, fn: (adminId: string) => Promise<T>): Promise<VpsAdminResult<T>> {
+async function run<T>(
+  write: boolean,
+  fn: (adminId: string) => Promise<T>,
+): Promise<VpsAdminResult<T>> {
   const admin = await requireAdmin(write ? "compute:write" : "compute:read");
   try {
     const data = await fn(admin.user.id);
@@ -36,7 +40,12 @@ async function run<T>(write: boolean, fn: (adminId: string) => Promise<T>): Prom
   }
 }
 
-export async function createRegionAction(input: { slug: string; name: string; city: string; country: string }) {
+export async function createRegionAction(input: {
+  slug: string;
+  name: string;
+  city: string;
+  country: string;
+}) {
   return run(true, (a) => createVpsRegion(a, input));
 }
 export async function setRegionEnabledAction(id: string, enabled: boolean) {
@@ -51,19 +60,40 @@ export async function testNodeAction(id: string) {
 export async function updateNodeAction(id: string, input: Parameters<typeof updateVpsNode>[2]) {
   return run(true, (a) => updateVpsNode(a, id, input));
 }
-export async function setTemplateAction(nodeId: string, imageId: string, templateRef: string | null) {
+export async function setTemplateAction(
+  nodeId: string,
+  imageId: string,
+  templateRef: string | null,
+) {
   return run(true, (a) => setVpsNodeTemplate(a, nodeId, imageId, templateRef));
 }
-export async function addIpRangeAction(input: { regionId: string; range: string; gateway: string; prefixLen: number }) {
+export async function addIpRangeAction(input: {
+  regionId: string;
+  range: string;
+  gateway: string;
+  prefixLen: number;
+}) {
   return run(true, (a) => addVpsIpRange(a, input));
 }
 export async function removeIpsAction(input: { regionId: string; range: string }) {
   return run(true, (a) => removeFreeVpsIps(a, input));
 }
-export async function updatePlanAction(id: string, input: { priceMonthlyCents?: number | null; active?: boolean }) {
+export async function updatePlanAction(
+  id: string,
+  input: { priceMonthlyCents?: number | null; active?: boolean },
+) {
   return run(true, (a) => updateVpsPlan(a, id, input));
 }
-export async function createPlanAction(input: { slug: string; name: string; category: VpsCategory; vcpu: number; ramMb: number; diskGb: number; bandwidthGb: number; priceMonthlyCents: number | null }) {
+export async function createPlanAction(input: {
+  slug: string;
+  name: string;
+  category: VpsCategory;
+  vcpu: number;
+  ramMb: number;
+  diskGb: number;
+  bandwidthGb: number;
+  priceMonthlyCents: number | null;
+}) {
   return run(true, (a) => createVpsPlan(a, input));
 }
 export async function setImageEnabledAction(id: string, enabled: boolean) {
@@ -71,4 +101,12 @@ export async function setImageEnabledAction(id: string, enabled: boolean) {
 }
 export async function serverAction(id: string, action: "suspend" | "unsuspend" | "delete") {
   return run(true, (a) => adminVpsInstanceAction(a, id, action));
+}
+export async function createTestServerAction(input: {
+  name: string;
+  region: string;
+  image: string;
+  plan: string;
+}) {
+  return run(true, (a) => adminCreateTestServer(a, input));
 }

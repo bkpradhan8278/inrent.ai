@@ -3,6 +3,7 @@ import { prisma, type VpsInstanceStatus } from "@inrent/db";
 import { notify } from "../notifications";
 import { aad, decrypt } from "../secrets";
 import { BILLABLE, settleInstance } from "./billing";
+import { BACKUPS_KEPT } from "./manage";
 import { driverFor, DriverError, type FirewallRule, type VirtDriver, type VmSpec } from "./virt";
 
 /**
@@ -189,8 +190,17 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
   async "instance.delete"(job) {
     const { inst, driver } = await load(job);
     if (inst.deletedAt) return { skipped: true };
-    if (inst.driverRef) await driver.deleteVm(inst.driverRef);
+    if (inst.driverRef) {
+      // Backups live on backup storage, outside the VM: remove them before the VM itself.
+      const backups = await prisma.vpsSnapshot.findMany({
+        where: { instanceId: inst.id, kind: "BACKUP", driverRef: { not: null } },
+      });
+      for (const b of backups)
+        await driver.deleteBackup(inst.driverRef, b.driverRef!).catch(() => {});
+      await driver.deleteVm(inst.driverRef);
+    }
     await prisma.$transaction([
+      prisma.vpsSnapshot.deleteMany({ where: { instanceId: inst.id } }),
       // Released addresses rest for a day before reuse, so a new customer does not inherit stale traffic.
       prisma.vpsIpAddress.updateMany({
         where: { instanceId: inst.id },
@@ -219,6 +229,76 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       diskGb: inst.diskGb,
     });
     return { vcpu: inst.vcpu, ramMb: inst.ramMb, diskGb: inst.diskGb };
+  },
+
+  async "snapshot.create"(job) {
+    const { inst, driver } = await load(job);
+    const snap = await prisma.vpsSnapshot.findUnique({
+      where: { id: String(job.payload.snapshotId ?? "") },
+    });
+    if (!snap || snap.status !== "CREATING") return { skipped: true };
+    if (!inst.driverRef) throw new DriverError("The server has no VM.", false);
+    const result =
+      snap.kind === "BACKUP"
+        ? await driver.createBackup(inst.driverRef)
+        : await driver.createSnapshot(inst.driverRef, snap.id.slice(0, 8));
+    await prisma.vpsSnapshot.update({
+      where: { id: snap.id },
+      data: { status: "READY", driverRef: result.ref, sizeGb: result.sizeGb },
+    });
+    // Automated backups keep the most recent BACKUPS_KEPT.
+    if (snap.kind === "BACKUP" && snap.automatic) {
+      const old = await prisma.vpsSnapshot.findMany({
+        where: { instanceId: inst.id, kind: "BACKUP", automatic: true, status: "READY" },
+        orderBy: { createdAt: "desc" },
+        skip: BACKUPS_KEPT,
+      });
+      for (const o of old) {
+        if (o.driverRef) await driver.deleteBackup(inst.driverRef, o.driverRef).catch(() => {});
+        await prisma.vpsSnapshot.delete({ where: { id: o.id } });
+      }
+    }
+    return { ref: result.ref, sizeGb: result.sizeGb };
+  },
+
+  async "snapshot.restore"(job) {
+    const { inst, driver } = await load(job);
+    const snap = await prisma.vpsSnapshot.findUnique({
+      where: { id: String(job.payload.snapshotId ?? "") },
+    });
+    if (!snap?.driverRef || !inst.driverRef) throw new DriverError("Snapshot not found.", false);
+    await driver.restoreSnapshot(inst.driverRef, snap.driverRef);
+    await prisma.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "READY" } });
+    await setStatus(inst, "RUNNING", { lastError: null });
+    return { restored: snap.id };
+  },
+
+  async "backup.restore"(job) {
+    const { inst, driver } = await load(job);
+    const snap = await prisma.vpsSnapshot.findUnique({
+      where: { id: String(job.payload.snapshotId ?? "") },
+    });
+    if (!snap?.driverRef || !inst.driverRef) throw new DriverError("Backup not found.", false);
+    await driver.restoreBackup(inst.driverRef, snap.driverRef);
+    // The disk is now the backup's: snapshots of the replaced disk no longer exist.
+    await prisma.vpsSnapshot.deleteMany({ where: { instanceId: inst.id, kind: "SNAPSHOT" } });
+    await prisma.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "READY" } });
+    await setStatus(inst, "RUNNING", { lastError: null });
+    return { restored: snap.id };
+  },
+
+  async "snapshot.delete"(job) {
+    const { inst, driver } = await load(job);
+    const snap = await prisma.vpsSnapshot.findUnique({
+      where: { id: String(job.payload.snapshotId ?? "") },
+    });
+    if (!snap) return { skipped: true };
+    if (snap.driverRef && inst.driverRef) {
+      if (snap.kind === "BACKUP") await driver.deleteBackup(inst.driverRef, snap.driverRef);
+      else await driver.deleteSnapshot(inst.driverRef, snap.driverRef);
+    }
+    await prisma.vpsSnapshot.delete({ where: { id: snap.id } });
+    return { deleted: snap.id };
   },
 
   async "firewall.apply"(job) {
@@ -259,6 +339,21 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       link: `/dashboard/vps/${inst.id}`,
       dedupeKey: `vps-failed:${inst.id}`,
     });
+    return;
+  }
+  if (job.kind.startsWith("snapshot.") || job.kind === "backup.restore") {
+    const snapshotId = String(job.payload.snapshotId ?? "");
+    const snap = await prisma.vpsSnapshot.findUnique({ where: { id: snapshotId } });
+    if (snap) {
+      // A failed create leaves nothing usable; a failed restore/delete leaves the copy as it was.
+      await prisma.vpsSnapshot.update({
+        where: { id: snap.id },
+        data: {
+          status: job.kind === "snapshot.create" ? "ERROR" : snap.driverRef ? "READY" : "ERROR",
+        },
+      });
+    }
+    await prisma.vpsInstance.update({ where: { id: inst.id }, data: { lastError: message } });
     return;
   }
   if (job.kind === "instance.reinstall" || job.kind === "instance.delete") {

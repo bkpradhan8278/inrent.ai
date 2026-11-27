@@ -6,6 +6,7 @@ export * from "./sshKeys";
 export * from "./admin";
 export * from "./jobs";
 export * from "./console";
+export * from "./manage";
 export {
   DRIVERS,
   driverFor,

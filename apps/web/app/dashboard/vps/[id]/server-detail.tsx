@@ -1,23 +1,67 @@
 "use client";
 
-import { ArrowLeft, Cpu, FlaskConical, Globe2, HardDrive, Loader2, MapPin, MemoryStick, Power, PowerOff, RefreshCw, RotateCcw, Terminal, Trash2, Zap } from "lucide-react";
+import {
+  ArrowLeft,
+  Cpu,
+  FlaskConical,
+  Globe2,
+  HardDrive,
+  Loader2,
+  MapPin,
+  MemoryStick,
+  Power,
+  PowerOff,
+  RefreshCw,
+  RotateCcw,
+  Terminal,
+  Trash2,
+  Zap,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import type { MetricsRange, SerializedInstance } from "@inrent/services/vps";
-import { ConfirmDialog, PlainCode, SecretReveal, useAction } from "@/components/dashboard/client-kit";
+import {
+  ConfirmDialog,
+  PlainCode,
+  SecretReveal,
+  useAction,
+} from "@/components/dashboard/client-kit";
 import { Section } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Label, NativeSelect } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import Link from "@/components/ui/link";
-import { formatCents, formatHourly, formatRam, formatTransfer, JOB_LABEL, POWER_LABEL, STATUS_LABEL, STATUS_VARIANT } from "@/components/vps/format";
+import {
+  formatCents,
+  formatHourly,
+  formatRam,
+  formatTransfer,
+  JOB_LABEL,
+  POWER_LABEL,
+  STATUS_LABEL,
+  STATUS_VARIANT,
+} from "@/components/vps/format";
 import { SERIES, UsageChart, type UsagePoint } from "@/components/vps/usage-chart";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { hrefFor } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
-import { deleteServerAction, powerServerAction, reinstallServerAction, serverStateAction } from "../actions";
+import { BackupsPanel, FirewallPanel, RenameField, ResizePanel } from "./manage-panels";
+import {
+  deleteServerAction,
+  powerServerAction,
+  reinstallServerAction,
+  serverStateAction,
+} from "../actions";
 
 interface State {
   server: SerializedInstance;
@@ -44,6 +88,10 @@ export function ServerDetail({
   images,
   sshKeys,
   spentThisMonthNano,
+  firewall,
+  copies,
+  resizeOptions,
+  surchargePct,
 }: {
   initial: State;
   activity: Activity[];
@@ -51,6 +99,10 @@ export function ServerDetail({
   images: Array<{ slug: string; name: string; minDiskGb: number }>;
   sshKeys: Array<{ id: string; name: string }>;
   spentThisMonthNano: string;
+  firewall: React.ComponentProps<typeof FirewallPanel>["initial"];
+  copies: React.ComponentProps<typeof BackupsPanel>["copies"];
+  resizeOptions: React.ComponentProps<typeof ResizePanel>["options"];
+  surchargePct: number;
 }) {
   const router = useRouter();
   const { pending, run } = useAction();
@@ -58,10 +110,17 @@ export function ServerDetail({
   const [range, setRange] = React.useState<MetricsRange>(initial.metrics.range);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [reinstallOpen, setReinstallOpen] = React.useState(false);
-  const [reinstall, setReinstall] = React.useState({ image: initial.server.image.slug, keys: [] as string[] });
+  const [reinstall, setReinstall] = React.useState({
+    image: initial.server.image.slug,
+    keys: [] as string[],
+  });
   const [password, setPassword] = React.useState<string | null>(null);
   const s = state.server;
-  const busy = Boolean(s.pendingJob) || s.status === "PROVISIONING" || s.status === "REINSTALLING" || s.status === "DELETING";
+  const busy =
+    Boolean(s.pendingJob) ||
+    s.status === "PROVISIONING" ||
+    s.status === "REINSTALLING" ||
+    s.status === "DELETING";
 
   // Take fresh server-rendered data when the page is re-rendered (after an action).
   const [seen, setSeen] = React.useState(initial);
@@ -73,7 +132,8 @@ export function ServerDetail({
   const refresh = React.useCallback(
     async (r: MetricsRange = range) => {
       const res = await serverStateAction(s.id, r);
-      if (res.ok) setState({ server: res.data.server, metrics: res.data.metrics as State["metrics"] });
+      if (res.ok)
+        setState({ server: res.data.server, metrics: res.data.metrics as State["metrics"] });
       else if (/not found/i.test(res.error)) router.push(hrefFor("/dashboard/vps"));
     },
     [range, router, s.id],
@@ -93,7 +153,9 @@ export function ServerDetail({
   }, [busy, router]);
 
   async function power(action: "start" | "stop" | "reboot" | "force_stop") {
-    const ok = await run(() => powerServerAction(s.id, action), { success: `${POWER_LABEL[action]} requested` });
+    const ok = await run(() => powerServerAction(s.id, action), {
+      success: `${POWER_LABEL[action]} requested`,
+    });
     if (ok !== undefined) void refresh();
   }
 
@@ -103,17 +165,25 @@ export function ServerDetail({
 
   return (
     <>
-      <Link href="/dashboard/vps" className="mb-3 inline-flex items-center gap-1.5 text-[13px] text-fg-subtle hover:text-fg">
+      <Link
+        href="/dashboard/vps"
+        className="mb-3 inline-flex items-center gap-1.5 text-[13px] text-fg-subtle hover:text-fg"
+      >
         <ArrowLeft className="size-3.5" /> Servers
       </Link>
 
       <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-[1.6rem] font-semibold tracking-tight text-fg">{s.name}</h1>
+            <h1 className="font-display text-[1.6rem] font-semibold tracking-tight text-fg">
+              {s.name}
+            </h1>
+            <RenameField key={s.name} id={s.id} name={s.name} canWrite={canWrite} />
             <Badge variant={STATUS_VARIANT[s.status] ?? "neutral"}>
               {busy ? <Loader2 className="animate-spin" /> : null}
-              {s.pendingJob && !["PROVISIONING", "REINSTALLING", "DELETING"].includes(s.status) ? `${JOB_LABEL[s.pendingJob] ?? "Working"}…` : (STATUS_LABEL[s.status] ?? s.status)}
+              {s.pendingJob && !["PROVISIONING", "REINSTALLING", "DELETING"].includes(s.status)
+                ? `${JOB_LABEL[s.pendingJob] ?? "Working"}…`
+                : (STATUS_LABEL[s.status] ?? s.status)}
             </Badge>
             {s.simulated ? (
               <Badge variant="outline" title="Runs on a simulator node: no real machine">
@@ -135,8 +205,17 @@ export function ServerDetail({
         </div>
         {canWrite ? (
           <div className="flex flex-wrap items-center gap-2">
-            <Button asChild size="sm" variant="secondary" className={cn(s.status !== "RUNNING" && "pointer-events-none opacity-50")}>
-              <Link href={`/dashboard/vps/${s.id}/console`} aria-disabled={s.status !== "RUNNING"} tabIndex={s.status !== "RUNNING" ? -1 : undefined}>
+            <Button
+              asChild
+              size="sm"
+              variant="secondary"
+              className={cn(s.status !== "RUNNING" && "pointer-events-none opacity-50")}
+            >
+              <Link
+                href={`/dashboard/vps/${s.id}/console`}
+                aria-disabled={s.status !== "RUNNING"}
+                tabIndex={s.status !== "RUNNING" ? -1 : undefined}
+              >
                 <Terminal /> Console
               </Link>
             </Button>
@@ -146,13 +225,29 @@ export function ServerDetail({
               </Button>
             ) : (
               <>
-                <Button size="sm" variant="secondary" disabled={pending || busy || s.status !== "RUNNING"} onClick={() => power("reboot")}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={pending || busy || s.status !== "RUNNING"}
+                  onClick={() => power("reboot")}
+                >
                   <RefreshCw /> Restart
                 </Button>
-                <Button size="sm" variant="secondary" disabled={pending || busy || s.status !== "RUNNING"} onClick={() => power("stop")}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={pending || busy || s.status !== "RUNNING"}
+                  onClick={() => power("stop")}
+                >
                   <PowerOff /> Shut down
                 </Button>
-                <Button size="sm" variant="ghost" disabled={pending || busy || s.status !== "RUNNING"} onClick={() => power("force_stop")} title="Cut power immediately, like pulling the plug">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={pending || busy || s.status !== "RUNNING"}
+                  onClick={() => power("force_stop")}
+                  title="Cut power immediately, like pulling the plug"
+                >
                   <Zap /> Force off
                 </Button>
               </>
@@ -162,10 +257,17 @@ export function ServerDetail({
       </div>
 
       {s.status === "SUSPENDED" ? (
-        <div role="alert" className="mb-6 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger">
+        <div
+          role="alert"
+          className="mb-6 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger"
+        >
           {s.suspendedReason === "billing" ? (
             <>
-              Suspended because the wallet ran out. The disk is kept. <Link href="/dashboard/billing" className="font-medium underline underline-offset-2">Add credits</Link> and the server starts again automatically within a few minutes.
+              Suspended because the wallet ran out. The disk is kept.{" "}
+              <Link href="/dashboard/billing" className="font-medium underline underline-offset-2">
+                Add credits
+              </Link>{" "}
+              and the server starts again automatically within a few minutes.
             </>
           ) : (
             "This server was suspended by INRENT staff. Contact support."
@@ -173,174 +275,348 @@ export function ServerDetail({
         </div>
       ) : null}
       {s.status === "ERROR" && s.lastError ? (
-        <div role="alert" className="mb-6 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger">
+        <div
+          role="alert"
+          className="mb-6 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger"
+        >
           {s.lastError}
         </div>
       ) : null}
       {s.status === "PROVISIONING" ? (
         <div className="mb-6 flex items-center gap-2 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
-          <Loader2 className="size-4 animate-spin" /> Creating the server. This usually takes under a minute; billing starts once it is running.
+          <Loader2 className="size-4 animate-spin" /> Creating the server. This usually takes under
+          a minute; billing starts once it is running.
         </div>
       ) : null}
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="grid gap-6">
-          <Section
-            title="Usage"
-            description={state.metrics.simulated ? "Simulated metrics — this server is not a real machine." : "Measured every 30 seconds from the hypervisor."}
-            actions={
-              <div role="tablist" aria-label="Time range" className="inline-flex h-8 items-center rounded-md border border-border bg-surface p-0.5">
-                {RANGES.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    role="tab"
-                    aria-selected={r === range}
-                    onClick={() => {
-                      setRange(r);
-                      void refresh(r);
-                    }}
-                    className={cn("rounded px-2.5 py-1 text-[12px] font-medium transition-colors", r === range ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg-muted")}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
-            }
-          >
-            {state.metrics.points.length < 2 ? (
-              <p className="py-10 text-center text-sm text-fg-muted">{s.status === "RUNNING" ? "Collecting the first measurements…" : "No measurements in this period. Metrics are recorded while the server is running."}</p>
-            ) : (
-              <div className="grid gap-6 lg:grid-cols-2">
-                {(
-                  [
-                    ["CPU", [SERIES.cpu], "pct", latest ? `${Math.round(latest.cpu)}%` : "—"],
-                    ["Memory", [SERIES.ram], "pct", latest ? `${Math.round(latest.ram)}%` : "—"],
-                    ["Disk", [SERIES.disk], "pct", latest ? `${Math.round(latest.disk)}%` : "—"],
-                    ["Network", [SERIES.netIn, SERIES.netOut], "kbps", latest ? `${Math.round(latest.netIn + latest.netOut)} kb/s` : "—"],
-                  ] as const
-                ).map(([title, series, unit, now]) => (
-                  <div key={title}>
-                    <div className="mb-2 flex items-baseline justify-between">
-                      <span className="text-[13px] font-medium text-fg">{title}</span>
-                      <span className="font-mono text-[12px] text-fg-subtle">now {now}</span>
-                    </div>
-                    <UsageChart points={state.metrics.points} series={[...series]} unit={unit} long={long} />
-                  </div>
-                ))}
-              </div>
-            )}
-          </Section>
-
-          <Section
-            title="Connect"
-            description="Log in over SSH with your key or the root password shown when the server was created."
-            actions={
-              canWrite && s.status === "RUNNING" ? (
-                <Button asChild size="sm" variant="secondary">
-                  <Link href={`/dashboard/vps/${s.id}/console`}>
-                    <Terminal /> Open console
-                  </Link>
-                </Button>
-              ) : null
-            }
-          >
-            {sshCmd ? <PlainCode code={sshCmd} /> : <p className="text-sm text-fg-muted">The address appears once the server is created.</p>}
-            <p className="mt-3 flex items-start gap-1.5 text-[12.5px] text-fg-subtle">
-              <Terminal className="mt-0.5 size-3.5 shrink-0" />
-              No SSH? The browser console works even when the network inside the server is broken. The default firewall allows SSH (22), HTTP (80), HTTPS (443) and ping.
-            </p>
-          </Section>
-
-          <Section title="Activity" description="Everything done to this server, newest first." contentClassName="p-0">
-            {activity.length === 0 ? (
-              <p className="px-5 py-6 text-sm text-fg-muted">Nothing yet.</p>
-            ) : (
-              <ul className="divide-y divide-border">
-                {activity.map((a) => (
-                  <li key={a.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2.5 text-[13px]">
-                    <span className="min-w-36 font-medium text-fg">{a.action ? POWER_LABEL[a.action] ?? a.action : (JOB_LABEL[a.kind] ?? a.kind)}</span>
-                    <Badge variant={a.status === "DONE" ? "success" : a.status === "FAILED" ? "danger" : "amber"}>{a.status === "DONE" ? "done" : a.status === "FAILED" ? "failed" : a.status === "RUNNING" ? "running" : "queued"}</Badge>
-                    <span className="text-fg-subtle" title={formatDateTime(a.createdAt)}>
-                      {formatRelative(a.createdAt)}
-                    </span>
-                    {a.error && a.status !== "DONE" ? <span className="w-full truncate text-[12px] text-danger">{a.error}</span> : null}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Section>
-        </div>
-
-        <div className="grid content-start gap-6">
-          <Section title="Details">
-            <dl className="grid gap-2.5 text-[13px]">
-              {(
-                [
-                  [Cpu, "CPU", `${s.vcpu} ${s.category === "DEDICATED" ? "dedicated" : "shared"} vCPU`],
-                  [MemoryStick, "Memory", formatRam(s.ramMb)],
-                  [HardDrive, "Disk", `${s.diskGb} GB NVMe`],
-                  [Globe2, "Transfer", `${formatTransfer(s.bandwidthGb)} / month`],
-                ] as const
-              ).map(([Icon, k, v]) => (
-                <div key={k} className="flex items-center justify-between gap-3">
-                  <dt className="inline-flex items-center gap-1.5 text-fg-subtle">
-                    <Icon className="size-3.5" /> {k}
-                  </dt>
-                  <dd className="text-fg">{v}</dd>
-                </div>
-              ))}
-              <div className="flex items-center justify-between gap-3">
-                <dt className="text-fg-subtle">Plan</dt>
-                <dd className="text-fg">{s.plan?.name ?? "Custom"}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <dt className="text-fg-subtle">Created</dt>
-                <dd className="text-fg" title={formatDateTime(s.createdAt)}>
-                  {formatRelative(s.createdAt)}
-                </dd>
-              </div>
-            </dl>
-          </Section>
-
-          <Section title="Cost" description="Paid from your wallet, the same balance as AI usage.">
-            <dl className="grid gap-2.5 text-[13px]">
-              <div className="flex items-center justify-between gap-3">
-                <dt className="text-fg-subtle">Monthly price</dt>
-                <dd className="font-medium text-fg">{formatCents(s.priceMonthlyCents)}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <dt className="text-fg-subtle">Hourly</dt>
-                <dd className="text-fg">{formatHourly(s.hourlyNano)}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <dt className="text-fg-subtle">Charged this month</dt>
-                <dd className="text-fg">${(Number(BigInt(spentThisMonthNano)) / 1e9).toFixed(2)}</dd>
-              </div>
-            </dl>
-            <p className="mt-3 text-[12px] text-fg-subtle">Charged every few hours while the server exists, running or off. Deleting it stops billing.</p>
-          </Section>
-
-          {canWrite ? (
-            <Section title="Danger zone" className="border-danger/25">
-              <div className="grid gap-3">
+      <Tabs defaultValue="overview">
+        <TabsList className="mb-5">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="networking">Networking</TabsTrigger>
+          <TabsTrigger value="backups">Backups &amp; snapshots</TabsTrigger>
+          <TabsTrigger value="resize">Resize</TabsTrigger>
+        </TabsList>
+        <TabsContent value="networking">
+          <div className="grid gap-6">
+            <Section
+              title="Public network"
+              description="The address customers and services use to reach this server."
+            >
+              <dl className="grid gap-2 text-[13px] sm:grid-cols-3">
                 <div>
-                  <Button variant="secondary" size="sm" disabled={pending || busy || !["RUNNING", "STOPPED", "ERROR"].includes(s.status)} onClick={() => setReinstallOpen(true)}>
-                    <RotateCcw /> Reinstall
-                  </Button>
-                  <p className="mt-1.5 text-[12px] text-fg-subtle">Wipes the disk and installs a fresh image. The IP address stays.</p>
+                  <dt className="text-fg-subtle">IPv4</dt>
+                  <dd className="mt-0.5 font-mono text-fg">{s.ipv4 ?? "—"}</dd>
                 </div>
                 <div>
-                  <Button variant="danger" size="sm" disabled={pending || s.status === "DELETING"} onClick={() => setConfirmDelete(true)}>
-                    <Trash2 /> Delete server
-                  </Button>
-                  <p className="mt-1.5 text-[12px] text-fg-subtle">Destroys the server and its disk. Billing stops; you pay only for the hours used.</p>
+                  <dt className="text-fg-subtle">Region</dt>
+                  <dd className="mt-0.5 text-fg">{s.region.name}</dd>
                 </div>
-              </div>
+                <div>
+                  <dt className="text-fg-subtle">Transfer</dt>
+                  <dd className="mt-0.5 text-fg">{formatTransfer(s.bandwidthGb)} / month</dd>
+                </div>
+              </dl>
             </Section>
-          ) : null}
-        </div>
-      </div>
+            <FirewallPanel
+              key={JSON.stringify(firewall)}
+              id={s.id}
+              initial={firewall}
+              canWrite={canWrite}
+              busy={busy}
+            />
+          </div>
+        </TabsContent>
+        <TabsContent value="backups">
+          <BackupsPanel
+            id={s.id}
+            copies={copies}
+            backupsEnabled={s.backupsEnabled}
+            priceMonthlyCents={s.priceMonthlyCents}
+            surchargePct={surchargePct}
+            canWrite={canWrite}
+            busy={busy}
+            usable={["RUNNING", "STOPPED"].includes(s.status)}
+          />
+        </TabsContent>
+        <TabsContent value="resize">
+          <ResizePanel
+            id={s.id}
+            current={{
+              vcpu: s.vcpu,
+              ramMb: s.ramMb,
+              diskGb: s.diskGb,
+              monthlyCents: s.effectiveMonthlyCents,
+              plan: s.plan?.name ?? null,
+            }}
+            options={resizeOptions}
+            stopped={s.status === "STOPPED"}
+            canWrite={canWrite}
+            busy={busy}
+          />
+        </TabsContent>
+        <TabsContent value="overview">
+          <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
+            <div className="grid gap-6">
+              <Section
+                title="Usage"
+                description={
+                  state.metrics.simulated
+                    ? "Simulated metrics — this server is not a real machine."
+                    : "Measured every 30 seconds from the hypervisor."
+                }
+                actions={
+                  <div
+                    role="tablist"
+                    aria-label="Time range"
+                    className="inline-flex h-8 items-center rounded-md border border-border bg-surface p-0.5"
+                  >
+                    {RANGES.map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        role="tab"
+                        aria-selected={r === range}
+                        onClick={() => {
+                          setRange(r);
+                          void refresh(r);
+                        }}
+                        className={cn(
+                          "rounded px-2.5 py-1 text-[12px] font-medium transition-colors",
+                          r === range
+                            ? "bg-surface-3 text-fg"
+                            : "text-fg-subtle hover:text-fg-muted",
+                        )}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                }
+              >
+                {state.metrics.points.length < 2 ? (
+                  <p className="py-10 text-center text-sm text-fg-muted">
+                    {s.status === "RUNNING"
+                      ? "Collecting the first measurements…"
+                      : "No measurements in this period. Metrics are recorded while the server is running."}
+                  </p>
+                ) : (
+                  <div className="grid gap-6 lg:grid-cols-2">
+                    {(
+                      [
+                        ["CPU", [SERIES.cpu], "pct", latest ? `${Math.round(latest.cpu)}%` : "—"],
+                        [
+                          "Memory",
+                          [SERIES.ram],
+                          "pct",
+                          latest ? `${Math.round(latest.ram)}%` : "—",
+                        ],
+                        [
+                          "Disk",
+                          [SERIES.disk],
+                          "pct",
+                          latest ? `${Math.round(latest.disk)}%` : "—",
+                        ],
+                        [
+                          "Network",
+                          [SERIES.netIn, SERIES.netOut],
+                          "kbps",
+                          latest ? `${Math.round(latest.netIn + latest.netOut)} kb/s` : "—",
+                        ],
+                      ] as const
+                    ).map(([title, series, unit, now]) => (
+                      <div key={title}>
+                        <div className="mb-2 flex items-baseline justify-between">
+                          <span className="text-[13px] font-medium text-fg">{title}</span>
+                          <span className="font-mono text-[12px] text-fg-subtle">now {now}</span>
+                        </div>
+                        <UsageChart
+                          points={state.metrics.points}
+                          series={[...series]}
+                          unit={unit}
+                          long={long}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Section>
+
+              <Section
+                title="Connect"
+                description="Log in over SSH with your key or the root password shown when the server was created."
+                actions={
+                  canWrite && s.status === "RUNNING" ? (
+                    <Button asChild size="sm" variant="secondary">
+                      <Link href={`/dashboard/vps/${s.id}/console`}>
+                        <Terminal /> Open console
+                      </Link>
+                    </Button>
+                  ) : null
+                }
+              >
+                {sshCmd ? (
+                  <PlainCode code={sshCmd} />
+                ) : (
+                  <p className="text-sm text-fg-muted">
+                    The address appears once the server is created.
+                  </p>
+                )}
+                <p className="mt-3 flex items-start gap-1.5 text-[12.5px] text-fg-subtle">
+                  <Terminal className="mt-0.5 size-3.5 shrink-0" />
+                  No SSH? The browser console works even when the network inside the server is
+                  broken. The default firewall allows SSH (22), HTTP (80), HTTPS (443) and ping.
+                </p>
+              </Section>
+
+              <Section
+                title="Activity"
+                description="Everything done to this server, newest first."
+                contentClassName="p-0"
+              >
+                {activity.length === 0 ? (
+                  <p className="px-5 py-6 text-sm text-fg-muted">Nothing yet.</p>
+                ) : (
+                  <ul className="divide-y divide-border">
+                    {activity.map((a) => (
+                      <li
+                        key={a.id}
+                        className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2.5 text-[13px]"
+                      >
+                        <span className="min-w-36 font-medium text-fg">
+                          {a.action
+                            ? (POWER_LABEL[a.action] ?? a.action)
+                            : (JOB_LABEL[a.kind] ?? a.kind)}
+                        </span>
+                        <Badge
+                          variant={
+                            a.status === "DONE"
+                              ? "success"
+                              : a.status === "FAILED"
+                                ? "danger"
+                                : "amber"
+                          }
+                        >
+                          {a.status === "DONE"
+                            ? "done"
+                            : a.status === "FAILED"
+                              ? "failed"
+                              : a.status === "RUNNING"
+                                ? "running"
+                                : "queued"}
+                        </Badge>
+                        <span className="text-fg-subtle" title={formatDateTime(a.createdAt)}>
+                          {formatRelative(a.createdAt)}
+                        </span>
+                        {a.error && a.status !== "DONE" ? (
+                          <span className="w-full truncate text-[12px] text-danger">{a.error}</span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Section>
+            </div>
+
+            <div className="grid content-start gap-6">
+              <Section title="Details">
+                <dl className="grid gap-2.5 text-[13px]">
+                  {(
+                    [
+                      [
+                        Cpu,
+                        "CPU",
+                        `${s.vcpu} ${s.category === "DEDICATED" ? "dedicated" : "shared"} vCPU`,
+                      ],
+                      [MemoryStick, "Memory", formatRam(s.ramMb)],
+                      [HardDrive, "Disk", `${s.diskGb} GB NVMe`],
+                      [Globe2, "Transfer", `${formatTransfer(s.bandwidthGb)} / month`],
+                    ] as const
+                  ).map(([Icon, k, v]) => (
+                    <div key={k} className="flex items-center justify-between gap-3">
+                      <dt className="inline-flex items-center gap-1.5 text-fg-subtle">
+                        <Icon className="size-3.5" /> {k}
+                      </dt>
+                      <dd className="text-fg">{v}</dd>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="text-fg-subtle">Plan</dt>
+                    <dd className="text-fg">{s.plan?.name ?? "Custom"}</dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="text-fg-subtle">Created</dt>
+                    <dd className="text-fg" title={formatDateTime(s.createdAt)}>
+                      {formatRelative(s.createdAt)}
+                    </dd>
+                  </div>
+                </dl>
+              </Section>
+
+              <Section
+                title="Cost"
+                description="Paid from your wallet, the same balance as AI usage."
+              >
+                <dl className="grid gap-2.5 text-[13px]">
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="text-fg-subtle">Monthly price</dt>
+                    <dd className="font-medium text-fg">{formatCents(s.effectiveMonthlyCents)}</dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="text-fg-subtle">Hourly</dt>
+                    <dd className="text-fg">{formatHourly(s.hourlyNano)}</dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="text-fg-subtle">Charged this month</dt>
+                    <dd className="text-fg">
+                      ${(Number(BigInt(spentThisMonthNano)) / 1e9).toFixed(2)}
+                    </dd>
+                  </div>
+                </dl>
+                <p className="mt-3 text-[12px] text-fg-subtle">
+                  Charged every few hours while the server exists, running or off. Deleting it stops
+                  billing.
+                </p>
+              </Section>
+
+              {canWrite ? (
+                <Section title="Danger zone" className="border-danger/25">
+                  <div className="grid gap-3">
+                    <div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={
+                          pending || busy || !["RUNNING", "STOPPED", "ERROR"].includes(s.status)
+                        }
+                        onClick={() => setReinstallOpen(true)}
+                      >
+                        <RotateCcw /> Reinstall
+                      </Button>
+                      <p className="mt-1.5 text-[12px] text-fg-subtle">
+                        Wipes the disk and installs a fresh image. The IP address stays.
+                      </p>
+                    </div>
+                    <div>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        disabled={pending || s.status === "DELETING"}
+                        onClick={() => setConfirmDelete(true)}
+                      >
+                        <Trash2 /> Delete server
+                      </Button>
+                      <p className="mt-1.5 text-[12px] text-fg-subtle">
+                        Destroys the server and its disk. Billing stops; you pay only for the hours
+                        used.
+                      </p>
+                    </div>
+                  </div>
+                </Section>
+              ) : null}
+            </div>
+          </div>
+        </TabsContent>
+      </Tabs>
 
       <ConfirmDialog
         open={confirmDelete}
@@ -351,7 +627,10 @@ export function ServerDetail({
         phrase={s.name}
         pending={pending}
         onConfirm={async () => {
-          const ok = await run(() => deleteServerAction(s.id), { success: "Deleting server", refresh: false });
+          const ok = await run(() => deleteServerAction(s.id), {
+            success: "Deleting server",
+            refresh: false,
+          });
           if (ok !== undefined) {
             setConfirmDelete(false);
             router.push(hrefFor("/dashboard/vps"));
@@ -363,12 +642,19 @@ export function ServerDetail({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Reinstall {s.name}</DialogTitle>
-            <DialogDescription>Everything on the disk is erased and a fresh image is installed. A new root password is generated.</DialogDescription>
+            <DialogDescription>
+              Everything on the disk is erased and a fresh image is installed. A new root password
+              is generated.
+            </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-1.5">
               <Label htmlFor="reinstall-image">Image</Label>
-              <NativeSelect id="reinstall-image" value={reinstall.image} onChange={(e) => setReinstall((r) => ({ ...r, image: e.target.value }))}>
+              <NativeSelect
+                id="reinstall-image"
+                value={reinstall.image}
+                onChange={(e) => setReinstall((r) => ({ ...r, image: e.target.value }))}
+              >
                 {images
                   .filter((i) => i.minDiskGb <= s.diskGb)
                   .map((i) => (
@@ -383,7 +669,19 @@ export function ServerDetail({
                 <legend className="mb-1 text-[13px] font-medium text-fg">SSH keys</legend>
                 {sshKeys.map((k) => (
                   <label key={k.id} className="flex items-center gap-2 text-[13px] text-fg-muted">
-                    <input type="checkbox" className="accent-[var(--color-accent)]" checked={reinstall.keys.includes(k.id)} onChange={(e) => setReinstall((r) => ({ ...r, keys: e.target.checked ? [...r.keys, k.id] : r.keys.filter((x) => x !== k.id) }))} />
+                    <input
+                      type="checkbox"
+                      className="accent-[var(--color-accent)]"
+                      checked={reinstall.keys.includes(k.id)}
+                      onChange={(e) =>
+                        setReinstall((r) => ({
+                          ...r,
+                          keys: e.target.checked
+                            ? [...r.keys, k.id]
+                            : r.keys.filter((x) => x !== k.id),
+                        }))
+                      }
+                    />
                     {k.name}
                   </label>
                 ))}
@@ -398,7 +696,14 @@ export function ServerDetail({
               variant="danger"
               disabled={pending}
               onClick={async () => {
-                const r = await run(() => reinstallServerAction(s.id, { image: reinstall.image, sshKeyIds: reinstall.keys }), { success: "Reinstalling" });
+                const r = await run(
+                  () =>
+                    reinstallServerAction(s.id, {
+                      image: reinstall.image,
+                      sshKeyIds: reinstall.keys,
+                    }),
+                  { success: "Reinstalling" },
+                );
                 if (r) {
                   setReinstallOpen(false);
                   setPassword(r.rootPassword);
@@ -418,7 +723,9 @@ export function ServerDetail({
             <DialogTitle>New root password</DialogTitle>
             <DialogDescription>Shown once. INRENT does not keep a readable copy.</DialogDescription>
           </DialogHeader>
-          {password ? <SecretReveal secret={password} label="Root password" hashedOnly={false} /> : null}
+          {password ? (
+            <SecretReveal secret={password} label="Root password" hashedOnly={false} />
+          ) : null}
           <DialogFooter>
             <Button onClick={() => setPassword(null)}>Done</Button>
           </DialogFooter>

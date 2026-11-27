@@ -15,5 +15,13 @@ export default async function ConsolePage({ params }: { params: Promise<{ id: st
     if (e instanceof NotFoundError) notFound();
     throw e;
   });
-  return <SerialConsole id={row.id} name={row.name} ipv4={row.ips[0]?.address ?? null} running={row.status === "RUNNING"} simulated={row.node?.driver === "SIMULATOR"} />;
+  return (
+    <SerialConsole
+      id={row.id}
+      name={row.name}
+      ipv4={row.ips[0]?.address ?? null}
+      running={row.status === "RUNNING"}
+      simulated={row.node?.driver === "SIMULATOR"}
+    />
+  );
 }

@@ -5,7 +5,7 @@ import { sendTemplateEmail } from "@inrent/services/email";
 import { closeQueues, emailFromJob, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { closeRedis } from "@inrent/services/redis";
 import { getServerEnv } from "@inrent/services";
-import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, runVpsJob, sweepVpsBilling, vpsJanitor } from "@inrent/services/vps";
+import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, runVpsJob, scheduleDailyBackups, sweepVpsBilling, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -74,6 +74,11 @@ const workers = [
       case "vps-janitor":
         await vpsJanitor();
         break;
+      case "vps-backups": {
+        const queued = await scheduleDailyBackups();
+        if (queued) logger.info({ queued }, "vps daily backups queued");
+        break;
+      }
       default:
         logger.warn({ job: job.name }, "unknown maintenance job");
     }
@@ -94,6 +99,7 @@ async function schedule() {
   await maintenance.upsertJobScheduler("vps-metrics", every(30_000), { name: "vps-metrics" });
   await maintenance.upsertJobScheduler("vps-billing", every(10 * 60_000), { name: "vps-billing" });
   await maintenance.upsertJobScheduler("vps-janitor", every(60 * 60_000), { name: "vps-janitor" });
+  await maintenance.upsertJobScheduler("vps-backups", every(60 * 60_000), { name: "vps-backups" });
   await maintenance.close();
 }
 

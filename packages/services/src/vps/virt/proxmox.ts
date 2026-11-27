@@ -436,14 +436,35 @@ export class ProxmoxDriver implements VirtDriver {
   }
 
   async restoreSnapshot(ref: string, snapshotRef: string): Promise<void> {
+    // Rolling back a disk-only snapshot leaves the VM stopped. Ask Proxmox to start it as part of
+    // the rollback, then make sure it really runs (a start racing the rollback lock used to fail silently).
     await this.task(
       await this.request<string>(
         "POST",
         `${this.n}/qemu/${ref}/snapshot/${encodeURIComponent(snapshotRef)}/rollback`,
+        { start: 1 },
       ),
       "Rollback",
     );
-    await this.startVm(ref).catch(() => {});
+    await this.ensureRunning(ref);
+  }
+
+  /** Starts the VM if it is not running, retrying while Proxmox still holds a lock on it. */
+  private async ensureRunning(ref: string): Promise<void> {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const s = await this.request<{ status: string; lock?: string }>("GET", `${this.n}/qemu/${ref}/status/current`);
+      if (s.status === "running") return;
+      if (!s.lock) {
+        try {
+          await this.startVm(ref);
+          return;
+        } catch (e) {
+          if (attempt === 9) throw e;
+        }
+      }
+      await new Promise((r) => setTimeout(r, Number(process.env.PVE_POLL_MS ?? 1500)));
+    }
+    throw new DriverError("The server did not start after the restore.");
   }
 
   async deleteSnapshot(ref: string, snapshotRef: string): Promise<void> {
@@ -475,6 +496,26 @@ export class ProxmoxDriver implements VirtDriver {
     if (!newest)
       throw new DriverError("Backup finished but no archive was found on the backup storage.");
     return { ref: newest.volid, sizeGb: round(newest.size / 1024 ** 3) };
+  }
+
+  async restoreBackup(ref: string, backupRef: string): Promise<void> {
+    // qmrestore over the existing VMID: stop it, restore the archive in place (force), start it.
+    const state = await this.request<{ status: string }>(
+      "GET",
+      `${this.n}/qemu/${ref}/status/current`,
+    );
+    if (state.status !== "stopped") await this.stopVm(ref, true);
+    await this.task(
+      await this.request<string>("POST", `${this.n}/qemu`, {
+        vmid: Number(ref),
+        archive: backupRef,
+        force: 1,
+        storage: this.cfg.storage,
+      }),
+      "Restore from backup",
+      3_600_000,
+    );
+    await this.startVm(ref);
   }
 
   async deleteBackup(_ref: string, backupRef: string): Promise<void> {

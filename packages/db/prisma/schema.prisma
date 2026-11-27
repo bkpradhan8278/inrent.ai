@@ -1332,6 +1332,8 @@ model VpsInstance {
   // Hypervisor handle (Proxmox VMID). Written before any later step so a retried job never makes a second VM.
   driverRef         String?
   firewallEnabled   Boolean           @default(true)
+  // Automated daily backups (7 kept). Adds BACKUP_SURCHARGE_PCT to the monthly price while on.
+  backupsEnabled    Boolean           @default(false)
   suspendedReason   String?
   lastError         String?
   // Price fixed at order time; hourly rate = monthly / 730, capped at monthly per calendar month.
@@ -1342,11 +1344,12 @@ model VpsInstance {
   updatedAt         DateTime          @updatedAt
   deletedAt         DateTime?
 
-  ips      VpsIpAddress[]
-  sshKeys  VpsInstanceSshKey[]
-  firewall VpsFirewallRule[]
-  jobs     VpsJob[]
-  metrics  VpsInstanceMetric[]
+  ips       VpsIpAddress[]
+  sshKeys   VpsInstanceSshKey[]
+  firewall  VpsFirewallRule[]
+  jobs      VpsJob[]
+  metrics   VpsInstanceMetric[]
+  snapshots VpsSnapshot[]
 
   @@index([organizationId, deletedAt])
   @@index([nodeId])
@@ -1460,4 +1463,34 @@ model VpsNodeMetric {
   simulated  Boolean  @default(false)
 
   @@id([nodeId, ts])
+}
+
+enum VpsSnapshotKind {
+  SNAPSHOT
+  BACKUP
+}
+
+enum VpsSnapshotStatus {
+  CREATING
+  READY
+  RESTORING
+  DELETING
+  ERROR
+}
+
+/// A point-in-time copy of a server's disk: a hypervisor snapshot (fast, same storage) or a
+/// vzdump backup (full archive on backup storage).
+model VpsSnapshot {
+  id         String            @id @default(uuid()) @db.Uuid
+  instanceId String            @db.Uuid
+  instance   VpsInstance       @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  kind       VpsSnapshotKind
+  name       String
+  status     VpsSnapshotStatus @default(CREATING)
+  sizeGb     Float             @default(0)
+  driverRef  String?
+  automatic  Boolean           @default(false)
+  createdAt  DateTime          @default(now())
+
+  @@index([instanceId, kind])
 }

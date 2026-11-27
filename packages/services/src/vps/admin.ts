@@ -7,7 +7,13 @@ import { requireAdminPermission } from "../authz";
 import { NotFoundError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
 import { settleInstance } from "./billing";
-import { ConflictError, instanceInclude, nodeCapacity, serializeInstance } from "./instances";
+import {
+  ConflictError,
+  createInstance,
+  instanceInclude,
+  nodeCapacity,
+  serializeInstance,
+} from "./instances";
 import { driverFor, DriverError, simulatorAllowed } from "./virt";
 
 /**
@@ -677,4 +683,37 @@ export async function adminVpsInstanceAction(
     { name: inst.name },
     inst.organizationId,
   );
+}
+
+/**
+ * Staff acceptance test: creates a free server (price 0) in the admin's own first organization,
+ * in any region including ones hidden from customers. Used to prove new hardware before opening
+ * orders. Shown as a normal server in that organization's console.
+ */
+export async function adminCreateTestServer(
+  adminId: string,
+  input: { name: string; region: string; image: string; plan: string },
+) {
+  await requireAdminPermission(adminId, "compute:write");
+  const membership = await prisma.membership.findFirst({
+    where: { userId: adminId, organization: { deletedAt: null } },
+    orderBy: { createdAt: "asc" },
+  });
+  if (!membership) throw new NotFoundError("Organization");
+  const r = await createInstance(
+    adminId,
+    membership.organizationId,
+    input,
+    {},
+    { staffTest: true },
+  );
+  await audit(
+    adminId,
+    "vps.admin_test_server",
+    "vps_instance",
+    r.instance.id,
+    { region: input.region, plan: input.plan },
+    membership.organizationId,
+  );
+  return { id: r.instance.id, name: r.instance.name, rootPassword: r.rootPassword };
 }

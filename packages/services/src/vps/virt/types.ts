@@ -132,6 +132,8 @@ export interface VirtDriver {
   deleteSnapshot(ref: string, snapshotRef: string): Promise<void>;
   createBackup(ref: string): Promise<{ ref: string; sizeGb: number }>;
   deleteBackup(ref: string, backupRef: string): Promise<void>;
+  /** Replaces the VM's disks and configuration with a backup archive, then starts it. */
+  restoreBackup(ref: string, backupRef: string): Promise<void>;
 
   applyFirewall(ref: string, enabled: boolean, rules: FirewallRule[]): Promise<void>;
   console(ref: string): Promise<ConsoleAccess>;

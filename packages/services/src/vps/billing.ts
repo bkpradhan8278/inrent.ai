@@ -2,7 +2,7 @@ import { formatUsd } from "@inrent/core";
 import { prisma, type VpsInstanceStatus } from "@inrent/db";
 import { applyLedgerEntry } from "../billing";
 import { notify } from "../notifications";
-import { accrue, hourlyNano } from "./pricing";
+import { accrue, effectiveMonthlyCents, hourlyNano } from "./pricing";
 
 /**
  * Cloud VPS billing — paid from the organization's one wallet (CreditBalance), like AI usage.
@@ -41,6 +41,7 @@ export async function settleInstance(
       name: true,
       status: true,
       priceMonthlyCents: true,
+      backupsEnabled: true,
       billedThrough: true,
       deletedAt: true,
     },
@@ -49,7 +50,7 @@ export async function settleInstance(
     return { chargedNano: 0n, hours: 0 };
   const now = opts.now ?? new Date();
   const preview = accrue({
-    priceMonthlyCents: inst.priceMonthlyCents,
+    priceMonthlyCents: effectiveMonthlyCents(inst),
     from: inst.billedThrough,
     to: now,
     final: opts.final,
@@ -61,7 +62,7 @@ export async function settleInstance(
   });
   const spentByPeriod = Object.fromEntries(counters.map((c) => [c.period, c.spentNano]));
   const bill = accrue({
-    priceMonthlyCents: inst.priceMonthlyCents,
+    priceMonthlyCents: effectiveMonthlyCents(inst),
     from: inst.billedThrough,
     to: now,
     final: opts.final,
@@ -151,11 +152,12 @@ export async function enforceVpsBalances(): Promise<{ suspended: number; resumed
       select: {
         id: true,
         priceMonthlyCents: true,
+        backupsEnabled: true,
         jobs: { where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } },
       },
     });
     // Grace: one day of what these servers cost.
-    const grace = servers.reduce((s, x) => s + hourlyNano(x.priceMonthlyCents) * 24n, 0n);
+    const grace = servers.reduce((s, x) => s + hourlyNano(effectiveMonthlyCents(x)) * 24n, 0n);
     if (-d.balanceNano <= grace) continue;
     for (const s of servers) {
       if (s.jobs.length) continue;
@@ -207,7 +209,7 @@ export async function vpsSpendSummary(organizationId: string) {
   const [servers, month] = await Promise.all([
     prisma.vpsInstance.findMany({
       where: { organizationId, deletedAt: null },
-      select: { id: true, status: true, priceMonthlyCents: true },
+      select: { id: true, status: true, priceMonthlyCents: true, backupsEnabled: true },
     }),
     prisma.$queryRaw<Array<{ total: bigint | null }>>`
       SELECT sum(-"amountNano")::bigint AS total FROM "CreditTransaction"
@@ -219,6 +221,6 @@ export async function vpsSpendSummary(organizationId: string) {
     period,
     servers: servers.length,
     monthToDateNano: month[0]?.total ?? 0n,
-    monthlyRunRateCents: billable.reduce((s, x) => s + x.priceMonthlyCents, 0),
+    monthlyRunRateCents: billable.reduce((s, x) => s + effectiveMonthlyCents(x), 0),
   };
 }

@@ -1,0 +1,668 @@
+"use client";
+
+import {
+  AlertTriangle,
+  Archive,
+  Camera,
+  Check,
+  Cpu,
+  DatabaseBackup,
+  HardDrive,
+  MemoryStick,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Shield,
+  ShieldOff,
+  Trash2,
+} from "lucide-react";
+import * as React from "react";
+import { ConfirmDialog, useAction } from "@/components/dashboard/client-kit";
+import { EmptyState, Section } from "@/components/dashboard/ui";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { formatCents, formatHourly, formatRam } from "@/components/vps/format";
+import { formatDateTime, formatRelative } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import {
+  backupNowAction,
+  createSnapshotAction,
+  deleteSnapshotAction,
+  renameServerAction,
+  resizeServerAction,
+  restoreSnapshotAction,
+  setBackupsAction,
+  setFirewallAction,
+} from "../actions";
+
+// ── Firewall ─────────────────────────────────────────────────────────────────
+
+type Rule = {
+  protocol: "tcp" | "udp" | "icmp" | "any";
+  portRange: string;
+  sourceCidr: string;
+  note: string;
+};
+
+const PRESETS: Array<{ label: string } & Rule> = [
+  { label: "SSH", protocol: "tcp", portRange: "22", sourceCidr: "0.0.0.0/0", note: "SSH" },
+  { label: "HTTP", protocol: "tcp", portRange: "80", sourceCidr: "0.0.0.0/0", note: "HTTP" },
+  { label: "HTTPS", protocol: "tcp", portRange: "443", sourceCidr: "0.0.0.0/0", note: "HTTPS" },
+  {
+    label: "PostgreSQL",
+    protocol: "tcp",
+    portRange: "5432",
+    sourceCidr: "0.0.0.0/0",
+    note: "PostgreSQL",
+  },
+  { label: "MySQL", protocol: "tcp", portRange: "3306", sourceCidr: "0.0.0.0/0", note: "MySQL" },
+  { label: "Ping", protocol: "icmp", portRange: "", sourceCidr: "0.0.0.0/0", note: "Ping" },
+];
+
+export function FirewallPanel({
+  id,
+  initial,
+  canWrite,
+  busy,
+}: {
+  id: string;
+  initial: { enabled: boolean; rules: Rule[] };
+  canWrite: boolean;
+  busy: boolean;
+}) {
+  const { pending, run } = useAction();
+  const [enabled, setEnabled] = React.useState(initial.enabled);
+  const [rules, setRules] = React.useState<Rule[]>(initial.rules);
+  const dirty =
+    enabled !== initial.enabled || JSON.stringify(rules) !== JSON.stringify(initial.rules);
+  const sshOpen = rules.some(
+    (r) => r.protocol === "any" || (r.protocol === "tcp" && portIncludes(r.portRange, 22)),
+  );
+  const set = (i: number, patch: Partial<Rule>) =>
+    setRules((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+
+  return (
+    <Section
+      title="Firewall"
+      description="Inbound traffic is dropped unless a rule below allows it. Outbound traffic is always allowed."
+      actions={
+        <label className="flex items-center gap-2 text-[13px] text-fg-muted">
+          <Switch
+            checked={enabled}
+            disabled={!canWrite}
+            onCheckedChange={setEnabled}
+            aria-label="Firewall on"
+          />
+          {enabled ? "On" : "Off"}
+        </label>
+      }
+    >
+      {!enabled ? (
+        <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber/30 bg-amber-soft px-3 py-2.5 text-[13px] text-amber">
+          <ShieldOff className="mt-0.5 size-4 shrink-0" /> With the firewall off, every port on the
+          server is reachable from the internet.
+        </div>
+      ) : !sshOpen ? (
+        <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber/30 bg-amber-soft px-3 py-2.5 text-[13px] text-amber">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" /> No rule allows SSH (port 22). You
+          will only reach the server through the browser console.
+        </div>
+      ) : null}
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-[13px]">
+          <thead>
+            <tr className="text-left text-[12px] text-fg-subtle">
+              <th className="pb-2 pr-3 font-medium">Protocol</th>
+              <th className="pb-2 pr-3 font-medium">Ports</th>
+              <th className="pb-2 pr-3 font-medium">Source</th>
+              <th className="pb-2 pr-3 font-medium">Note</th>
+              <th className="pb-2" />
+            </tr>
+          </thead>
+          <tbody>
+            {rules.map((r, i) => (
+              <tr key={i} className="border-t border-border">
+                <td className="py-2 pr-3">
+                  <NativeSelect
+                    value={r.protocol}
+                    disabled={!canWrite}
+                    onChange={(e) =>
+                      set(i, {
+                        protocol: e.target.value as Rule["protocol"],
+                        portRange:
+                          e.target.value === "icmp" || e.target.value === "any" ? "" : r.portRange,
+                      })
+                    }
+                    className="h-8 w-24"
+                    aria-label={`Rule ${i + 1} protocol`}
+                  >
+                    <option value="tcp">TCP</option>
+                    <option value="udp">UDP</option>
+                    <option value="icmp">ICMP</option>
+                    <option value="any">All</option>
+                  </NativeSelect>
+                </td>
+                <td className="py-2 pr-3">
+                  <Input
+                    value={r.portRange}
+                    disabled={!canWrite || r.protocol === "icmp" || r.protocol === "any"}
+                    onChange={(e) => set(i, { portRange: e.target.value })}
+                    placeholder={
+                      r.protocol === "icmp" || r.protocol === "any" ? "all" : "22 or 8000-8100"
+                    }
+                    className="h-8 w-36 font-mono"
+                    aria-label={`Rule ${i + 1} ports`}
+                  />
+                </td>
+                <td className="py-2 pr-3">
+                  <Input
+                    value={r.sourceCidr}
+                    disabled={!canWrite}
+                    onChange={(e) => set(i, { sourceCidr: e.target.value })}
+                    placeholder="0.0.0.0/0 (anywhere)"
+                    className="h-8 w-44 font-mono"
+                    aria-label={`Rule ${i + 1} source`}
+                  />
+                </td>
+                <td className="py-2 pr-3">
+                  <Input
+                    value={r.note}
+                    disabled={!canWrite}
+                    onChange={(e) => set(i, { note: e.target.value })}
+                    placeholder="Optional"
+                    className="h-8 w-36"
+                    maxLength={60}
+                    aria-label={`Rule ${i + 1} note`}
+                  />
+                </td>
+                <td className="py-2 text-right">
+                  {canWrite ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Remove rule ${i + 1}`}
+                      onClick={() => setRules((rs) => rs.filter((_, j) => j !== i))}
+                    >
+                      <Trash2 />
+                    </Button>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {rules.length === 0 ? (
+        <p className="py-4 text-center text-[13px] text-fg-muted">
+          No rules: with the firewall on, nothing can reach the server from outside.
+        </p>
+      ) : null}
+
+      {canWrite ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[12px] text-fg-subtle">Add:</span>
+            {PRESETS.map((p) => (
+              <Button
+                key={p.label}
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  setRules((rs) => [
+                    ...rs,
+                    {
+                      protocol: p.protocol,
+                      portRange: p.portRange,
+                      sourceCidr: p.sourceCidr,
+                      note: p.note,
+                    },
+                  ])
+                }
+              >
+                {p.label}
+              </Button>
+            ))}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                setRules((rs) => [
+                  ...rs,
+                  { protocol: "tcp", portRange: "", sourceCidr: "0.0.0.0/0", note: "" },
+                ])
+              }
+            >
+              <Plus /> Custom
+            </Button>
+          </div>
+          <div className="flex items-center gap-2">
+            {dirty ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => (setRules(initial.rules), setEnabled(initial.enabled))}
+              >
+                Discard
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              disabled={!dirty || pending || busy}
+              onClick={() =>
+                run(() => setFirewallAction(id, { enabled, rules }), {
+                  success: "Firewall saved — applying to the server",
+                })
+              }
+            >
+              <Shield /> Save firewall
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </Section>
+  );
+}
+
+function portIncludes(range: string, port: number) {
+  const m = /^(\d+)(?:-(\d+))?$/.exec(range.trim());
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = m[2] ? Number(m[2]) : a;
+  return port >= a && port <= b;
+}
+
+// ── Snapshots and backups ────────────────────────────────────────────────────
+
+interface Copy {
+  id: string;
+  kind: "SNAPSHOT" | "BACKUP";
+  name: string;
+  status: string;
+  sizeGb: number;
+  automatic: boolean;
+  createdAt: string;
+}
+
+export function BackupsPanel({
+  id,
+  copies,
+  backupsEnabled,
+  priceMonthlyCents,
+  surchargePct,
+  canWrite,
+  busy,
+  usable,
+}: {
+  id: string;
+  copies: Copy[];
+  backupsEnabled: boolean;
+  priceMonthlyCents: number;
+  surchargePct: number;
+  canWrite: boolean;
+  busy: boolean;
+  usable: boolean;
+}) {
+  const { pending, run } = useAction();
+  const [name, setName] = React.useState("");
+  const [confirm, setConfirm] = React.useState<{ copy: Copy; action: "restore" | "delete" } | null>(
+    null,
+  );
+  const snapshots = copies.filter((c) => c.kind === "SNAPSHOT");
+  const backups = copies.filter((c) => c.kind === "BACKUP");
+  const surcharge = Math.round((priceMonthlyCents * surchargePct) / 100);
+
+  const list = (items: Copy[], empty: string) =>
+    items.length === 0 ? (
+      <p className="py-3 text-[13px] text-fg-muted">{empty}</p>
+    ) : (
+      <ul className="divide-y divide-border rounded-lg border border-border">
+        {items.map((c) => (
+          <li key={c.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+            {c.kind === "BACKUP" ? (
+              <Archive className="size-4 text-fg-subtle" />
+            ) : (
+              <Camera className="size-4 text-fg-subtle" />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13.5px] font-medium text-fg">{c.name}</div>
+              <div className="text-[12px] text-fg-subtle" title={formatDateTime(c.createdAt)}>
+                {formatRelative(c.createdAt)}
+                {c.sizeGb ? ` · ${c.sizeGb} GB` : ""}
+                {c.automatic ? " · automatic" : ""}
+              </div>
+            </div>
+            <Badge
+              variant={c.status === "READY" ? "success" : c.status === "ERROR" ? "danger" : "amber"}
+            >
+              {c.status === "READY"
+                ? "Ready"
+                : c.status === "ERROR"
+                  ? "Failed"
+                  : `${c.status.charAt(0)}${c.status.slice(1).toLowerCase()}…`}
+            </Badge>
+            {canWrite ? (
+              <div className="flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={c.status !== "READY" || busy || pending || !usable}
+                  onClick={() => setConfirm({ copy: c, action: "restore" })}
+                >
+                  <RotateCcw /> Restore
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={`Delete ${c.name}`}
+                  disabled={["CREATING", "RESTORING", "DELETING"].includes(c.status) || pending}
+                  onClick={() => setConfirm({ copy: c, action: "delete" })}
+                >
+                  <Trash2 />
+                </Button>
+              </div>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    );
+
+  return (
+    <div className="grid gap-6">
+      <Section
+        title="Backups"
+        description={`Full copies of the server kept on separate backup storage. Taken daily, the newest 7 are kept. +${surchargePct}% of the server price (${formatCents(surcharge)}/mo).`}
+        actions={
+          canWrite ? (
+            <label className="flex items-center gap-2 text-[13px] text-fg-muted">
+              <Switch
+                checked={backupsEnabled}
+                disabled={pending}
+                onCheckedChange={(v) =>
+                  run(() => setBackupsAction(id, v), {
+                    success: v ? "Daily backups on" : "Daily backups off",
+                  })
+                }
+                aria-label="Daily backups"
+              />
+              {backupsEnabled ? "Daily backups on" : "Off"}
+            </label>
+          ) : null
+        }
+      >
+        {list(
+          backups,
+          backupsEnabled
+            ? "The first automatic backup runs within the hour."
+            : "Turn on daily backups to protect against mistakes and disk failure.",
+        )}
+        {canWrite && backupsEnabled ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="mt-3"
+            disabled={pending || busy || !usable}
+            onClick={() => run(() => backupNowAction(id), { success: "Backup started" })}
+          >
+            <DatabaseBackup /> Back up now
+          </Button>
+        ) : null}
+      </Section>
+
+      <Section
+        title="Snapshots"
+        description="Instant copies of the disk for rolling back a risky change. Up to 3 per server, free. Stored on the same machine, so they are not a replacement for backups."
+      >
+        {list(snapshots, "No snapshots yet.")}
+        {canWrite ? (
+          <div className="mt-3 flex flex-wrap items-end gap-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="snap-name">Name</Label>
+              <Input
+                id="snap-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="before-upgrade"
+                className="h-8 w-56"
+                maxLength={60}
+              />
+            </div>
+            <Button
+              size="sm"
+              disabled={pending || busy || !usable || snapshots.length >= 3}
+              onClick={async () =>
+                (await run(() => createSnapshotAction(id, name), { success: "Taking snapshot" })) &&
+                setName("")
+              }
+            >
+              <Camera /> Take snapshot
+            </Button>
+            {snapshots.length >= 3 ? (
+              <FieldHint>Delete a snapshot to take another.</FieldHint>
+            ) : null}
+          </div>
+        ) : null}
+      </Section>
+
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={
+          confirm?.action === "restore"
+            ? `Restore ${confirm.copy.name}?`
+            : `Delete ${confirm?.copy.name ?? ""}?`
+        }
+        description={
+          confirm?.action === "restore"
+            ? confirm.copy.kind === "BACKUP"
+              ? "The server is powered off and its disk replaced with this backup. Everything written since the backup is lost, and its snapshots are removed."
+              : "The disk rolls back to this snapshot and the server restarts. Everything written since is lost."
+            : "This copy is deleted permanently."
+        }
+        confirmLabel={confirm?.action === "restore" ? "Restore" : "Delete"}
+        pending={pending}
+        onConfirm={async () => {
+          if (!confirm) return;
+          const ok = await run(
+            () =>
+              confirm.action === "restore"
+                ? restoreSnapshotAction(id, confirm.copy.id)
+                : deleteSnapshotAction(id, confirm.copy.id),
+            { success: confirm.action === "restore" ? "Restoring" : "Deleting" },
+          );
+          if (ok !== undefined) setConfirm(null);
+        }}
+      />
+    </div>
+  );
+}
+
+// ── Resize ───────────────────────────────────────────────────────────────────
+
+interface Option {
+  slug: string;
+  name: string;
+  vcpu: number;
+  ramMb: number;
+  diskGb: number;
+  priceMonthlyCents: number;
+  hourlyNano: string;
+}
+
+export function ResizePanel({
+  id,
+  current,
+  options,
+  stopped,
+  canWrite,
+  busy,
+}: {
+  id: string;
+  current: {
+    vcpu: number;
+    ramMb: number;
+    diskGb: number;
+    monthlyCents: number;
+    plan: string | null;
+  };
+  options: Option[];
+  stopped: boolean;
+  canWrite: boolean;
+  busy: boolean;
+}) {
+  const { pending, run } = useAction();
+  const [pick, setPick] = React.useState<string | null>(null);
+  const chosen = options.find((o) => o.slug === pick);
+  return (
+    <Section
+      title="Resize"
+      description="Move to another size. CPU and memory change; the disk grows and can never shrink. The new price applies from the moment you resize."
+    >
+      {!stopped ? (
+        <div className="mb-4 flex items-start gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-[13px] text-fg-muted">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber" /> Shut the server down first
+          (Overview → Shut down). It stays off after resizing; power it on when ready.
+        </div>
+      ) : null}
+      <div className="mb-3 text-[13px] text-fg-muted">
+        Now: <span className="text-fg">{current.plan ?? "Custom"}</span> · {current.vcpu} vCPU ·{" "}
+        {formatRam(current.ramMb)} · {current.diskGb} GB · {formatCents(current.monthlyCents)}/mo
+      </div>
+      {options.length === 0 ? (
+        <EmptyState
+          title="No other sizes available"
+          description="There is no larger plan on sale for this server's CPU type right now."
+        />
+      ) : (
+        <div
+          role="radiogroup"
+          aria-label="New size"
+          className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
+        >
+          {options.map((o) => (
+            <button
+              key={o.slug}
+              type="button"
+              role="radio"
+              aria-checked={pick === o.slug}
+              disabled={!canWrite}
+              onClick={() => setPick(o.slug)}
+              className={cn(
+                "relative rounded-lg border p-3 text-left transition-colors",
+                pick === o.slug
+                  ? "border-accent/70 bg-accent-soft/60"
+                  : "border-border hover:border-border-strong hover:bg-surface-2",
+              )}
+            >
+              {pick === o.slug ? (
+                <span className="absolute right-2 top-2 flex size-4 items-center justify-center rounded-full bg-accent text-accent-fg">
+                  <Check className="size-3" strokeWidth={3} />
+                </span>
+              ) : null}
+              <div className="text-[14px] font-semibold text-fg">{o.name}</div>
+              <div className="mt-0.5 font-display text-[1.2rem] font-semibold tabular-nums text-fg">
+                {formatCents(o.priceMonthlyCents)}
+                <span className="text-[12px] font-normal text-fg-subtle">
+                  /mo · {formatHourly(o.hourlyNano)}/h
+                </span>
+              </div>
+              <ul className="mt-2 grid gap-0.5 text-[12.5px] text-fg-muted">
+                <li className="flex items-center gap-1.5">
+                  <Cpu className="size-3.5 text-fg-subtle" /> {o.vcpu} vCPU{" "}
+                  {o.vcpu > current.vcpu ? (
+                    <span className="text-accent">+{o.vcpu - current.vcpu}</span>
+                  ) : null}
+                </li>
+                <li className="flex items-center gap-1.5">
+                  <MemoryStick className="size-3.5 text-fg-subtle" /> {formatRam(o.ramMb)}
+                </li>
+                <li className="flex items-center gap-1.5">
+                  <HardDrive className="size-3.5 text-fg-subtle" /> {o.diskGb} GB{" "}
+                  {o.diskGb > current.diskGb ? (
+                    <span className="text-amber">(disk grows permanently)</span>
+                  ) : null}
+                </li>
+              </ul>
+            </button>
+          ))}
+        </div>
+      )}
+      {canWrite && options.length ? (
+        <div className="mt-4 flex items-center justify-end gap-3 border-t border-border pt-4">
+          {chosen ? (
+            <span className="text-[13px] text-fg-muted">
+              New price {formatCents(chosen.priceMonthlyCents)}/mo
+            </span>
+          ) : null}
+          <Button
+            size="sm"
+            disabled={!chosen || !stopped || pending || busy}
+            onClick={() =>
+              chosen &&
+              run(() => resizeServerAction(id, chosen.slug), {
+                success: `Resizing to ${chosen.name}`,
+              })
+            }
+          >
+            Resize server
+          </Button>
+        </div>
+      ) : null}
+    </Section>
+  );
+}
+
+// ── Rename ───────────────────────────────────────────────────────────────────
+
+export function RenameField({
+  id,
+  name,
+  canWrite,
+}: {
+  id: string;
+  name: string;
+  canWrite: boolean;
+}) {
+  const { pending, run } = useAction();
+  const [editing, setEditing] = React.useState(false);
+  const [value, setValue] = React.useState(name);
+  if (!editing) {
+    return canWrite ? (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Rename server"
+        onClick={() => (setValue(name), setEditing(true))}
+      >
+        <Pencil />
+      </Button>
+    ) : null;
+  }
+  return (
+    <form
+      className="flex items-center gap-2"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const ok = await run(() => renameServerAction(id, value), { success: "Renamed" });
+        if (ok !== undefined) setEditing(false);
+      }}
+    >
+      <Input
+        value={value}
+        onChange={(e) => setValue(e.target.value.toLowerCase())}
+        className="h-8 w-56 font-mono"
+        autoFocus
+        maxLength={63}
+        aria-label="New name"
+      />
+      <Button size="sm" type="submit" disabled={pending || !value}>
+        Save
+      </Button>
+      <Button size="sm" variant="ghost" type="button" onClick={() => setEditing(false)}>
+        Cancel
+      </Button>
+    </form>
+  );
+}

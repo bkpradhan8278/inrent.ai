@@ -7,7 +7,7 @@ import { requireOrgPermission } from "../authz";
 import { getBalance } from "../billing";
 import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
-import { hourlyNano, orderDepositNano } from "./pricing";
+import { effectiveMonthlyCents, hourlyNano, orderDepositNano } from "./pricing";
 import { settleInstance } from "./billing";
 
 /**
@@ -75,8 +75,12 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     },
     plan: row.plan ? { slug: row.plan.slug, name: row.plan.name } : null,
     firewallEnabled: row.firewallEnabled,
+    /** Plan price fixed at order time, without the backup surcharge. */
     priceMonthlyCents: row.priceMonthlyCents,
-    hourlyNano: hourlyNano(row.priceMonthlyCents).toString(),
+    backupsEnabled: row.backupsEnabled,
+    /** What the server costs per month now, including backups. */
+    effectiveMonthlyCents: effectiveMonthlyCents(row),
+    hourlyNano: hourlyNano(effectiveMonthlyCents(row)).toString(),
     suspendedReason: row.suspendedReason,
     lastError: row.lastError,
     /** True when the server lives on a simulator node: no real machine exists for it. */
@@ -339,7 +343,10 @@ export async function createInstance(
   organizationId: string,
   input: CreateInstanceInput,
   meta: ActorMeta = {},
+  opts: { staffTest?: boolean } = {},
 ) {
+  // staffTest: an acceptance-test server created by INRENT staff from the admin console. It costs
+  // nothing, may use a region that is hidden from customers, and is labelled in the audit log.
   await requireOrgPermission(userId, organizationId, "compute:write");
   const [org, user] = await Promise.all([
     prisma.organization.findUniqueOrThrow({
@@ -362,22 +369,25 @@ export async function createInstance(
     );
 
   const [region, image, plan] = await Promise.all([
-    prisma.vpsRegion.findFirst({ where: { slug: input.region, enabled: true } }),
+    prisma.vpsRegion.findFirst({
+      where: { slug: input.region, ...(opts.staffTest ? {} : { enabled: true }) },
+    }),
     prisma.vpsImage.findFirst({ where: { slug: input.image, enabled: true } }),
     prisma.vpsPlan.findFirst({ where: { slug: input.plan, active: true } }),
   ]);
   if (!region) throw new ValidationError(`Unknown region "${input.region}".`);
   if (!image) throw new ValidationError(`Unknown image "${input.image}".`);
   if (!plan) throw new ValidationError(`Unknown plan "${input.plan}".`);
-  if (plan.priceMonthlyCents === null)
+  if (plan.priceMonthlyCents === null && !opts.staffTest)
     throw new UnavailableError(`${plan.name} is not on sale yet.`);
+  const priceMonthlyCents = opts.staffTest ? 0 : plan.priceMonthlyCents!;
   if (plan.diskGb < image.minDiskGb)
     throw new ValidationError(`${image.name} needs at least ${image.minDiskGb} GB of disk.`);
 
   // One wallet: the server is paid from the same balance as the AI API.
-  const deposit = orderDepositNano(plan.priceMonthlyCents);
+  const deposit = orderDepositNano(priceMonthlyCents);
   const balance = await getBalance(organizationId);
-  if (balance < deposit) {
+  if (balance < deposit && !opts.staffTest) {
     throw new ServiceError(
       "insufficient_credits",
       `Add credits first: a ${plan.name} server needs at least ${formatUsd(deposit)} in the wallet (one day of use). Your balance is ${formatUsd(balance)}.`,
@@ -445,7 +455,7 @@ export async function createInstance(
         ramMb: plan.ramMb,
         diskGb: plan.diskGb,
         bandwidthGb: plan.bandwidthGb,
-        priceMonthlyCents: plan.priceMonthlyCents!,
+        priceMonthlyCents,
         sshKeys: { create: keys.map((k) => ({ sshKeyId: k.id })) },
         firewall: {
           create: DEFAULT_FIREWALL.map(([protocol, portRange, note], position) => ({
@@ -478,7 +488,13 @@ export async function createInstance(
         action: "vps.created",
         targetType: "vps_instance",
         targetId: inst.id,
-        metadata: { name, plan: plan.slug, region: region.slug, image: image.slug },
+        metadata: {
+          name,
+          plan: plan.slug,
+          region: region.slug,
+          image: image.slug,
+          staffTest: Boolean(opts.staffTest),
+        },
         ...meta,
       },
       tx,
@@ -593,6 +609,8 @@ export async function reinstallInstance(
       data: { status: "REINSTALLING", imageId: image.id, lastError: null },
     });
     await tx.vpsInstanceSshKey.deleteMany({ where: { instanceId: row.id } });
+    // Snapshots belong to the disk that is about to be destroyed (backups live elsewhere and stay).
+    await tx.vpsSnapshot.deleteMany({ where: { instanceId: row.id, kind: "SNAPSHOT" } });
     if (keys.length)
       await tx.vpsInstanceSshKey.createMany({
         data: keys.map((k) => ({ instanceId: row.id, sshKeyId: k.id })),
