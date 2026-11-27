@@ -54,10 +54,13 @@ export function SiteHeader({ section }: { section?: "docs" } = {}) {
                     <DropdownMenuItem key={sub.href} asChild className="min-w-0 items-start gap-3 whitespace-normal rounded-lg px-3 py-2.5">
                       <Link href={sub.href} target={sub.href.startsWith("https://") ? "_blank" : undefined} rel={sub.href.startsWith("https://") ? "noreferrer" : undefined}>
                         <span className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-ink/[.08] bg-bg">
-                          {sub.brand ? <BrandLogo brand={sub.brand} size={16} /> : <span className="size-1.5 rounded-full bg-accent" />}
+                          {sub.brand ? <BrandLogo brand={sub.brand} size={16} /> : <span className={cn("size-1.5 rounded-full", sub.badge === "Soon" ? "bg-amber" : "bg-accent")} />}
                         </span>
                         <span className="flex min-w-0 flex-col gap-0.5">
-                          <span className="break-words text-[13.5px] font-medium text-fg">{sub.label}</span>
+                          <span className="flex items-center gap-2 break-words text-[13.5px] font-medium text-fg">
+                            {sub.label}
+                            {sub.badge ? <span className="rounded border border-amber/30 px-1 text-[9.5px] font-normal text-amber">{sub.badge}</span> : null}
+                          </span>
                           {sub.description ? <span className="break-words text-xs leading-snug text-fg-muted">{sub.description}</span> : null}
                         </span>
                       </Link>
@@ -75,7 +78,7 @@ export function SiteHeader({ section }: { section?: "docs" } = {}) {
                 )}
               >
                 {item.label}
-                {item.href === "/gpu" ? <span className="ml-1.5 size-1.5 rounded-full bg-amber" aria-label="coming soon" /> : null}
+                {item.badge === "Soon" ? <span className="ml-1.5 size-1.5 rounded-full bg-amber" aria-label="coming soon" /> : null}
               </Link>
             ),
           )}
@@ -135,7 +138,10 @@ function MobileNav({ signedIn }: { signedIn: boolean }) {
                 <div className="px-3 pb-1 text-[11px] uppercase tracking-wider text-fg-subtle">{item.label}</div>
                 {item.items.map((sub) => (
                   <Link key={sub.href} href={sub.href} target={sub.href.startsWith("https://") ? "_blank" : undefined} rel={sub.href.startsWith("https://") ? "noreferrer" : undefined} className="block min-w-0 rounded-md px-3 py-2 text-[15px] text-fg-muted hover:bg-surface-2 hover:text-fg">
-                    <span className="block whitespace-normal break-words">{sub.label}</span>
+                    <span className="flex items-center gap-2 whitespace-normal break-words">
+                      {sub.label}
+                      {sub.badge ? <span className="rounded border border-amber/30 px-1 text-[10px] text-amber">{sub.badge}</span> : null}
+                    </span>
                     {sub.description ? <span className="mt-0.5 block whitespace-normal break-words text-xs leading-relaxed text-fg-subtle">{sub.description}</span> : null}
                   </Link>
                 ))}

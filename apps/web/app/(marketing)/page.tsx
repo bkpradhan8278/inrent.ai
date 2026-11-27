@@ -13,6 +13,7 @@ import { HeroRouting } from "@/components/marketing/hero-routing";
 import { LogoMarquee } from "@/components/marketing/logo-marquee";
 import { McpHub, McpToolApprovals } from "@/components/marketing/mcp-showcase";
 import { PlatformBento } from "@/components/marketing/platform-bento";
+import { ProductsShowcase } from "@/components/marketing/products-showcase";
 import { LogoMark } from "@/components/brand/logo";
 import { Terminal } from "@/components/marketing/terminal";
 import { Reveal } from "@/components/motion";
@@ -38,19 +39,19 @@ export default async function HomePage() {
         <div className="relative mx-auto grid w-full max-w-[1240px] items-center gap-14 px-4 pb-20 pt-14 sm:px-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:pb-24 lg:pt-20">
           <div className="flex min-w-0 flex-col gap-7">
             <div className="rise">
-              <Link href="/changelog" className="group inline-flex w-fit max-w-full items-center gap-2.5 rounded-full border border-ink/[.09] bg-surface/70 py-1 pl-1 pr-3.5 text-[13px] text-fg-muted backdrop-blur transition-colors hover:border-border-strong hover:text-fg">
-                <span className="rounded-full bg-accent/[.12] px-2.5 py-[3px] font-mono text-[11px] text-accent">New</span>
-                <span className="truncate">OpenAI-compatible API · streaming, routing, BYOK</span>
+              <Link href="/vps" className="group inline-flex w-fit max-w-full items-center gap-2.5 rounded-full border border-ink/[.09] bg-surface/70 py-1 pl-1 pr-3.5 text-[13px] text-fg-muted backdrop-blur transition-colors hover:border-border-strong hover:text-fg">
+                <span className="rounded-full bg-amber/[.14] px-2.5 py-[3px] font-mono text-[11px] text-amber">Soon</span>
+                <span className="truncate">Cloud VPS and GPU Cloud are coming to INRENT</span>
                 <ArrowRight className="size-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
               </Link>
             </div>
             <h1 className="font-display text-[clamp(44px,5.4vw,78px)] font-semibold leading-[0.98] tracking-[-0.045em] text-fg">
-              One API.
+              One cloud.
               <br />
-              <span className="bg-[linear-gradient(100deg,var(--color-grad-a)_0%,var(--color-grad-b)_36%,var(--color-accent)_62%,var(--color-iris)_100%)] bg-clip-text text-transparent">Every AI model.</span>
+              <span className="bg-[linear-gradient(100deg,var(--color-grad-a)_0%,var(--color-grad-b)_36%,var(--color-accent)_62%,var(--color-iris)_100%)] bg-clip-text text-transparent">Built for AI.</span>
             </h1>
             <p className="max-w-[540px] text-[17px] leading-relaxed text-fg-muted sm:text-[18px]">
-              Connect your application to leading AI models through one developer-first API — with unified billing, routing, observability and infrastructure.
+              Call every leading AI model through one OpenAI-compatible API today. Cloud servers and GPUs are coming to the same account — one login, one wallet, one bill.
             </p>
             <div className="rise flex flex-wrap items-center gap-3" style={{ animationDelay: "150ms" }}>
               <Button asChild size="lg" className="h-[50px] rounded-xl px-[22px] text-[16px] font-semibold shadow-[0_0_0_1px_color-mix(in_oklab,var(--color-accent)_35%,transparent),0_18px_44px_-16px_color-mix(in_oklab,var(--color-accent)_75%,transparent)] light:shadow-[0_0_0_1px_color-mix(in_oklab,var(--color-accent)_35%,transparent),0_14px_32px_-16px_color-mix(in_oklab,var(--color-accent)_55%,transparent)]">
@@ -88,6 +89,24 @@ export default async function HomePage() {
       </section>
 
       <LogoMarquee />
+
+      {/* ── Products ─────────────────────────────────────────────────────── */}
+      <section className="container-page pt-24">
+        <SectionHeading
+          eyebrow="Products"
+          title={
+            <>
+              AI, servers and GPUs.
+              <br />
+              <span className="text-gradient">One account.</span>
+            </>
+          }
+          description="Start with the AI API today. Cloud VPS and GPU Cloud join the same console, team and wallet as they launch — no second signup, no second bill."
+        />
+        <div className="mt-12">
+          <ProductsShowcase />
+        </div>
+      </section>
 
       {/* ── Models ───────────────────────────────────────────────────────── */}
       <section className="container-page py-24">
@@ -251,22 +270,37 @@ export default async function HomePage() {
         </div>
       </section>
 
-      {/* ── GPU Cloud teaser ─────────────────────────────────────────────── */}
+      {/* ── Compute (VPS + GPU) teaser ───────────────────────────────────── */}
       <section className="container-page py-24">
         <div className="panel relative grid gap-10 overflow-hidden rounded-3xl p-8 sm:p-12 lg:grid-cols-[1.1fr_1fr] lg:items-center">
           <div className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--color-amber)_16%,transparent),transparent)]" aria-hidden />
           <div className="relative flex flex-col gap-5">
-            <div className="inline-flex w-fit items-center gap-2 rounded-full border border-amber/35 bg-amber-soft px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-amber">GPU Cloud · coming soon</div>
+            <div className="inline-flex w-fit items-center gap-2 rounded-full border border-amber/35 bg-amber-soft px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-amber">Cloud VPS · GPU Cloud · coming soon</div>
             <h2 className="text-display text-4xl text-fg sm:text-5xl">
               <span className="text-gradient-amber">Compute is coming.</span>
             </h2>
-            <p className="max-w-lg text-[15px] leading-relaxed text-fg-muted">Rent GPUs, deploy models and scale AI workloads from the same platform — with the same keys, billing and observability. Not live yet; join the waitlist to be first.</p>
+            <p className="max-w-lg text-[15px] leading-relaxed text-fg-muted">Linux servers and GPUs on the same platform as your AI API — the same keys, wallet and monitoring. Neither is live yet.</p>
+            <ul className="grid gap-3 sm:grid-cols-3">
+              {[
+                ["0", "months of lock-in"],
+                ["1×", "price at renewal"],
+                ["3", "ways to automate"],
+              ].map(([n, label]) => (
+                <li key={label} className="rounded-xl border border-border bg-bg-elevated/70 px-4 py-3">
+                  <div className="font-display text-2xl font-semibold tracking-tight text-fg">{n}</div>
+                  <div className="mt-0.5 text-[12px] text-fg-subtle">{label}</div>
+                </li>
+              ))}
+            </ul>
             <div className="flex flex-wrap gap-3">
               <Button asChild>
-                <Link href="/gpu#waitlist">Join GPU Cloud waitlist</Link>
+                <Link href="/vps">Cloud VPS</Link>
+              </Button>
+              <Button asChild variant="secondary">
+                <Link href="/gpu#waitlist">Join GPU waitlist</Link>
               </Button>
               <Button asChild variant="ghost">
-                <Link href="/roadmap">See the roadmap</Link>
+                <Link href="/roadmap">Roadmap</Link>
               </Button>
             </div>
           </div>

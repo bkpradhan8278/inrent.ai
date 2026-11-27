@@ -16,12 +16,21 @@ export const site = {
 export type NavLink = { label: string; href: string; description?: string; badge?: string; /** Key into BRAND_LOGOS, for menu icons. */ brand?: string };
 
 export const mainNav: Array<NavLink | { label: string; items: NavLink[] }> = [
-  { label: "Models", href: "/models" },
-  { label: "API", href: "/docs/api-reference" },
+  {
+    // Every product on one account; the badge marks what isn't live yet.
+    label: "Products",
+    items: [
+      { label: "AI API", href: "/solutions/unified-ai-api", description: "One OpenAI-compatible API for every model." },
+      { label: "Models", href: "/models", description: "Browse the catalog, prices and providers." },
+      { label: "Playground", href: "/playground", description: "Try any model in your browser." },
+      { label: "Cloud VPS", href: "/vps", description: "Linux servers with root access.", badge: "Soon" },
+      { label: "GPU Cloud", href: "/gpu", description: "GPUs for training and inference.", badge: "Soon" },
+      { label: "MCP & agents", href: "/mcp", description: "Connect models to tools, with approvals.", brand: "mcp" },
+    ],
+  },
   { label: "Pricing", href: "/pricing" },
   { label: "Docs", href: "/docs" },
-  { label: "Playground", href: "/playground" },
-  { label: "GPU Cloud", href: "/gpu" },
+  { label: "API", href: "/docs/api-reference" },
   {
     label: "Solutions",
     items: [
@@ -52,6 +61,7 @@ export const footerNav: Array<{ title: string; links: NavLink[] }> = [
       { label: "API", href: "/docs/api-reference" },
       { label: "Models", href: "/models" },
       { label: "Playground", href: "/playground" },
+      { label: "Cloud VPS", href: "/vps", badge: "Soon" },
       { label: "GPU Cloud", href: "/gpu", badge: "Soon" },
       { label: "MCP", href: "/mcp" },
       { label: "Agents", href: "/agents", badge: "Preview" },

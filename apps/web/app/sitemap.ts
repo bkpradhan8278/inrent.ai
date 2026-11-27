@@ -8,7 +8,7 @@ export const revalidate = 3600;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
-  const staticPaths = ["", "/models", "/pricing", "/docs/api-reference", "/playground", "/gpu", "/enterprise", "/mcp", "/agents", "/changelog", "/roadmap", "/status", "/support", "/about", "/contact", "/security", "/terms", "/privacy", "/acceptable-use", "/cookies", "/dpa"];
+  const staticPaths = ["", "/models", "/pricing", "/docs/api-reference", "/playground", "/vps", "/gpu", "/enterprise", "/mcp", "/agents", "/changelog", "/roadmap", "/status", "/support", "/about", "/contact", "/security", "/terms", "/privacy", "/acceptable-use", "/cookies", "/dpa"];
   const models = (await safePublicModels()).filter((m) => !m.isDevOnly);
   return [
     ...staticPaths.map((p) => ({ url: absoluteUrl(p || "/"), lastModified: now, changeFrequency: "weekly" as const, priority: p === "" ? 1 : 0.7 })),

@@ -8,7 +8,7 @@ export function SiteFooter() {
       <div className="container-page grid gap-12 py-16 md:grid-cols-[1.2fr_repeat(4,1fr)]">
         <div className="flex flex-col gap-4">
           <Logo />
-          <p className="max-w-xs text-sm leading-relaxed text-fg-subtle">AI infrastructure, without the infrastructure. One API for leading AI models — with GPU compute on the roadmap.</p>
+          <p className="max-w-xs text-sm leading-relaxed text-fg-subtle">AI infrastructure, without the infrastructure. One API for leading AI models today, with cloud servers and GPUs coming to the same account.</p>
           <Link href="/status" className="inline-flex w-fit items-center gap-2 rounded-full border border-border px-3 py-1 text-xs text-fg-muted transition-colors hover:border-border-strong hover:text-fg">
             <span className="size-1.5 rounded-full bg-fg-subtle" aria-hidden />
             System status
