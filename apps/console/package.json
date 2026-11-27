@@ -16,8 +16,16 @@
     "@inrent/db": "workspace:*",
     "@inrent/observability": "workspace:*",
     "@inrent/services": "workspace:*",
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.222.0",
+    "@opentelemetry/sdk-node": "^0.222.0",
     "@prisma/client": "6.19.3",
-    "ws": "^8.18.0"
+    "bullmq": "^5.61.0",
+    "ioredis": "^5.8.1",
+    "pino": "^10.1.0",
+    "stripe": "^19.1.0",
+    "ws": "^8.18.0",
+    "zod": "^4.1.12"
   },
   "devDependencies": {
     "@inrent/config": "workspace:*",

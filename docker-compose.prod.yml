@@ -75,7 +75,7 @@ services:
   # /etc/inrent/cloudflared/ on the host (never in the repo). Enable with: --profile tunnel
   cloudflared:
     profiles: ["tunnel"]
-    image: cloudflare/cloudflared:2025.11.1
+    image: cloudflare/cloudflared:2026.9.3
     command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--config", "/etc/cloudflared/config.yml", "run"]
     volumes:
       - ./infrastructure/cloudflared/config.server.yml:/etc/cloudflared/config.yml:ro
