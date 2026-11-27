@@ -2,7 +2,7 @@
 
 import { Command } from "cmdk";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { ArrowRight, BarChart3, BookOpen, Boxes, CreditCard, KeyRound, LayoutDashboard, MessagesSquare, ScrollText, Search, Settings, Cpu, Activity } from "lucide-react";
+import { ArrowRight, BarChart3, BookOpen, Boxes, CreditCard, KeyRound, LayoutDashboard, MessagesSquare, ScrollText, Search, Server, Settings, Cpu, Activity } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback } from "react";
 import { Kbd } from "@/components/ui/misc";
@@ -24,7 +24,8 @@ const ACTIONS = [
   { label: "Open logs", href: "/dashboard/logs", icon: ScrollText, keywords: "requests errors" },
   { label: "Open settings", href: "/dashboard/settings", icon: Settings, keywords: "privacy retention account" },
   { label: "Dashboard overview", href: "/dashboard", icon: LayoutDashboard, keywords: "home" },
-  { label: "GPU Cloud (coming soon)", href: "/gpu", icon: Cpu, keywords: "compute rent gpu waitlist" },
+  { label: "Cloud VPS (coming soon)", href: "/dashboard/vps", icon: Server, keywords: "compute server droplet linux vm" },
+  { label: "GPU Cloud (coming soon)", href: "/dashboard/gpu", icon: Cpu, keywords: "compute rent gpu waitlist" },
   { label: "System status", href: "/status", icon: Activity, keywords: "uptime incidents" },
 ];
 

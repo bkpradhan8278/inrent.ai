@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, Check, ChevronsUpDown, LogOut, Menu, Plus, Search, Shield, User } from "lucide-react";
+import { Bell, Check, ChevronDown, ChevronsUpDown, LogOut, Menu, Plus, Search, Shield, User } from "lucide-react";
 import Link from "@/components/ui/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
@@ -21,7 +21,7 @@ import { toInternalPath } from "@/lib/hosts";
 import { navigate } from "@/lib/navigate";
 import { cn } from "@/lib/utils";
 import { createOrganizationAction, markNotificationsReadAction, setEnvironmentAction, switchOrganizationAction, switchProjectAction } from "@/app/dashboard/actions";
-import { ADMIN_LINK, DASH_NAV } from "./nav";
+import { ADMIN_LINK, CREATE_ITEMS, DASH_NAV, NAV_COOKIE } from "./nav";
 
 export interface ShellData {
   user: { name: string; email: string; image: string | null };
@@ -34,38 +34,108 @@ export interface ShellData {
   balanceUsd: string;
   isDemo: boolean;
   notifications: Array<{ id: string; title: string; body: string; link: string | null; createdAt: string; read: boolean }>;
+  /** Sidebar section ids the user collapsed (from the NAV_COOKIE cookie). */
+  collapsedNav: string[];
 }
 
-function SidebarNav({ isAdmin, onNavigate }: { isAdmin: boolean; onNavigate?: () => void }) {
+function CreateMenu() {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="sm" aria-label="Create a resource">
+          <Plus /> <span className="hidden sm:inline">Create</span>
+          <ChevronDown className="-mr-1 hidden opacity-70 sm:block" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-72 p-1.5">
+        <DropdownMenuLabel>Create</DropdownMenuLabel>
+        {CREATE_ITEMS.map((item) => (
+          <DropdownMenuItem key={item.label} asChild className="items-start gap-3 py-2">
+            <Link href={item.href}>
+              <span className={cn("mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border", item.soon ? "border-amber/25 bg-amber-soft text-amber" : "border-accent/25 bg-accent-soft text-accent")}>
+                <item.icon className="size-3.5" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2 text-[13px] text-fg">
+                  {item.label}
+                  {item.soon ? <span className="rounded border border-amber/30 px-1 text-[9.5px] text-amber">Soon</span> : null}
+                </span>
+                <span className="block truncate text-[11.5px] text-fg-subtle">{item.description}</span>
+              </span>
+            </Link>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function saveCollapsedNav(ids: string[]) {
+  document.cookie = `${NAV_COOKIE}=${ids.join(",")}; Path=/; Max-Age=31536000; SameSite=Lax`;
+}
+
+function SidebarNav({ isAdmin, collapsed: initialCollapsed, onNavigate }: { isAdmin: boolean; collapsed: string[]; onNavigate?: () => void }) {
   // On app.inrent.ai the visible path is "/keys"; nav items use internal paths ("/dashboard/keys").
   const pathname = toInternalPath("app", usePathname());
+  const [collapsed, setCollapsed] = useState(() => new Set(initialCollapsed));
   const isActive = (href: string) => (href === "/dashboard" ? pathname === href : pathname === href || pathname.startsWith(`${href}/`));
+  const toggle = (id: string) => {
+    const next = new Set(collapsed);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setCollapsed(next);
+    saveCollapsedNav([...next]);
+  };
   return (
-    <nav aria-label="Dashboard" className="flex flex-col gap-5">
-      {DASH_NAV.map((group, gi) => (
-        <div key={gi}>
-          {group.title ? <div className="mb-1.5 px-2.5 font-mono text-[10px] uppercase tracking-[0.14em] text-fg-subtle">{group.title}</div> : null}
-          <ul className="flex flex-col gap-0.5">
-            {group.items.map((item) => (
-              <li key={item.href}>
-                <Link
-                  href={item.href}
-                  onClick={onNavigate}
-                  aria-current={isActive(item.href) ? "page" : undefined}
-                  className={cn(
-                    "group flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[13.5px] transition-colors",
-                    isActive(item.href) ? "bg-surface-3 text-fg shadow-[inset_0_1px_0_rgb(255_255_255/0.05)]" : "text-fg-muted hover:bg-surface-2 hover:text-fg",
-                  )}
-                >
-                  <item.icon className={cn("size-4", isActive(item.href) ? "text-accent" : "text-fg-subtle group-hover:text-fg-muted")} />
-                  {item.label}
-                  {item.badge ? <span className="ml-auto rounded border border-border-strong px-1 text-[9.5px] text-fg-subtle">{item.badge}</span> : null}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
+    <nav aria-label="Console" className="flex flex-col gap-3">
+      {DASH_NAV.map((group) => {
+        const hasActive = group.items.some((i) => isActive(i.href));
+        // A section holding the current page always stays open, even if it was collapsed.
+        const open = !group.title || hasActive || !collapsed.has(group.id);
+        const listId = `nav-${group.id}`;
+        return (
+          <div key={group.id}>
+            {group.title ? (
+              <button
+                type="button"
+                onClick={() => toggle(group.id)}
+                aria-expanded={open}
+                aria-controls={listId}
+                className="group/h mb-1 flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-left font-mono text-[10px] uppercase tracking-[0.14em] text-fg-subtle transition-colors hover:text-fg-muted"
+              >
+                {group.icon ? <group.icon className={cn("size-3.5", hasActive ? "text-accent" : "")} /> : null}
+                <span className="flex-1">{group.title}</span>
+                <ChevronDown className={cn("size-3.5 opacity-0 transition-[transform,opacity] group-hover/h:opacity-100 group-focus-visible/h:opacity-100", open ? "" : "-rotate-90 opacity-100")} />
+              </button>
+            ) : null}
+            {open ? (
+              <ul id={listId} className={cn("flex flex-col gap-0.5", group.title ? "border-l border-border ml-[17px] pl-2" : "")}>
+                {group.items.map((item) => {
+                  const active = isActive(item.href);
+                  return (
+                    <li key={item.href}>
+                      <Link
+                        href={item.href}
+                        onClick={onNavigate}
+                        aria-current={active ? "page" : undefined}
+                        className={cn(
+                          "group relative flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[13.5px] transition-colors",
+                          active ? "bg-surface-3 text-fg shadow-[inset_0_1px_0_rgb(255_255_255/0.05)]" : "text-fg-muted hover:bg-surface-2 hover:text-fg",
+                        )}
+                      >
+                        {active && group.title ? <span aria-hidden className="absolute -left-[9px] top-1.5 bottom-1.5 w-px bg-accent" /> : null}
+                        <item.icon className={cn("size-4", active ? "text-accent" : "text-fg-subtle group-hover:text-fg-muted")} />
+                        {item.label}
+                        {item.badge ? <span className={cn("ml-auto rounded border px-1 text-[9.5px]", item.badge === "Soon" ? "border-amber/30 text-amber" : "border-border-strong text-fg-subtle")}>{item.badge}</span> : null}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </div>
+        );
+      })}
       {isAdmin ? (
         <Link href={ADMIN_LINK.href} onClick={onNavigate} className="flex h-8 items-center gap-2.5 rounded-md border border-iris/30 bg-iris-soft px-2.5 text-[13.5px] text-iris">
           <Shield className="size-4" /> {ADMIN_LINK.label}
@@ -205,11 +275,15 @@ export function DashboardShell({ data, children }: { data: ShellData; children: 
       </div>
       <WorkspaceSwitcher data={data} />
       <div className="flex-1 overflow-y-auto">
-        <SidebarNav isAdmin={data.isAdmin} onNavigate={() => setMobileOpen(false)} />
+        <SidebarNav isAdmin={data.isAdmin} collapsed={data.collapsedNav} onNavigate={() => setMobileOpen(false)} />
       </div>
-      <Link href="/dashboard/billing" className="rounded-lg border border-border bg-surface p-3 transition-colors hover:border-border-strong">
-        <div className="text-[10.5px] uppercase tracking-wider text-fg-subtle">Credit balance</div>
+      <Link href="/dashboard/billing" className="group rounded-lg border border-border bg-surface p-3 transition-colors hover:border-border-strong">
+        <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-fg-subtle">
+          Wallet balance
+          <span className="normal-case tracking-normal text-accent opacity-0 transition-opacity group-hover:opacity-100">Top up →</span>
+        </div>
         <div className="mt-0.5 font-display text-lg font-semibold text-fg">${data.balanceUsd}</div>
+        <div className="text-[11px] text-fg-subtle">One wallet for AI, VPS and GPU</div>
       </Link>
     </div>
   );
@@ -276,6 +350,7 @@ export function DashboardShell({ data, children }: { data: ShellData; children: 
             <button type="button" onClick={() => openCommandPalette()} className="hidden h-8 items-center gap-2 rounded-md border border-border px-2.5 text-[12.5px] text-fg-subtle hover:text-fg-muted md:inline-flex">
               <Search className="size-3.5" /> Search <Kbd>⌘K</Kbd>
             </button>
+            <CreateMenu />
             <Button asChild variant="ghost" size="sm" className="hidden sm:inline-flex">
               <Link href="/docs">Docs</Link>
             </Button>

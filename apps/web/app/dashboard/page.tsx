@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, ArrowRight, CheckCircle2, Circle, Coins, Gauge, KeyRound, Timer, Wallet, Zap } from "lucide-react";
+import { Activity, AlertTriangle, ArrowRight, CheckCircle2, Circle, Coins, Cpu, Gauge, KeyRound, type LucideIcon, Server, Sparkles, Timer, Wallet, Zap } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "@/components/ui/link";
 import { prisma } from "@inrent/db";
@@ -16,6 +16,27 @@ import { site } from "@/lib/site";
 import { vendorName } from "@/lib/vendors";
 
 export const metadata: Metadata = { title: "Overview" };
+
+function ProductTile({ href, icon: Icon, name, body, status, meta, cta }: { href: string; icon: LucideIcon; name: string; body: string; status: React.ReactNode; meta: string; cta: string }) {
+  return (
+    <Link href={href} className="panel group relative flex flex-col overflow-hidden rounded-xl p-4 transition-colors hover:border-border-strong">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-surface-2 text-fg-muted transition-colors group-hover:border-accent/30 group-hover:text-accent">
+          <Icon className="size-4" />
+        </span>
+        {status}
+      </div>
+      <div className="mt-3 text-[14.5px] font-semibold text-fg">{name}</div>
+      <p className="mt-1 text-[13px] text-fg-muted">{body}</p>
+      <div className="mt-4 flex items-center justify-between gap-2 border-t border-border pt-3 text-[12px]">
+        <span className="truncate text-fg-subtle">{meta}</span>
+        <span className="inline-flex shrink-0 items-center gap-1 font-medium text-accent">
+          {cta} <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
+        </span>
+      </div>
+    </Link>
+  );
+}
 
 export default async function OverviewPage({ searchParams }: { searchParams: Promise<{ days?: string; denied?: string }> }) {
   const sp = await searchParams;
@@ -96,6 +117,29 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
           </ol>
         </section>
       ) : null}
+
+      {/* Every product on one account: what's live, what's coming, and a way in to each. */}
+      <section aria-labelledby="products-heading" className="mb-6">
+        <div className="mb-3 flex items-baseline justify-between gap-2">
+          <h2 id="products-heading" className="text-[15px] font-semibold text-fg">
+            Your products
+          </h2>
+          <span className="text-[12px] text-fg-subtle">One account · one wallet · one bill</span>
+        </div>
+        <div className="grid gap-3 md:grid-cols-3">
+          <ProductTile
+            href="/dashboard/playground"
+            icon={Sparkles}
+            name="AI Platform"
+            body="One API for every model, with routing, fallbacks and usage tracking."
+            status={<Badge variant="success">Live</Badge>}
+            meta={`${formatNumber(keyCount)} active ${keyCount === 1 ? "key" : "keys"} · $${usd(t.spendNano)} in ${days}d`}
+            cta="Open playground"
+          />
+          <ProductTile href="/dashboard/vps" icon={Server} name="Cloud VPS" body="Linux servers with root access, firewall, snapshots and backups." status={<Badge variant="amber">Coming soon</Badge>} meta="Same wallet and team" cta="See what's coming" />
+          <ProductTile href="/dashboard/gpu" icon={Cpu} name="GPU Cloud" body="GPUs for training, fine-tuning and serving open models." status={<Badge variant="amber">Coming soon</Badge>} meta="Join the waitlist" cta="See what's coming" />
+        </div>
+      </section>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
         <StatCard label="Credit balance" value={`$${usd(balance)}`} icon={Wallet} tone={balance <= 0n ? "danger" : "accent"} hint={<Link href="/dashboard/billing" className="hover:text-fg-muted">Manage billing →</Link>} />

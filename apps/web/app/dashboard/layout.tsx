@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { nanoToUsdString, platformRoleCan } from "@inrent/core";
 import { listNotifications } from "@inrent/services";
 import { isPlaceholderEmail } from "@inrent/services/email";
+import { DASH_NAV, NAV_COOKIE } from "@/components/dashboard/nav";
 import { DashboardShell } from "@/components/dashboard/shell";
 import { getPlatformRole, getWorkspace } from "@/lib/session";
 
@@ -10,6 +11,12 @@ export const metadata = { title: { default: "Dashboard", template: "%s · INRENT
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const ws = await getWorkspace();
   const [role, notifications, c] = await Promise.all([getPlatformRole(ws.user.id), listNotifications(ws.user.id, ws.org.id, 15), cookies()]);
+  // Only known section ids survive, so a tampered cookie can't inject anything.
+  const navIds = new Set(DASH_NAV.map((g) => g.id));
+  const collapsedNav = (c.get(NAV_COOKIE)?.value ?? "")
+    .replaceAll("%2C", ",")
+    .split(",")
+    .filter((id) => navIds.has(id));
   return (
     <DashboardShell
       data={{
@@ -23,6 +30,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
         environment: c.get("inrent_env")?.value ?? "all",
         balanceUsd: nanoToUsdString(ws.org.creditBalance?.balanceNano ?? 0n, 2),
         isDemo: ws.org.isDemo,
+        collapsedNav,
         notifications: notifications.map((n) => ({ id: n.id, title: n.title, body: n.body, link: n.link, createdAt: n.createdAt.toISOString(), read: Boolean(n.readAt) })),
       }}
     >
