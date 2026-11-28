@@ -14,6 +14,7 @@ import { PaymentProviderNotConfiguredError, type PaymentProvider, type PaymentWe
 
 export * from "./types";
 export { StripePaymentProvider, RazorpayPaymentProvider };
+export { formatPaymentAmount } from "./emails";
 
 /** Top-up presets in rupees. Credits are rupees one-for-one: paying ₹1,000 adds ₹1,000 to the wallet. */
 export const CREDIT_PRESETS_INR = [500, 1000, 2500, 5000, 10000] as const;
@@ -189,6 +190,18 @@ export async function applyPaymentEvent(providerName: PaymentProviderType, event
       }).catch(() => undefined);
       // `processed` only comes back for the call that made the transition, so this is once per payment.
       await queuePaymentEmail(fresh, type === "payment.success" ? "receipt" : "failed");
+    }
+    if (fresh.status === "REFUNDED") {
+      // A provider refund takes the credits back out of the wallet; tell the people who pay.
+      await notify({
+        organizationId: fresh.organizationId,
+        type: "payment.refunded",
+        title: "Payment refunded",
+        body: `${formatMoney(fresh.creditsNano)} was refunded to your payment method and removed from your wallet.`,
+        link: "/dashboard/billing",
+        dedupeKey: `payment.refunded:${fresh.id}`,
+        email: { audience: "billing", actionLabel: "View wallet" },
+      }).catch(() => undefined);
     }
   }
   return outcome;

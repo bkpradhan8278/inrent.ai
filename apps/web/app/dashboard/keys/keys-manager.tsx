@@ -30,7 +30,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { formatDate, formatRelative } from "@/lib/format";
+import { formatDate, formatRelative, formatRupees } from "@/lib/format";
 import {
   createApiKeyAction,
   deleteApiKeyAction,
@@ -360,7 +360,7 @@ export function KeysManager({
                     </TD>
                     <TD className="text-[12.5px]">
                       {[
-                        k.spendLimitInr ? `₹₹{k.spendLimitInr}` : null,
+                        k.spendLimitInr ? formatRupees(k.spendLimitInr) : null,
                         k.rpmLimit ? `${k.rpmLimit} rpm` : null,
                         k.allowedModels.length ? `${k.allowedModels.length} models` : null,
                       ]

@@ -314,7 +314,12 @@ const computeSchemas = {
     memory_mb: int,
     disk_gb: int,
     bandwidth_gb: int,
-    price: obj({ currency: { const: "INR" }, monthly_inr: str, hourly_inr: str }),
+    price: obj({
+      currency: { const: "INR" },
+      monthly_inr: inrAmount("Monthly price after resizing, including backups if on"),
+      hourly_inr: inrAmount("Hourly rate after resizing, including backups if on"),
+      plan_monthly_inr: inrAmount("Plan price, without the backup surcharge"),
+    }),
   }),
   SshKey: obj({
     id: uuid,

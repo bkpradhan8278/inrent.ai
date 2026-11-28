@@ -542,7 +542,7 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     const plans = await guarded(() => resizeOptions(ctx.organizationId, serverId));
     return c.json({
       object: "list",
-      data: plans.map((p) => ({ slug: p.slug, name: p.name, vcpu: p.vcpu, memory_mb: p.ramMb, disk_gb: p.diskGb, bandwidth_gb: p.bandwidthGb, price: { currency: "INR", monthly_inr: rupees(p.priceMonthlyCents), hourly_inr: hourlyRupees(p.hourlyNano) } })),
+      data: plans.map((p) => ({ slug: p.slug, name: p.name, vcpu: p.vcpu, memory_mb: p.ramMb, disk_gb: p.diskGb, bandwidth_gb: p.bandwidthGb, price: { currency: "INR", monthly_inr: rupees(p.effectiveMonthlyCents), hourly_inr: hourlyRupees(p.hourlyNano), plan_monthly_inr: rupees(p.priceMonthlyCents) } })),
     });
   });
 

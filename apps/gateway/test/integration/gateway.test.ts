@@ -310,6 +310,17 @@ describe("management API", () => {
     expect((await app.request("/v1/chat/completions", { method: "POST", body: chatBody(), headers: bearer(data.key) })).status).toBe(401);
   });
 
+  it("rejects the renamed spend_limit_usd field instead of creating an uncapped key", async () => {
+    const { app, secret, org } = await setup();
+    const before = await prisma.apiKey.count({ where: { organizationId: org.id } });
+    const res = await app.request("/v1/keys", { method: "POST", body: JSON.stringify({ name: "ci", spend_limit_usd: "25" }), headers: bearer(secret) });
+    expect(res.status).toBe(400);
+    const { error } = await res.json();
+    expect(error.code).toBe("parameter_renamed");
+    expect(error.param).toBe("spend_limit_usd");
+    expect(await prisma.apiKey.count({ where: { organizationId: org.id } })).toBe(before);
+  });
+
   it("cannot access another organization's keys or logs", async () => {
     const a = await setup();
     const res = await a.app.request("/v1/chat/completions", { method: "POST", body: chatBody(), headers: bearer(a.secret) });

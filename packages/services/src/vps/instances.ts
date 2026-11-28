@@ -540,7 +540,7 @@ export async function powerAction(
   if (row.status === "SUSPENDED") {
     throw new ConflictError(
       row.suspendedReason === "billing"
-        ? "This server is suspended because the wallet is empty. Add credits and it starts again automatically."
+        ? "This server is suspended because the wallet is empty. Add credits that cover at least one day of your servers and it starts again automatically within ten minutes."
         : "This server is suspended. Contact support.",
     );
   }

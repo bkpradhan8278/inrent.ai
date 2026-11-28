@@ -1,16 +1,18 @@
 import type { Prisma } from "@inrent/db";
 import { prisma, type VpsInstanceStatus } from "@inrent/db";
+import { recordAudit } from "../audit";
 import { notify } from "../notifications";
 import { aad, decrypt } from "../secrets";
 import { BILLABLE, settleInstance } from "./billing";
-import { BACKUPS_KEPT } from "./manage";
+import { BACKUPS_KEPT, type ResizePayload } from "./manage";
 import { driverFor, DriverError, type FirewallRule, type VirtDriver, type VmSpec } from "./virt";
 
 /**
  * VPS job handlers and the pieces of the worker loop. These are the only functions that change
  * real infrastructure. Each handler loads the server and its node, calls the node's driver and
  * writes the outcome back. They are safe to run twice: a worker can die between the hypervisor
- * call and the database write, so the VM reference is recorded before any later step.
+ * call and the database write, so the VM reference is recorded the moment the VM exists (right
+ * after the clone), and a retry first looks for a VM an earlier attempt made but never recorded.
  */
 export interface VpsJobRow {
   id: string;
@@ -26,18 +28,65 @@ const loadInclude = {
   node: true,
   image: { select: { name: true } },
   ips: { where: { isPrimary: true }, take: 1 },
+  organization: { select: { suspendedAt: true } },
 } satisfies Prisma.VpsInstanceInclude;
 type Loaded = Prisma.VpsInstanceGetPayload<{ include: typeof loadInclude }>;
 
-async function load(job: VpsJobRow): Promise<{ inst: Loaded; driver: VirtDriver }> {
+/**
+ * Thrown by a handler that has nothing left to do (the server is being deleted, or is held by a
+ * suspension). The job ends DONE with `{ skipped: message }`, never retried.
+ */
+class JobSkipped extends Error {}
+
+/**
+ * Loads the job's server and its driver. A server that is being deleted or is gone is skipped by
+ * every handler except the delete itself: its VM id may already belong to another customer's VM.
+ */
+async function load(
+  job: VpsJobRow,
+  opts: { allowGone?: boolean } = {},
+): Promise<{ inst: Loaded; driver: VirtDriver }> {
   if (!job.instanceId) throw new DriverError("The job is not attached to a server.", false);
   const inst = await prisma.vpsInstance.findUnique({
     where: { id: job.instanceId },
     include: loadInclude,
   });
   if (!inst) throw new DriverError("Server no longer exists.", false);
+  if (!opts.allowGone && (inst.deletedAt || inst.status === "DELETING" || inst.status === "DELETED"))
+    throw new JobSkipped("server is being deleted");
   if (!inst.node) throw new DriverError("The server is not assigned to a machine.", false);
   return { inst, driver: driverFor(inst.node) };
+}
+
+/** Whether the organization is suspended now (read fresh, not from the loaded row). */
+async function organizationSuspended(organizationId: string): Promise<boolean> {
+  const org = await prisma.organization.findUnique({
+    where: { id: organizationId },
+    select: { suspendedAt: true },
+  });
+  return Boolean(org?.suspendedAt);
+}
+
+/**
+ * Whether the server's VM was ever fully built, from its build jobs (newest first): a provision
+ * or reinstall that finished records the VM's ref in its result. A reinstall that never wiped
+ * the old VM did not change it. "pending" when the build is still queued.
+ */
+async function vmBuilt(instanceId: string): Promise<boolean | "pending"> {
+  const jobs = await prisma.vpsJob.findMany({
+    where: { instanceId, kind: { in: ["instance.provision", "instance.reinstall"] } },
+    orderBy: { createdAt: "desc" },
+    select: { kind: true, status: true, payload: true, result: true },
+  });
+  for (const j of jobs) {
+    const result = (j.result ?? {}) as Record<string, unknown>;
+    const payload = (j.payload ?? {}) as Record<string, unknown>;
+    if (j.status === "DONE" && typeof result.ref === "string") return true;
+    if (j.status === "QUEUED" || j.status === "RUNNING") return "pending";
+    if (j.kind === "instance.reinstall" && !payload.wiped) continue;
+    return false;
+  }
+  return true; // No build job on record (created before jobs were kept): trust the VM.
 }
 
 async function buildSpec(inst: Loaded, rootPassword: string): Promise<VmSpec> {
@@ -84,6 +133,64 @@ async function firewallRules(instanceId: string): Promise<FirewallRule[]> {
   }));
 }
 
+/** Every public address assigned to a server: the only source addresses its VM may send from. */
+async function addresses(instanceId: string): Promise<string[]> {
+  const rows = await prisma.vpsIpAddress.findMany({
+    where: { instanceId },
+    select: { address: true },
+  });
+  return rows.map((r) => r.address);
+}
+
+async function pushFirewall(
+  driver: VirtDriver,
+  ref: string,
+  inst: { id: string; firewallEnabled: boolean },
+) {
+  await driver.applyFirewall(
+    ref,
+    inst.firewallEnabled,
+    await firewallRules(inst.id),
+    await addresses(inst.id),
+    inst.id,
+  );
+}
+
+/**
+ * Builds, or finishes building, the VM for a server: adopt a VM an earlier attempt left behind or
+ * clone a new one, record its ref at once, then configure it, push the firewall (anti-spoofing on)
+ * and only then start it. Every step is safe to repeat, so a retry continues where the last
+ * attempt stopped instead of creating a second VM with the same IP address.
+ *
+ * A VM that is already running (an earlier attempt started it, then its worker died) is not
+ * configured again: cloud-init only applies at first boot, and CPU or memory changes would only
+ * be pending anyway. `start: false` builds a suspended server's VM and leaves it off.
+ */
+async function buildVm(
+  job: VpsJobRow,
+  inst: { id: string; driverRef: string | null; firewallEnabled: boolean },
+  driver: VirtDriver,
+  spec: VmSpec,
+  opts: { start: boolean } = { start: true },
+): Promise<string> {
+  let ref = inst.driverRef;
+  if (!ref && job.attempts > 1) ref = await driver.findVm(inst.id, spec.hostname);
+  if (!ref) ref = (await driver.cloneVm(spec)).ref;
+  if (ref !== inst.driverRef)
+    await prisma.vpsInstance.update({ where: { id: inst.id }, data: { driverRef: ref } });
+  const running = await driver.vmRunning(ref);
+  if (!running) await driver.configureVm(ref, spec);
+  await pushFirewall(driver, ref, inst);
+  if (opts.start) await driver.startVm(ref);
+  else if (running) await driver.stopVm(ref, true);
+  return ref;
+}
+
+/** Stops a server's VM, if it has one, for a suspension that interrupts a build. */
+async function stopIfAny(driver: VirtDriver, ref: string | null) {
+  if (ref) await driver.stopVm(ref, true);
+}
+
 /** Root passwords travel to the worker encrypted and are wiped from the job once used. */
 function takePassword(job: VpsJobRow): string {
   const enc = job.payload.rootPasswordEnc;
@@ -128,19 +235,38 @@ async function setStatus(
 export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> = {
   async "instance.provision"(job) {
     const { inst, driver } = await load(job);
-    if (inst.status !== "PROVISIONING") return { skipped: `server is ${inst.status}` };
+    if (inst.status !== "PROVISIONING" && inst.status !== "SUSPENDED") {
+      await scrub(job);
+      // Already built (a worker died after the status write): the result still names the VM.
+      const built = (inst.status === "RUNNING" || inst.status === "STOPPED") && inst.driverRef;
+      return { skipped: `server is ${inst.status}`, ...(built ? { ref: inst.driverRef } : {}) };
+    }
+    // A suspension (wallet, staff or the organization's) that lands during the build does not
+    // stop it: the VM is finished and left off, so a later resume starts a configured server.
+    const held = inst.status === "SUSPENDED" || Boolean(inst.organization.suspendedAt);
+    if (held && !("rootPasswordEnc" in job.payload)) {
+      // This build already finished and used its password (its worker died before the job closed).
+      return { skipped: "already built", ...(inst.driverRef ? { ref: inst.driverRef } : {}) };
+    }
     const spec = await buildSpec(inst, takePassword(job));
-    // If an earlier attempt created the VM but died before recording it, do not create a second one.
-    const ref = inst.driverRef ?? (await driver.createVm(spec)).ref;
-    await prisma.vpsInstance.update({ where: { id: inst.id }, data: { driverRef: ref } });
-    await driver.applyFirewall(ref, inst.firewallEnabled, await firewallRules(inst.id));
+    const ref = await buildVm(job, inst, driver, spec, { start: !held });
+    if (held) {
+      if (inst.status === "PROVISIONING")
+        await setStatus(inst, "SUSPENDED", { suspendedReason: "org", lastError: null }, [
+          "PROVISIONING",
+        ]);
+      await scrub(job);
+      return { ref, held: true, simulated: driver.simulated };
+    }
     await setStatus(inst, "RUNNING", { lastError: null }, ["PROVISIONING"]);
     await scrub(job);
+    // The organization may have been suspended while this build ran; its hold queued a suspend
+    // for this server, which runs next and powers it off again.
     await notify({
       organizationId: inst.organizationId,
       type: "vps.ready",
       title: `${inst.name} is running`,
-      body: `${inst.image.name} on ${inst.ips[0]?.address ?? "a private address"}. Billing started now.${driver.simulated ? " (Simulated server — no real machine.)" : ""}`,
+      body: `Your server is running ${inst.image.name} on ${inst.ips[0]?.address ?? "a private address"}. Billing started now.${driver.simulated ? " (Simulated server — no real machine.)" : ""}`,
       link: `/dashboard/vps/${inst.id}`,
       dedupeKey: `vps-ready:${inst.id}:${job.id}`,
       email: {
@@ -160,6 +286,13 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     const { inst, driver } = await load(job);
     const action = job.payload.action as "start" | "stop" | "reboot" | "force_stop";
     if (!inst.driverRef) throw new DriverError("The server has no VM yet.", false);
+    // A start (or a reboot, which also leaves it running) queued or retrying before a suspension
+    // must not bring the server back: it would run unbilled, or in a suspended organization. The
+    // row was read just now, after any suspension that ran ahead of this job.
+    if ((action === "start" || action === "reboot") && inst.status === "SUSPENDED")
+      throw new JobSkipped("server is suspended");
+    if ((action === "start" || action === "reboot") && inst.organization.suspendedAt)
+      throw new JobSkipped("organization suspended");
     if (action === "start") await driver.startVm(inst.driverRef);
     else if (action === "reboot") await driver.rebootVm(inst.driverRef);
     else await driver.stopVm(inst.driverRef, action === "force_stop");
@@ -170,13 +303,66 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
 
   async "instance.reinstall"(job) {
     const { inst, driver } = await load(job);
+    if (inst.status !== "REINSTALLING" && inst.status !== "SUSPENDED") {
+      await scrub(job);
+      // Already done (a worker died after the status write): the result still names the VM.
+      const built = (inst.status === "RUNNING" || inst.status === "STOPPED") && inst.driverRef;
+      return { skipped: `server is ${inst.status}`, ...(built ? { ref: inst.driverRef } : {}) };
+    }
+    const held = inst.status === "SUSPENDED" || Boolean(inst.organization.suspendedAt);
+    if (held && !job.payload.wiped) {
+      // Suspended before the wipe: keep the disk as it is and drop the reinstall.
+      if (inst.status === "REINSTALLING") {
+        await stopIfAny(driver, inst.driverRef);
+        await setStatus(
+          inst,
+          "SUSPENDED",
+          { suspendedReason: "org", lastError: "The reinstall was cancelled because the server was suspended." },
+          ["REINSTALLING"],
+        );
+      } else {
+        await prisma.vpsInstance.update({
+          where: { id: inst.id },
+          data: { lastError: "The reinstall was cancelled because the server was suspended." },
+        });
+      }
+      await scrub(job);
+      return { skipped: "server is suspended" };
+    }
+    if (held && !("rootPasswordEnc" in job.payload)) {
+      // This rebuild already finished and used its password (its worker died before the job closed).
+      return { skipped: "already built", ...(inst.driverRef ? { ref: inst.driverRef } : {}) };
+    }
     const spec = await buildSpec(inst, takePassword(job));
-    const { ref } = inst.driverRef
-      ? await driver.reinstallVm(inst.driverRef, spec)
-      : await driver.createVm(spec);
-    await prisma.vpsInstance.update({ where: { id: inst.id }, data: { driverRef: ref } });
-    await driver.applyFirewall(ref, inst.firewallEnabled, await firewallRules(inst.id));
-    await setStatus(inst, "RUNNING", { lastError: null });
+    // Wipe the old VM exactly once. The job remembers it did, so a retry that runs after the new
+    // VM was cloned (and recorded) finishes that VM instead of deleting it too.
+    let current = inst.driverRef;
+    if (!job.payload.wiped) {
+      if (current) await driver.deleteVm(current, inst.id);
+      job.payload = { ...job.payload, wiped: true };
+      await prisma.$transaction([
+        prisma.vpsInstance.update({ where: { id: inst.id }, data: { driverRef: null } }),
+        prisma.vpsJob.update({
+          where: { id: job.id },
+          data: { payload: job.payload as Prisma.InputJsonValue },
+        }),
+      ]);
+      current = null;
+    }
+    // Suspended after the wipe: finish the new VM (the old one is gone) and leave it off.
+    const ref = await buildVm(job, { ...inst, driverRef: current }, driver, spec, {
+      start: !held,
+    });
+    if (held) {
+      if (inst.status === "REINSTALLING")
+        await setStatus(inst, "SUSPENDED", { suspendedReason: "org", lastError: null }, [
+          "REINSTALLING",
+        ]);
+      await scrub(job);
+      return { ref, held: true };
+    }
+    // Only from REINSTALLING: a suspension that ran meanwhile is not overwritten.
+    await setStatus(inst, "RUNNING", { lastError: null }, ["REINSTALLING"]);
     await scrub(job);
     return { ref };
   },
@@ -205,10 +391,29 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
 
   async "instance.suspend"(job) {
     const { inst, driver } = await load(job);
-    if (inst.status === "SUSPENDED" || inst.deletedAt) return { skipped: true };
-    if (inst.driverRef && inst.status === "RUNNING") await driver.stopVm(inst.driverRef, true);
-    await setStatus(inst, "SUSPENDED", { suspendedReason: String(job.payload.reason ?? "admin") });
-    if (String(job.payload.reason ?? "admin") !== "billing") {
+    // A failed or departing server runs nothing, and "resuming" it later must not mark it running.
+    if (["SUSPENDED", "ERROR", "DELETING", "DELETED"].includes(inst.status) || inst.deletedAt)
+      return { skipped: true };
+    const reason = String(job.payload.reason ?? "admin");
+    // Restored while this suspension waited in the queue: nothing to hold any more.
+    if (reason === "org" && !inst.organization.suspendedAt)
+      return { skipped: "organization restored" };
+    // Stop whatever VM the server has, whatever its status says: a start or build that ran just
+    // before may have left it running. stopVm does nothing for a VM that is off or gone.
+    if (inst.driverRef) await driver.stopVm(inst.driverRef, true);
+    // The organization may have been restored while the VM was stopping. Its release only moves
+    // servers already suspended for it; this one goes under the wallet's rules instead, so the
+    // next balance check starts it again when the wallet covers it.
+    const finalReason =
+      reason === "org" && !(await organizationSuspended(inst.organizationId)) ? "billing" : reason;
+    await setStatus(inst, "SUSPENDED", { suspendedReason: finalReason }, [
+      "RUNNING",
+      "STOPPED",
+      "PROVISIONING",
+      "REINSTALLING",
+    ]);
+    // Billing and organization suspensions send one notice for the whole workspace instead.
+    if (reason === "admin") {
       await notify({
         organizationId: inst.organizationId,
         type: "vps.suspended",
@@ -216,7 +421,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         body: "The server was powered off by INRENT staff. Its disk is kept. Contact support to find out why and to get it running again.",
         link: `/dashboard/vps/${inst.id}`,
         dedupeKey: `vps-suspended-admin:${inst.id}:${job.id}`,
-        email: { audience: "admins", actionLabel: "Contact support" },
+        email: { audience: "admins", actionLabel: "Contact support", actionLink: "/dashboard/support" },
       });
     }
     return { status: "SUSPENDED" };
@@ -225,8 +430,39 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
   async "instance.unsuspend"(job) {
     const { inst, driver } = await load(job);
     if (inst.status !== "SUSPENDED") return { skipped: true };
-    if (inst.driverRef) await driver.startVm(inst.driverRef);
-    await setStatus(inst, "RUNNING", { suspendedReason: null });
+    // A resume queued (or retrying) before the organization was suspended must not start it. Only
+    // staff may start a server of a suspended organization, by resuming that server themselves.
+    if (inst.organization.suspendedAt && job.payload.reason !== "admin") {
+      await prisma.vpsInstance.updateMany({
+        where: { id: inst.id, status: "SUSPENDED", suspendedReason: "billing" },
+        data: { suspendedReason: "org" },
+      });
+      return { skipped: true, reason: "organization suspended" };
+    }
+    if (!inst.driverRef) {
+      // Suspended before its VM was built: there is nothing to start.
+      await setStatus(inst, "ERROR", {
+        suspendedReason: null,
+        lastError: "This server has no virtual machine. Delete it and create a new one.",
+      });
+      return { status: "ERROR" };
+    }
+    // Never start a VM whose build did not finish (a bare template clone has no password, keys or
+    // network). A build still queued finishes it first; one that gave up needs a reinstall.
+    const built = await vmBuilt(inst.id);
+    if (built === "pending") return { skipped: true, reason: "the server's build has not finished" };
+    if (!built) {
+      await setStatus(inst, "ERROR", {
+        suspendedReason: null,
+        lastError:
+          "This server's setup did not finish before it was suspended. Reinstall it, or delete it and create a new one.",
+      });
+      return { status: "ERROR" };
+    }
+    // The suspension may have interrupted a build before its firewall was pushed: push it first.
+    await pushFirewall(driver, inst.driverRef, inst);
+    await driver.startVm(inst.driverRef);
+    await setStatus(inst, "RUNNING", { suspendedReason: null }, ["SUSPENDED"]);
     await notify({
       organizationId: inst.organizationId,
       type: "vps.resumed",
@@ -240,18 +476,35 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
   },
 
   async "instance.delete"(job) {
-    const { inst, driver } = await load(job);
+    const { inst, driver } = await load(job, { allowGone: true });
     if (inst.deletedAt) return { skipped: true };
-    if (inst.driverRef) {
+    // A server whose build failed may still have a VM nobody recorded (the worker died right after
+    // the clone). Look for it so it does not keep running with an address that goes back to the pool.
+    let ref = inst.driverRef;
+    if (!ref) {
+      try {
+        ref = await driver.findVm(inst.id, inst.hostname);
+      } catch (e) {
+        // Retry while the hypervisor is unreachable; on the last attempt delete the record anyway.
+        if (job.attempts < job.maxAttempts) throw e;
+      }
+    }
+    if (ref) {
       // Backups live on backup storage, outside the VM: remove them before the VM itself.
       const backups = await prisma.vpsSnapshot.findMany({
         where: { instanceId: inst.id, kind: "BACKUP", driverRef: { not: null } },
       });
-      for (const b of backups)
-        await driver.deleteBackup(inst.driverRef, b.driverRef!).catch(() => {});
-      await driver.deleteVm(inst.driverRef);
+      for (const b of backups) await driver.deleteBackup(ref, b.driverRef!).catch(() => {});
+      await driver.deleteVm(ref, inst.id);
     }
     await prisma.$transaction([
+      // A job that was running when the delete was requested, and was queued again for a retry
+      // after it, must not run: the VM id is free and the next clone on the node may get it.
+      // Any root password such a job carried goes with it.
+      prisma.$executeRaw`
+        UPDATE "VpsJob" SET status = 'FAILED', error = 'Cancelled: server deleted', "finishedAt" = now(),
+          payload = payload - 'rootPasswordEnc'
+        WHERE "instanceId" = ${inst.id}::uuid AND status = 'QUEUED'`,
       prisma.vpsSnapshot.deleteMany({ where: { instanceId: inst.id } }),
       // Released addresses rest for a day before reuse, so a new customer does not inherit stale traffic.
       prisma.vpsIpAddress.updateMany({
@@ -266,7 +519,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       }),
       prisma.vpsInstance.update({
         where: { id: inst.id },
-        data: { status: "DELETED", deletedAt: new Date() },
+        data: { status: "DELETED", deletedAt: new Date(), driverRef: null },
       }),
     ]);
     await notify({
@@ -283,12 +536,29 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
 
   async "instance.resize"(job) {
     const { inst, driver } = await load(job);
-    if (!inst.driverRef) return { skipped: true };
-    await driver.resizeVm(inst.driverRef, {
-      vcpu: inst.vcpu,
-      ramMb: inst.ramMb,
-      diskGb: inst.diskGb,
-    });
+    // The server row already holds the new size (reserved when the resize was requested, so no
+    // order could take that headroom); the plan and price change only once the VM has it.
+    const { to } = job.payload as Partial<ResizePayload>;
+    if (inst.driverRef)
+      await driver.resizeVm(inst.driverRef, {
+        vcpu: inst.vcpu,
+        ramMb: inst.ramMb,
+        diskGb: inst.diskGb,
+      });
+    if (to) {
+      // Hours so far are charged at the old price; the new one applies from now.
+      await settleInstance(inst.id);
+      await prisma.vpsInstance.update({
+        where: { id: inst.id },
+        data: {
+          planId: to.planId,
+          bandwidthGb: to.bandwidthGb,
+          priceMonthlyCents: to.priceMonthlyCents,
+          priceHourlyCents: to.priceHourlyCents,
+          lastError: null,
+        },
+      });
+    }
     return { vcpu: inst.vcpu, ramMb: inst.ramMb, diskGb: inst.diskGb };
   },
 
@@ -299,10 +569,17 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     });
     if (!snap || snap.status !== "CREATING") return { skipped: true };
     if (!inst.driverRef) throw new DriverError("The server has no VM.", false);
+    // A retried backup (its worker died, or the wait timed out) first adopts what the earlier
+    // attempt's vzdump made, waiting for it if it still runs, instead of starting a second one.
+    const adopted =
+      snap.kind === "BACKUP" && job.attempts > 1
+        ? await driver.findBackup(inst.driverRef, snap.createdAt)
+        : null;
     const result =
-      snap.kind === "BACKUP"
+      adopted ??
+      (snap.kind === "BACKUP"
         ? await driver.createBackup(inst.driverRef)
-        : await driver.createSnapshot(inst.driverRef, snap.id.slice(0, 8));
+        : await driver.createSnapshot(inst.driverRef, snap.id.slice(0, 8)));
     await prisma.vpsSnapshot.update({
       where: { id: snap.id },
       data: { status: "READY", driverRef: result.ref, sizeGb: result.sizeGb },
@@ -324,27 +601,33 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
 
   async "snapshot.restore"(job) {
     const { inst, driver } = await load(job);
+    await skipRestoreIfHeld(job, inst);
     const snap = await prisma.vpsSnapshot.findUnique({
       where: { id: String(job.payload.snapshotId ?? "") },
     });
     if (!snap?.driverRef || !inst.driverRef) throw new DriverError("Snapshot not found.", false);
     await driver.restoreSnapshot(inst.driverRef, snap.driverRef);
     await prisma.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "READY" } });
-    await setStatus(inst, "RUNNING", { lastError: null });
+    await setStatus(inst, "RUNNING", { lastError: null }, ["RUNNING", "STOPPED"]);
     return { restored: snap.id };
   },
 
   async "backup.restore"(job) {
     const { inst, driver } = await load(job);
+    await skipRestoreIfHeld(job, inst);
     const snap = await prisma.vpsSnapshot.findUnique({
       where: { id: String(job.payload.snapshotId ?? "") },
     });
     if (!snap?.driverRef || !inst.driverRef) throw new DriverError("Backup not found.", false);
     await driver.restoreBackup(inst.driverRef, snap.driverRef);
+    // The archive may carry an older firewall (or none with anti-spoofing): push today's before
+    // the restored system can send a packet.
+    await pushFirewall(driver, inst.driverRef, inst);
+    await driver.startVm(inst.driverRef);
     // The disk is now the backup's: snapshots of the replaced disk no longer exist.
     await prisma.vpsSnapshot.deleteMany({ where: { instanceId: inst.id, kind: "SNAPSHOT" } });
     await prisma.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "READY" } });
-    await setStatus(inst, "RUNNING", { lastError: null });
+    await setStatus(inst, "RUNNING", { lastError: null }, ["RUNNING", "STOPPED"]);
     return { restored: snap.id };
   },
 
@@ -363,13 +646,43 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
   },
 
   async "firewall.apply"(job) {
+    // load() skips a server that is being deleted: its VM id may already be another customer's.
     const { inst, driver } = await load(job);
     if (!inst.driverRef) return { skipped: true };
     const rules = await firewallRules(inst.id);
-    await driver.applyFirewall(inst.driverRef, inst.firewallEnabled, rules);
+    await driver.applyFirewall(
+      inst.driverRef,
+      inst.firewallEnabled,
+      rules,
+      await addresses(inst.id),
+      inst.id,
+    );
     return { rules: rules.length };
   },
 };
+
+/**
+ * A restore starts the server, so it never runs for a suspended server or organization (it was
+ * queued, or retrying, before the suspension). The copy goes back to READY to be restored later.
+ */
+async function skipRestoreIfHeld(job: VpsJobRow, inst: Loaded): Promise<void> {
+  const why =
+    inst.status === "SUSPENDED"
+      ? "server is suspended"
+      : inst.organization.suspendedAt
+        ? "organization suspended"
+        : null;
+  if (!why) return;
+  await prisma.vpsSnapshot.updateMany({
+    where: { id: String(job.payload.snapshotId ?? ""), status: "RESTORING" },
+    data: { status: "READY" },
+  });
+  await prisma.vpsInstance.update({
+    where: { id: inst.id },
+    data: { lastError: "The restore was cancelled because the server was suspended." },
+  });
+  throw new JobSkipped(why);
+}
 
 /** What to do when a job has used all its attempts. */
 export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<void> {
@@ -380,21 +693,27 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
   if (job.kind === "instance.password") return;
   const inst = await prisma.vpsInstance.findUnique({
     where: { id: job.instanceId },
-    select: { id: true, name: true, status: true, organizationId: true },
+    select: { id: true, name: true, status: true, organizationId: true, driverRef: true },
   });
   if (!inst) return;
   const message = error.slice(0, 500);
   if (job.kind === "instance.provision") {
-    // The customer never got a server and billing never started: release the address and tell them.
+    // The customer never got a server and billing never started. Release the address only when no
+    // VM was made: a half-built VM is configured with it, and handing it to another customer would
+    // put two machines on one IP. That address is released when this server is deleted.
     await prisma.$transaction([
       prisma.vpsInstance.update({
         where: { id: inst.id },
         data: { status: "ERROR", lastError: message },
       }),
-      prisma.vpsIpAddress.updateMany({
-        where: { instanceId: inst.id },
-        data: { status: "FREE", instanceId: null, isPrimary: false },
-      }),
+      ...(inst.driverRef
+        ? []
+        : [
+            prisma.vpsIpAddress.updateMany({
+              where: { instanceId: inst.id },
+              data: { status: "FREE", instanceId: null, isPrimary: false },
+            }),
+          ]),
     ]);
     await notify({
       organizationId: inst.organizationId,
@@ -422,12 +741,90 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
     await prisma.vpsInstance.update({ where: { id: inst.id }, data: { lastError: message } });
     return;
   }
+  if (job.kind === "instance.resize") {
+    const { from, to } = job.payload as Partial<ResizePayload>;
+    const row = await prisma.vpsInstance.findUnique({
+      where: { id: inst.id },
+      select: { planId: true, driverRef: true, node: true },
+    });
+    // The handler got through the VM and the price switch, and its worker died before the job
+    // closed: the resize is done. Rolling back now would leave the old size at the new price.
+    if (to && row?.planId === to.planId) {
+      await prisma.vpsInstance.update({ where: { id: inst.id }, data: { lastError: null } });
+      return;
+    }
+    const failed = `Resize${to ? ` to ${to.planName}` : ""} failed`;
+    if (!from) {
+      await prisma.vpsInstance.update({
+        where: { id: inst.id },
+        data: { lastError: `${failed}: ${message}`.slice(0, 500) },
+      });
+      return;
+    }
+    // The VM may already have the new CPU and memory (a later step failed). Put the old ones back
+    // before giving the reservation back: otherwise the customer runs the bigger size at the old
+    // price and the node's capacity is undercounted. A disk that grew cannot shrink.
+    let actualDiskGb = from.diskGb;
+    if (row?.driverRef && row.node) {
+      try {
+        const actual = await driverFor(row.node).resizeVm(row.driverRef, {
+          vcpu: from.vcpu,
+          ramMb: from.ramMb,
+          diskGb: from.diskGb,
+        });
+        actualDiskGb = Math.max(from.diskGb, actual.diskGb);
+      } catch (e) {
+        // Keep the new size reserved (the node's capacity stays right) at the old price, and
+        // leave it to staff to finish or undo the resize.
+        const why = e instanceof Error ? e.message : String(e);
+        console.error(
+          `[vps] Resize of server ${inst.id} partly applied and could not be undone; it needs staff: ${why}`,
+        );
+        await recordAudit({
+          organizationId: inst.organizationId,
+          actorType: "SYSTEM",
+          action: "vps.resize_partial",
+          targetType: "vps_instance",
+          targetId: inst.id,
+          metadata: { from, to: to ?? null, error: message, undoError: why.slice(0, 500) },
+        }).catch(() => undefined);
+        await prisma.vpsInstance.update({
+          where: { id: inst.id },
+          data: {
+            lastError:
+              `${failed} part-way and could not be undone. Your price has not changed; INRENT staff need to finish or undo the resize, so contact support before starting the server: ${message}`.slice(
+                0,
+                500,
+              ),
+          },
+        });
+        return;
+      }
+    }
+    // The new size was only reserved: give it back and keep the old size and price.
+    await prisma.vpsInstance.update({
+      where: { id: inst.id },
+      data: {
+        vcpu: from.vcpu,
+        ramMb: from.ramMb,
+        diskGb: actualDiskGb,
+        lastError: `${failed}, so the server keeps its previous size and price: ${message}`.slice(
+          0,
+          500,
+        ),
+      },
+    });
+    return;
+  }
   if (job.kind === "instance.reinstall" || job.kind === "instance.delete") {
     await setStatus(inst, "ERROR", {
       lastError: job.kind === "instance.delete" ? `Delete failed: ${message}` : message,
     });
     return;
   }
+  // A background re-push nobody asked for (the anti-spoofing backfill) is not the customer's
+  // problem: the janitor queues it again, and its error stays on the job.
+  if (job.kind === "firewall.apply" && job.payload.reason === "anti-spoofing") return;
   await prisma.vpsInstance.update({ where: { id: inst.id }, data: { lastError: message } });
 }
 
@@ -449,15 +846,50 @@ export async function claimVpsJob(): Promise<VpsJobRow | null> {
   return rows[0] ?? null;
 }
 
+/**
+ * A running job refreshes `lockedAt` this often. Hypervisor tasks can legitimately take an hour
+ * (a backup or restore of a large disk), so "stuck" means "no heartbeat", never "running long".
+ */
+export const VPS_JOB_HEARTBEAT_MS = 60_000;
+/** A RUNNING job without a heartbeat for this long belongs to a worker that died. */
+export const VPS_JOB_STALE_MS = 5 * 60_000;
+
 export async function runVpsJob(
   job: VpsJobRow,
   log: (msg: string, extra?: Record<string, unknown>) => void = () => {},
 ): Promise<"done" | "retry" | "failed"> {
   const handler = vpsHandlers[job.kind];
   const started = Date.now();
+  const heartbeat = setInterval(() => {
+    prisma.vpsJob
+      .updateMany({ where: { id: job.id, status: "RUNNING" }, data: { lockedAt: new Date() } })
+      .catch(() => {}); // A missed beat is fine; five in a row hand the job to another worker.
+  }, VPS_JOB_HEARTBEAT_MS);
+  heartbeat.unref?.();
+  try {
+    return await runHandler(job, handler, started, log);
+  } finally {
+    clearInterval(heartbeat);
+  }
+}
+
+async function runHandler(
+  job: VpsJobRow,
+  handler: ((job: VpsJobRow) => Promise<unknown>) | undefined,
+  started: number,
+  log: (msg: string, extra?: Record<string, unknown>) => void,
+): Promise<"done" | "retry" | "failed"> {
   try {
     if (!handler) throw new DriverError(`No handler for job kind "${job.kind}".`, false);
-    const result = await handler(job);
+    let result: unknown;
+    try {
+      result = await handler(job);
+    } catch (err) {
+      if (!(err instanceof JobSkipped)) throw err;
+      // Nothing to do any more; a password the job carried is not needed either.
+      await scrub(job);
+      result = { skipped: err.message };
+    }
     await prisma.vpsJob.update({
       where: { id: job.id },
       data: {
@@ -561,7 +993,56 @@ export async function collectVpsMetrics(): Promise<{ nodes: number; servers: num
   return { nodes: nodes.length, servers };
 }
 
-/** Hourly clean-up: old metrics, IP quarantine, and jobs left behind by a worker that died. */
+/**
+ * Jobs whose worker died (no heartbeat for VPS_JOB_STALE_MS) go back to the queue, or fail for good
+ * once they have used their attempts, exactly like a job that threw. Runs every couple of minutes.
+ */
+export async function recoverStaleVpsJobs(
+  now = new Date(),
+): Promise<{ requeued: number; failed: number }> {
+  const staleBefore = new Date(now.getTime() - VPS_JOB_STALE_MS);
+  const stale = await prisma.vpsJob.findMany({
+    where: { status: "RUNNING", lockedAt: { lt: staleBefore } },
+    select: {
+      id: true,
+      kind: true,
+      instanceId: true,
+      organizationId: true,
+      payload: true,
+      attempts: true,
+      maxAttempts: true,
+    },
+    take: 100,
+  });
+  let requeued = 0;
+  let failed = 0;
+  const error = "The worker running this job stopped responding.";
+  for (const j of stale) {
+    // Guarded on the same staleness, so a job whose heartbeat just came back is left alone.
+    const where = { id: j.id, status: "RUNNING" as const, lockedAt: { lt: staleBefore } };
+    if (j.attempts < j.maxAttempts) {
+      const moved = await prisma.vpsJob.updateMany({
+        where,
+        data: { status: "QUEUED", runAt: now, error: `${error} Retrying.` },
+      });
+      requeued += moved.count;
+      continue;
+    }
+    const moved = await prisma.vpsJob.updateMany({
+      where,
+      data: { status: "FAILED", finishedAt: now, error },
+    });
+    if (!moved.count) continue;
+    failed++;
+    await onVpsJobExhausted(
+      { ...j, payload: (j.payload ?? {}) as Record<string, unknown> },
+      error,
+    ).catch(() => {});
+  }
+  return { requeued, failed };
+}
+
+/** Hourly clean-up: old metrics and the IP quarantine. */
 export async function vpsJanitor(): Promise<void> {
   const now = Date.now();
   await prisma.vpsInstanceMetric.deleteMany({
@@ -572,8 +1053,57 @@ export async function vpsJanitor(): Promise<void> {
     where: { status: "QUARANTINE", releasedAt: { lt: new Date(now - 86_400_000) } },
     data: { status: "FREE", releasedAt: null },
   });
-  await prisma.vpsJob.updateMany({
-    where: { status: "RUNNING", lockedAt: { lt: new Date(now - 20 * 60_000) } },
-    data: { status: "QUEUED", runAt: new Date() },
+  await recoverStaleVpsJobs(new Date(now));
+  await reconcileAntiSpoofing();
+}
+
+/** The data migration that queued the first anti-spoofing push for servers built before it. */
+const ANTI_SPOOFING_MIGRATION = "20261128140000_vps_reapply_firewall";
+/** Attempts per backfill push: the back-off doubles from 15 s, so about 8.5 hours of retrying. */
+const ANTI_SPOOFING_ATTEMPTS = 12;
+
+/**
+ * Keeps the anti-spoofing backfill going until it has worked: a server built before the migration
+ * ran (so configured without IP/MAC filtering) gets its firewall pushed again until one push
+ * after the rollout succeeded. The migration's own jobs may all fail while a node is offline.
+ * Servers built after the rollout already had anti-spoofing pushed by their build.
+ */
+export async function reconcileAntiSpoofing(): Promise<number> {
+  const rows = await prisma.$queryRaw<{ started_at: Date }[]>`
+    SELECT started_at FROM "_prisma_migrations"
+    WHERE migration_name = ${ANTI_SPOOFING_MIGRATION} AND finished_at IS NOT NULL LIMIT 1`.catch(
+    () => [],
+  );
+  const since = rows[0]?.started_at;
+  if (!since) return 0;
+  const servers = await prisma.vpsInstance.findMany({
+    where: {
+      deletedAt: null,
+      driverRef: { not: null },
+      status: { in: ["RUNNING", "STOPPED", "SUSPENDED", "ERROR"] },
+      createdAt: { lt: since },
+      jobs: {
+        none: {
+          kind: "firewall.apply",
+          OR: [
+            { status: { in: ["QUEUED", "RUNNING"] } },
+            { status: "DONE", createdAt: { gte: since } },
+          ],
+        },
+      },
+    },
+    select: { id: true, organizationId: true },
+    take: 500,
   });
+  if (!servers.length) return 0;
+  await prisma.vpsJob.createMany({
+    data: servers.map((s) => ({
+      kind: "firewall.apply",
+      instanceId: s.id,
+      organizationId: s.organizationId,
+      payload: { reason: "anti-spoofing" },
+      maxAttempts: ANTI_SPOOFING_ATTEMPTS,
+    })),
+  });
+  return servers.length;
 }

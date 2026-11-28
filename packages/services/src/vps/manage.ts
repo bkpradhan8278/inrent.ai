@@ -15,7 +15,7 @@ import {
   type ActorMeta,
   type InstanceRow,
 } from "./instances";
-import { BACKUP_SURCHARGE_PCT, effectiveMonthlyCents, hourlyNano } from "./pricing";
+import { BACKUP_SURCHARGE_PCT, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pricing";
 
 /**
  * Day-two management of a Cloud VPS: rename, root password, firewall, snapshots, backups, resize.
@@ -507,22 +507,50 @@ export async function resizeOptions(organizationId: string, id: string) {
   });
   return plans
     .filter((p) => p.slug !== row.plan?.slug)
-    .map((p) => ({
-      slug: p.slug,
-      name: p.name,
-      vcpu: p.vcpu,
-      ramMb: p.ramMb,
-      diskGb: p.diskGb,
-      bandwidthGb: p.bandwidthGb,
-      priceMonthlyCents: p.priceMonthlyCents!,
-      priceHourlyCents: p.priceHourlyCents,
-      hourlyNano: hourlyNano({ priceMonthlyCents: p.priceMonthlyCents!, priceHourlyCents: p.priceHourlyCents }).toString(),
-    }));
+    .map((p) => {
+      // A resize keeps backups as they are, so the server is billed the new plan plus any surcharge.
+      const eff = effectivePrice({ priceMonthlyCents: p.priceMonthlyCents!, priceHourlyCents: p.priceHourlyCents, backupsEnabled: row.backupsEnabled });
+      return {
+        slug: p.slug,
+        name: p.name,
+        vcpu: p.vcpu,
+        ramMb: p.ramMb,
+        diskGb: p.diskGb,
+        bandwidthGb: p.bandwidthGb,
+        /** Plan price, without the backup surcharge. */
+        priceMonthlyCents: p.priceMonthlyCents!,
+        /** What the server costs a month after resizing (backup surcharge included when backups are on). */
+        effectiveMonthlyCents: eff.priceMonthlyCents,
+        priceHourlyCents: p.priceHourlyCents,
+        /** Hourly rate after resizing, backup surcharge included. */
+        hourlyNano: hourlyNano(eff).toString(),
+      };
+    });
+}
+
+/**
+ * What an `instance.resize` job carries: the size and price the customer agreed to (`to`), and
+ * the size to fall back to if the hypervisor cannot apply it (`from`).
+ */
+export interface ResizePayload {
+  to: {
+    planId: string;
+    planName: string;
+    vcpu: number;
+    ramMb: number;
+    diskGb: number;
+    bandwidthGb: number;
+    priceMonthlyCents: number;
+    priceHourlyCents: number | null;
+  };
+  from: { planId: string | null; vcpu: number; ramMb: number; diskGb: number };
 }
 
 /**
  * Moves a powered-off server to another plan. CPU and memory change; the disk grows (never
- * shrinks). The new price applies from now; hours so far are charged at the old price.
+ * shrinks). The new size is reserved on the machine now, but the plan and price change only when
+ * the worker has applied it (jobs.ts); hours until then are charged at the old price. If the
+ * resize fails, the reservation is released and nothing about the server's price changes.
  */
 export async function resizeInstance(
   userId: string,
@@ -548,9 +576,32 @@ export async function resizeInstance(
     throw new ValidationError(`Disks cannot shrink: choose a plan with at least ${row.diskGb} GB.`);
   if (!row.nodeId) throw new UnavailableError("The server is not assigned to a machine.");
 
+  const payload: ResizePayload = {
+    to: {
+      planId: plan.id,
+      planName: plan.name,
+      vcpu: plan.vcpu,
+      ramMb: plan.ramMb,
+      diskGb: plan.diskGb,
+      bandwidthGb: plan.bandwidthGb,
+      priceMonthlyCents: plan.priceMonthlyCents,
+      priceHourlyCents: plan.priceHourlyCents,
+    },
+    from: { planId: row.planId, vcpu: row.vcpu, ramMb: row.ramMb, diskGb: row.diskGb },
+  };
+
+  // Check and reserve in ONE transaction, with the node and the server locked: a concurrent order
+  // cannot take the headroom, and a second resize cannot slip in behind this one.
   await prisma.$transaction(async (tx) => {
-    // Lock the node so a concurrent order cannot take the same headroom.
     await tx.$queryRaw`SELECT id FROM "VpsNode" WHERE id = ${row.nodeId}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${row.id}::uuid FOR UPDATE`;
+    const busy = await tx.vpsJob.count({
+      where: { instanceId: row.id, status: { in: ["QUEUED", "RUNNING"] } },
+    });
+    if (busy)
+      throw new ConflictError(
+        "Another operation is still running on this server. Wait for it to finish.",
+      );
     const cap = (await nodeCapacity(tx)).find((n) => n.id === row.nodeId);
     if (!cap) throw new UnavailableError("The server's machine is unavailable.");
     const dedicated = row.category === "DEDICATED";
@@ -564,24 +615,18 @@ export async function resizeInstance(
         "The machine this server runs on has no room for that size right now. Try a smaller step, or contact support.",
       );
     }
-  });
-  // Charge the hours used at the old price before the price changes.
-  await settleInstance(row.id);
-  await prisma.$transaction(async (tx) => {
+    // Reserve the resources (capacity counts the server row); the price stays as it is for now.
     await tx.vpsInstance.update({
       where: { id: row.id },
-      data: {
-        planId: plan.id,
-        vcpu: plan.vcpu,
-        ramMb: plan.ramMb,
-        diskGb: plan.diskGb,
-        bandwidthGb: plan.bandwidthGb,
-        priceMonthlyCents: plan.priceMonthlyCents!,
-        priceHourlyCents: plan.priceHourlyCents,
-      },
+      data: { vcpu: plan.vcpu, ramMb: plan.ramMb, diskGb: plan.diskGb, lastError: null },
     });
     await tx.vpsJob.create({
-      data: { kind: "instance.resize", instanceId: row.id, organizationId },
+      data: {
+        kind: "instance.resize",
+        instanceId: row.id,
+        organizationId,
+        payload: payload as unknown as Prisma.InputJsonValue,
+      },
     });
     await audit(
       organizationId,

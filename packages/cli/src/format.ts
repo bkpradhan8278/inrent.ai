@@ -39,7 +39,11 @@ export function perMillion(v: string | null | undefined): string {
   if (v === null || v === undefined) return "—";
   const [w = "0", f = ""] = v.split(".");
   const frac = f.replace(/0+$/, "");
-  return frac ? `₹${w}.${frac}` : `₹${w}`;
+  const negative = w.startsWith("-");
+  const digits = w.replace("-", "");
+  // Indian digit grouping, as on the website: ₹1,377 and ₹1,00,000.
+  const grouped = /^\d+$/.test(digits) ? BigInt(digits).toLocaleString("en-IN") : digits;
+  return `${negative ? "-" : ""}₹${grouped}${frac ? `.${frac}` : ""}`;
 }
 
 export function compact(n: number): string {

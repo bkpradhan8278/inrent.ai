@@ -126,7 +126,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(increase(inrent_revenue_nano_usd_total[1h])) - sum(increase(inrent_provider_cost_nano_usd_total[1h]))) / clamp_min(sum(increase(inrent_revenue_nano_usd_total[1h])),1)",
+          "expr": "(sum(increase(inrent_revenue_nano_inr_total[1h])) - sum(increase(inrent_provider_cost_nano_inr_total[1h]))) / clamp_min(sum(increase(inrent_revenue_nano_inr_total[1h])),1)",
           "datasource": {
             "type": "prometheus",
             "uid": "inrent-prometheus"
@@ -356,7 +356,7 @@
     {
       "id": 11,
       "type": "timeseries",
-      "title": "Revenue vs provider cost (USD / hour)",
+      "title": "Revenue vs provider cost (INR / hour)",
       "datasource": {
         "type": "prometheus",
         "uid": "inrent-prometheus"
@@ -369,14 +369,14 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyUSD"
+          "unit": "currencyINR"
         },
         "overrides": []
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(inrent_revenue_nano_usd_total[1h])) / 1e9",
+          "expr": "sum(increase(inrent_revenue_nano_inr_total[1h])) / 1e9",
           "legendFormat": "revenue",
           "datasource": {
             "type": "prometheus",
@@ -385,7 +385,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum(increase(inrent_provider_cost_nano_usd_total[1h])) / 1e9",
+          "expr": "sum(increase(inrent_provider_cost_nano_inr_total[1h])) / 1e9",
           "legendFormat": "provider cost",
           "datasource": {
             "type": "prometheus",

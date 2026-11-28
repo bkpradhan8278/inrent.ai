@@ -487,7 +487,11 @@ interface Option {
   vcpu: number;
   ramMb: number;
   diskGb: number;
+  /** Plan price, without the backup surcharge. */
   priceMonthlyCents: number;
+  /** What the server costs after resizing: backup surcharge included when backups are on. */
+  effectiveMonthlyCents: number;
+  /** Hourly rate after resizing, backup surcharge included. */
   hourlyNano: string;
 }
 
@@ -518,7 +522,7 @@ export function ResizePanel({
   return (
     <Section
       title="Resize"
-      description="Move to another size. CPU and memory change; the disk grows and can never shrink. The new price applies from the moment you resize."
+      description="Move to another size. CPU and memory change; the disk grows and can never shrink. The new price applies once the resize has finished; if it fails, the server keeps its size and price."
     >
       {!stopped ? (
         <div className="mb-4 flex items-start gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-[13px] text-fg-muted">
@@ -563,11 +567,14 @@ export function ResizePanel({
               ) : null}
               <div className="text-[14px] font-semibold text-fg">{o.name}</div>
               <div className="mt-0.5 font-display text-[1.2rem] font-semibold tabular-nums text-fg">
-                {formatCents(o.priceMonthlyCents)}
+                {formatCents(o.effectiveMonthlyCents)}
                 <span className="text-[12px] font-normal text-fg-subtle">
                   /mo · {formatHourly(o.hourlyNano)}/h
                 </span>
               </div>
+              {o.effectiveMonthlyCents !== o.priceMonthlyCents ? (
+                <div className="text-[11.5px] text-fg-subtle">incl. backups</div>
+              ) : null}
               <ul className="mt-2 grid gap-0.5 text-[12.5px] text-fg-muted">
                 <li className="flex items-center gap-1.5">
                   <Cpu className="size-3.5 text-fg-subtle" /> {o.vcpu} vCPU{" "}
@@ -593,7 +600,8 @@ export function ResizePanel({
         <div className="mt-4 flex items-center justify-end gap-3 border-t border-border pt-4">
           {chosen ? (
             <span className="text-[13px] text-fg-muted">
-              New price {formatCents(chosen.priceMonthlyCents)}/mo
+              New price {formatCents(chosen.effectiveMonthlyCents)}/mo
+              {chosen.effectiveMonthlyCents !== chosen.priceMonthlyCents ? " incl. backups" : ""}
             </span>
           ) : null}
           <Button

@@ -22,9 +22,11 @@ export default async function ProjectsPage() {
     description: p.description ?? "",
     isDefault: p.isDefault,
     budgetInr: p.monthlyBudgetNano !== null ? rupeesPlain(p.monthlyBudgetNano) : "",
+    budgetDisplay: p.monthlyBudgetNano !== null ? rupees(p.monthlyBudgetNano) : "",
     allowedModels: p.allowedModels,
     keys: keyCounts.find((k) => k.projectId === p.id)?._count ?? 0,
     monthSpendInr: rupees(spend.find((s) => s.scopeId === p.id)?.spentNano ?? 0n),
+    monthSpendPlain: rupeesPlain(spend.find((s) => s.scopeId === p.id)?.spentNano ?? 0n),
     createdAt: p.createdAt.toISOString(),
   }));
   return (

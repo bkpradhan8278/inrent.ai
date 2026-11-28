@@ -3,6 +3,7 @@ import { parseDecimalScaled } from "@inrent/core";
 import { recordAudit } from "./audit";
 import { requireAdminPermission } from "./authz";
 import { ValidationError } from "./errors";
+import { broadcastCatalogPricingChanged } from "./webhooks";
 
 /**
  * USD→INR rate used to turn provider list prices (US dollars) into the rupee prices customers pay.
@@ -66,5 +67,18 @@ export async function setUsdInrRate(adminUserId: string, value: string): Promise
     metadata: { from: before?.value ?? DEFAULT_USD_INR_RATE, to: rate },
   });
   invalidateFxCache();
+  // Every model's rupee price follows the rate, so tell model.updated subscribers once for the catalog.
+  const previous = before ? normalizeOr(before.value, DEFAULT_USD_INR_RATE) : DEFAULT_USD_INR_RATE;
+  if (rate !== previous) {
+    await broadcastCatalogPricingChanged({ reason: "fx_rate", usd_inr_from: previous, usd_inr: rate }).catch(() => undefined);
+  }
   return rate;
+}
+
+function normalizeOr(value: string, fallback: string): string {
+  try {
+    return normalize(value);
+  } catch {
+    return fallback;
+  }
 }

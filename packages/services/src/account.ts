@@ -100,11 +100,23 @@ export async function deleteUserAccount(userId: string, confirmation: { email: s
     }
   }
 
+  // A workspace that closes with this account must not leave servers running (and billing) that
+  // nobody can sign in to manage. Servers being deleted still count until the deletion finishes.
+  for (const m of user.memberships) {
+    if (m.organization._count.memberships !== 1) continue;
+    const servers = await prisma.vpsInstance.count({ where: { organizationId: m.organizationId, deletedAt: null } });
+    if (servers > 0)
+      throw new ValidationError(
+        `Delete the ${servers} Cloud VPS server${servers === 1 ? "" : "s"} in "${m.organization.name}" before deleting your account. If you just deleted them, wait a minute for the deletion to finish.`,
+      );
+  }
+
   const now = new Date();
   await prisma.$transaction(async (tx) => {
     for (const m of user.memberships) {
       if (m.organization._count.memberships === 1) {
         const orgId = m.organizationId;
+        await tx.vpsSshKey.deleteMany({ where: { organizationId: orgId } });
         await tx.apiKey.updateMany({ where: { organizationId: orgId, revokedAt: null }, data: { revokedAt: now, revokedReason: "account_deleted" } });
         await tx.byokCredential.updateMany({ where: { organizationId: orgId }, data: { deletedAt: now, enabled: false, encryptedKey: "" } });
         await tx.webhook.updateMany({ where: { organizationId: orgId }, data: { deletedAt: now, enabled: false, secretEncrypted: "" } });

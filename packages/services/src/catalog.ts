@@ -144,7 +144,7 @@ function toPublic(model: ServingModel, environment: ReturnType<typeof getServerE
             input,
             output,
             cachedInput: customerPricePerMTok(config.cachedInputPerMTok ?? null, config.platformMarkupPct),
-            perImage: customerPricePerMTok(config.perImage ?? null, config.platformMarkupPct),
+            perImage: customerPricePerMTok(config.perImage ?? null, config.platformMarkupPct, 9),
             source: price.pricingSource,
             lastVerifiedAt: price.lastVerifiedAt?.toISOString() ?? null,
             sort,

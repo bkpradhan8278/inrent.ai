@@ -161,17 +161,21 @@ export function emailFromJob(job: Pick<EmailJob, "template" | "data">): Template
         workspaceName: d.workspaceName!,
         billingUrl: d.billingUrl!,
       });
-    case "notification":
+    case "notification": {
       need("subject", "title", "intro", "actionUrl");
+      // The caller's text is used as written (it may start with a proper noun such as "Ubuntu" or
+      // "INRENT"), so the greeting stands alone and the intro becomes the first body paragraph.
+      const lines = d.body ? d.body.split("\n").filter(Boolean) : [];
       return {
         subject: d.subject!,
         title: d.title!,
         preheader: d.intro!.slice(0, 140),
-        intro: d.name ? `Hi ${d.name}, ${d.intro!.charAt(0).toLowerCase()}${d.intro!.slice(1)}` : d.intro!,
-        body: d.body ? d.body.split("\n").filter(Boolean) : undefined,
+        intro: d.name ? `Hi ${d.name},` : d.intro!,
+        body: d.name ? [d.intro!, ...lines] : lines.length ? lines : undefined,
         action: { label: d.actionLabel || "Open INRENT", url: d.actionUrl! },
         note: d.note || undefined,
       };
+    }
     default:
       return {
         subject: d.subject ?? "INRENT",

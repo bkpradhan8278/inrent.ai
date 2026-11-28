@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { prisma } from "@inrent/db";
 import { getUsdInrRate } from "@inrent/services";
-import { configuredPaymentProviders } from "@inrent/services/payments";
+import { configuredPaymentProviders, formatPaymentAmount } from "@inrent/services/payments";
 import { PageHeader, Section, StatusPill } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
@@ -63,7 +63,7 @@ export default async function AdminBilling() {
                     {p.isAutoRecharge ? <Badge variant="outline" className="ml-1.5">auto</Badge> : null}
                   </TD>
                   <TD className="text-right font-mono tabular-nums">
-                    {(p.amountCents / 100).toFixed(2)} {p.currency.toUpperCase()}
+                    {formatPaymentAmount(p.amountCents, p.currency)}
                   </TD>
                   <TD className="text-right font-mono tabular-nums text-fg">₹{rupees(p.creditsNano)}</TD>
                   <TD title={p.failureReason ?? undefined}>

@@ -158,13 +158,14 @@ export function estimateMaxCharge(
 }
 
 /** Customer-facing price per 1M tokens (provider price × (1 + markup)), as a decimal string. */
-export function customerPricePerMTok(providerPrice: string | null, markupPct: string): string | null {
+export function customerPricePerMTok(providerPrice: string | null, markupPct: string, scale = 6): string | null {
   if (providerPrice === null) return null;
-  const micro = parseDecimalScaled(providerPrice, 6);
-  const withMarkup = ceilDiv(micro * (100_000n + markupMilli(markupPct)), 100_000n);
-  const whole = withMarkup / 1_000_000n;
-  const frac = (withMarkup % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
-  return frac ? `${whole}.${frac}` : `${whole}`;
+  // `scale` is the number of fractional digits kept: 6 for per-token prices, 9 for per-image/per-request prices.
+  const base = 10n ** BigInt(scale);
+  const v = parseDecimalScaled(providerPrice, scale);
+  const withMarkup = ceilDiv(v * (100_000n + markupMilli(markupPct)), 100_000n);
+  const frac = (withMarkup % base).toString().padStart(scale, "0").replace(/0+$/, "");
+  return frac ? `${withMarkup / base}.${frac}` : `${withMarkup / base}`;
 }
 
 /** User price in pico-rupees per token (for routing comparisons). */

@@ -5,7 +5,7 @@ import { sendTemplateEmail } from "@inrent/services/email";
 import { closeQueues, emailFromJob, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { closeRedis } from "@inrent/services/redis";
 import { getServerEnv } from "@inrent/services";
-import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, runVpsJob, scheduleDailyBackups, sweepVpsBilling, vpsJanitor } from "@inrent/services/vps";
+import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -68,12 +68,17 @@ const workers = [
       case "vps-billing": {
         const billed = await sweepVpsBilling();
         const balances = await enforceVpsBalances();
-        if (billed.charged || balances.suspended || balances.resumed) logger.info({ ...balances, charged: billed.charged, totalNano: billed.totalNano.toString() }, "vps billing");
+        if (billed.charged || balances.suspended || balances.resumed || balances.warned) logger.info({ ...balances, charged: billed.charged, totalNano: billed.totalNano.toString() }, "vps billing");
         break;
       }
       case "vps-janitor":
         await vpsJanitor();
         break;
+      case "vps-recover": {
+        const recovered = await recoverStaleVpsJobs();
+        if (recovered.requeued || recovered.failed) logger.warn(recovered, "vps jobs recovered from a stopped worker");
+        break;
+      }
       case "vps-backups": {
         const queued = await scheduleDailyBackups();
         if (queued) logger.info({ queued }, "vps daily backups queued");
@@ -99,6 +104,7 @@ async function schedule() {
   await maintenance.upsertJobScheduler("vps-metrics", every(30_000), { name: "vps-metrics" });
   await maintenance.upsertJobScheduler("vps-billing", every(10 * 60_000), { name: "vps-billing" });
   await maintenance.upsertJobScheduler("vps-janitor", every(60 * 60_000), { name: "vps-janitor" });
+  await maintenance.upsertJobScheduler("vps-recover", every(2 * 60_000), { name: "vps-recover" });
   await maintenance.upsertJobScheduler("vps-backups", every(60 * 60_000), { name: "vps-backups" });
   await maintenance.close();
 }

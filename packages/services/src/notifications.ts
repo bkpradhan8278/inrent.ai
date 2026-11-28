@@ -17,8 +17,10 @@ export interface NotifyEmail {
   subject?: string;
   /** Extra paragraphs under the notification body. */
   lines?: string[];
-  /** Button text; the button opens the notification's link. */
+  /** Button text; the button opens `actionLink`, or the notification's link when that is unset. */
   actionLabel?: string;
+  /** Where the email button goes when it differs from the in-app link (e.g. "/dashboard/support"). */
+  actionLink?: string;
   /** Small print at the end of the email. */
   note?: string;
 }
@@ -71,6 +73,16 @@ function linkUrl(link: string | undefined): string {
   return dashboardUrl((path.startsWith("/") ? path : `/${path}`) as `/${string}`);
 }
 
+/**
+ * The email button's absolute URL. Workspace emails carry `?org=<id>` so the console opens the
+ * workspace the email is about (apps/web/proxy.ts switches to it), not the reader's personal one.
+ */
+export function notificationActionUrl(input: Pick<NotifyInput, "organizationId" | "link">, email: Pick<NotifyEmail, "audience" | "actionLink">): string {
+  const base = linkUrl(email.actionLink ?? input.link);
+  if (email.audience === "user") return base;
+  return `${base}${base.includes("?") ? "&" : "?"}org=${encodeURIComponent(input.organizationId)}`;
+}
+
 async function recipients(organizationId: string, audience: NotifyAudience, userId?: string | null) {
   if (audience === "user") {
     if (!userId) return [];
@@ -103,7 +115,7 @@ async function emailNotification(input: NotifyInput, email: NotifyEmail) {
         intro: input.body,
         body: [...(email.lines ?? []), ...(email.audience === "user" ? [] : workspace ? [workspace] : [])].join("\n") || undefined,
         actionLabel: email.actionLabel ?? "Open INRENT",
-        actionUrl: linkUrl(input.link),
+        actionUrl: notificationActionUrl(input, email),
         note: email.note ?? "You get this email because you are a member of this INRENT workspace.",
       },
       { jobId: `email:notify-${key}-${person.id}` },

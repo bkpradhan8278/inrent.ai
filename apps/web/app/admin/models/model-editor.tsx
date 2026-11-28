@@ -8,12 +8,19 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { formatDate, formatPerMillion } from "@/lib/format";
+import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { setEndpointPriceAction, updateEndpointAction, updateModelAction } from "../actions";
 import { NewEndpointForm, type ProviderOption } from "./catalog-forms";
 
 type Tri = boolean | null;
+
+/** Catalog prices are the providers' US-dollar list prices; trailing zeros are dropped only after the point. */
+function usd(p: string): string {
+  const [w = "0", f = ""] = p.split(".");
+  const frac = f.replace(/0+$/, "");
+  return `US$${w}${frac ? `.${frac}` : ""}`;
+}
 interface Price {
   id: string;
   active: boolean;
@@ -194,8 +201,8 @@ function PriceForm({ e, defaultMarkup, onDone }: { e: Endpoint; defaultMarkup: s
             ["input", "Input US$/1M"],
             ["output", "Output US$/1M"],
             ["cached", "Cached in US$/1M"],
-            ["perImage", "Per image $"],
-            ["perRequest", "Per request $"],
+            ["perImage", "Per image US$"],
+            ["perRequest", "Per request US$"],
             ["markup", "Markup %"],
           ] as const
         ).map(([k, label]) => (
@@ -240,7 +247,7 @@ function EndpointRow({ e, canWrite, canPrice, defaultMarkup }: { e: Endpoint; ca
         <span className="ml-auto flex items-center gap-3 text-[12.5px]">
           {active ? (
             <span className="font-mono text-fg">
-              {active.input ? `${formatPerMillion(active.input)} in` : ""} {active.output ? `· ${formatPerMillion(active.output)} out` : ""} {active.perImage ? `${formatPerMillion(active.perImage)}/img` : ""} <span className="text-fg-subtle">+{active.markup}%</span>
+              <span className="text-fg-subtle">cost</span> {active.input ? `${usd(active.input)} in` : ""} {active.output ? `· ${usd(active.output)} out` : ""} {active.perImage ? `${usd(active.perImage)}/img` : ""} <span className="text-fg-subtle">+{active.markup}%</span>
             </span>
           ) : (
             <Badge variant="amber">no price</Badge>

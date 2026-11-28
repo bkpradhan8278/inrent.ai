@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldHint, Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
-import { formatRelative } from "@/lib/format";
+import { formatRelative, formatRupees } from "@/lib/format";
 import { archiveAgentAction, createAgentAction, createAgentVersionAction } from "../actions";
 
 interface Version {
@@ -153,7 +153,7 @@ export function AgentsManager({ canWrite, models, servers, agents }: { canWrite:
                   <dt className="text-fg-subtle">Model</dt>
                   <dd className="truncate font-mono text-fg">{a.version.modelSlug}</dd>
                   <dt className="text-fg-subtle">Budget / run</dt>
-                  <dd className="font-mono text-fg">{a.version.budgetInr ? `₹₹{a.version.budgetInr}` : "none"}</dd>
+                  <dd className="font-mono text-fg">{a.version.budgetInr ? formatRupees(a.version.budgetInr, { precise: true }) : "none"}</dd>
                   <dt className="text-fg-subtle">Tools</dt>
                   <dd className="text-fg">{a.version.mcpServerIds.length} MCP server(s)</dd>
                 </dl>

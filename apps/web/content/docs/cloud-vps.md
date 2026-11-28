@@ -76,11 +76,11 @@ Restoring a snapshot rolls the disk back and restarts the server. Restoring a ba
 
 ## Resize
 
-The **Resize** tab moves a server to another size of the same CPU type. Shut the server down first. CPU and memory change; the disk grows and can never shrink. The new price applies from the moment you resize.
+The **Resize** tab moves a server to another size of the same CPU type. Shut the server down first. CPU and memory change; the disk grows and can never shrink. The new price applies once the resize has finished, usually within a minute. If the resize fails, the server keeps its previous size and price and the server page says why.
 
 ## Billing
 
-- A server is billed by the hour from your wallet: its monthly price divided by 730. In a calendar month (UTC) it is never charged more than its monthly price.
+- A server is billed by the hour from your wallet at its plan's hourly price (shown with each size). In a calendar month (UTC) it is never charged more than its monthly price.
 - Billing starts when the server first runs. A server that fails to provision costs nothing.
 - Running, shut-down and reinstalling servers are billed, because their resources stay reserved. Delete a server to stop paying for it; the last started hour is charged.
 - Backups add their surcharge to the server price.

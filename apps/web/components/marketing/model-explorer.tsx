@@ -155,8 +155,8 @@ function ExplorerView({ models, params }: { models: PublicModel[]; params: Param
             </option>
           ))}
         </NativeSelect>
-        <div className="text-[11px] font-medium uppercase tracking-wider text-fg-subtle">Max input price ($/1M)</div>
-        <Input inputMode="decimal" placeholder="e.g. 1.00" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value.replace(/[^\d.]/g, ""))} aria-label="Maximum input price per million tokens" />
+        <div className="text-[11px] font-medium uppercase tracking-wider text-fg-subtle">Max input price (₹/1M)</div>
+        <Input inputMode="decimal" placeholder="e.g. 100" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value.replace(/[^\d.]/g, ""))} aria-label="Maximum input price in rupees per million tokens" />
         <label className="flex cursor-pointer items-center gap-2 text-sm text-fg-muted">
           <input type="checkbox" className="accent-accent" checked={availableOnly} onChange={(e) => setAvailableOnly(e.target.checked)} />
           Usable now (platform or BYOK)

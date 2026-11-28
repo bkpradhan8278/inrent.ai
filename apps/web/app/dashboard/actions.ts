@@ -49,10 +49,11 @@ import { startCreditPurchase, type CheckoutResult } from "@inrent/services/payme
 import { sendTemplateEmail } from "@inrent/services/email";
 import { getWorkspace, ORG_COOKIE, PROJECT_COOKIE } from "@/lib/session";
 import { absoluteUrl } from "@/lib/hosts";
+import { WORKSPACE_COOKIE_OPTS } from "@/lib/workspace-cookies";
 
 export type ActionResult<T = void> = { ok: true; data: T } | { ok: false; error: string };
 
-const COOKIE_OPTS = { httpOnly: true, sameSite: "lax" as const, secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 24 * 365 };
+const COOKIE_OPTS = WORKSPACE_COOKIE_OPTS;
 
 async function run<T>(fn: () => Promise<T>, revalidate?: string | string[]): Promise<ActionResult<T>> {
   try {

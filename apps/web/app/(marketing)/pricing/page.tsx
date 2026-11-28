@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Eyebrow, SectionHeading } from "@/components/ui/misc";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
+import { configuredPaymentProviders } from "@inrent/services/payments";
 import { safePublicModels } from "@/lib/catalog";
 import { formatCompact, formatPerMillion } from "@/lib/format";
 import { safePlans } from "@/lib/plans";
@@ -24,7 +25,7 @@ const FAQ = [
   { q: "How is usage billed?", a: "Each request is charged from your prepaid credit balance using the model's published per-token price, calculated on the server from the tokens the provider reports. Every request shows its cost in the response headers and request logs." },
   { q: "What is the platform fee?", a: "Published model prices already include the INRENT platform fee. There are no hidden per-request fees for platform-funded usage." },
   { q: "What about bring-your-own-key requests?", a: "When a request runs on your own provider key, the provider bills you directly. INRENT records usage for analytics; any BYOK fee is shown in your billing settings before it applies." },
-  { q: "How are Cloud VPS servers billed?", a: "From the same credits, by the hour: the server's monthly price ÷ 730 per hour, never more than the monthly price in a calendar month. Billing starts when the server first runs and stops when you delete it. Each size's price is shown on the Cloud VPS page and in the console before you order." },
+  { q: "How are Cloud VPS servers billed?", a: "From the same credits, by the hour at each size's published hourly price, never more than the monthly price in a calendar month. Billing starts when the server first runs and stops when you delete it. Each size's price is shown on the Cloud VPS page and in the console before you order." },
   { q: "Do credits expire?", a: "Credit terms, including any expiry, are set out in the Terms of Service. You can see every credit and charge in Billing → Transactions." },
   { q: "Can I set spending limits?", a: "Yes — monthly organization caps, project budgets and per-key spend limits. Requests that would exceed a limit are rejected with a clear error instead of being charged." },
   { q: "Is auto-recharge on by default?", a: "No. Auto-recharge only runs if you explicitly enable it and set a threshold and amount." },
@@ -34,6 +35,10 @@ export default async function PricingPage() {
   const [plans, models, vps] = await Promise.all([safePlans(), safePublicModels(), safeVpsCatalog()]);
   const vpsFrom = cheapestPricedPlan(vps);
   const priced = models.filter((m) => m.pricing && (m.pricing.input || m.pricing.output));
+  // Re-checked at runtime (revalidate = 300): only promise the payment methods that are switched on.
+  const providers = configuredPaymentProviders();
+  const paymentsLive = providers.includes("RAZORPAY");
+  const cardRechargeLive = providers.includes("STRIPE");
   return (
     <div className="relative">
       <div className="bg-grid pointer-events-none absolute inset-x-0 top-0 h-[480px]" aria-hidden />
@@ -58,7 +63,7 @@ export default async function PricingPage() {
                   <p className="mt-1 min-h-10 text-[13px] text-fg-muted">{p.description}</p>
                   <div className="mt-5 flex items-baseline gap-1.5">
                     <span className="font-display text-4xl font-semibold tracking-tight text-fg">{price}</span>
-                    {p.priceMonthlyCents && p.priceMonthlyCents > 0 ? <span className="text-sm text-fg-subtle">/ month</span> : p.isPayAsYouGo && p.priceMonthlyCents === 0 ? <span className="text-sm text-fg-subtle">+ $0 / month</span> : null}
+                    {p.priceMonthlyCents && p.priceMonthlyCents > 0 ? <span className="text-sm text-fg-subtle">/ month</span> : p.isPayAsYouGo && p.priceMonthlyCents === 0 ? <span className="text-sm text-fg-subtle">+ ₹0 / month</span> : null}
                   </div>
                   {p.priceMonthlyCents === null && !p.contactSales ? <p className="mt-1 text-xs text-fg-subtle">Price announced at launch</p> : null}
                   <div className="mt-4 grid grid-cols-2 gap-2 rounded-lg border border-border bg-bg-elevated p-3 text-center">
@@ -95,10 +100,20 @@ export default async function PricingPage() {
           <SectionHeading eyebrow="Credits" title="How credits work" description="Buy credits in any amount from ₹100. Every request is metered on the server and deducted from your balance — never estimated in the browser." />
           <div className="grid gap-3 sm:grid-cols-2">
             {[
-              ["Top up", "Choose ₹500, ₹1,000, ₹2,500, ₹5,000, ₹10,000 or a custom amount. Pay with UPI, cards or netbanking through Razorpay."],
+              [
+                "Top up",
+                paymentsLive
+                  ? "Choose ₹500, ₹1,000, ₹2,500, ₹5,000, ₹10,000 or a custom amount. Pay with UPI, cards or netbanking through Razorpay."
+                  : "Choose ₹500, ₹1,000, ₹2,500, ₹5,000, ₹10,000 or a custom amount. Online payments open soon; until then, contact support to add credits.",
+              ],
               ["Metered per token", "Input, output and cached tokens are charged at the model's published rate. Costs are exact to a billionth of a rupee."],
               ["Spend controls", "Organization caps, project budgets and key limits stop spending before it happens."],
-              ["Auto-recharge (opt-in)", "Set a threshold and amount; we only charge your saved card when you have explicitly enabled it."],
+              [
+                "Auto-recharge (opt-in)",
+                cardRechargeLive
+                  ? "Set a threshold and amount; we charge a card saved through a Stripe card checkout, only when you have explicitly enabled it. UPI and netbanking payments can't be charged automatically."
+                  : "Coming with card payments: set a threshold and amount, and a saved card is charged only when you have explicitly enabled it. UPI and netbanking payments can't be charged automatically.",
+              ],
             ].map(([t, d]) => (
               <div key={t} className="rounded-xl border border-border bg-surface p-5">
                 <h3 className="text-sm font-semibold text-fg">{t}</h3>

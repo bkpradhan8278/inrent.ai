@@ -1,10 +1,12 @@
 import { Prisma, prisma, type HealthStatus, type IntegrationMode, type ModelStatus, type PlatformRole, type VerificationStatus } from "@inrent/db";
-import { parseDecimalScaled } from "@inrent/core";
+import { formatMoney, NANO_PER_PAISA, parseDecimalScaled } from "@inrent/core";
 import { invalidateOrganizationKeyCache } from "./apiKeys";
 import { recordAudit } from "./audit";
 import { requireAdminPermission } from "./authz";
 import { NotFoundError, ValidationError } from "./errors";
-import { emitWebhookEvent } from "./webhooks";
+import { holdOrganizationServers, releaseOrganizationServers } from "./vps/billing";
+import { notify } from "./notifications";
+import { broadcastModelUpdated } from "./webhooks";
 
 /**
  * Admin console operations. Every mutation checks a platform permission and writes an
@@ -311,11 +313,6 @@ export async function setEndpointPrice(adminId: string, endpointId: string, inpu
   return created;
 }
 
-async function broadcastModelUpdated(slug: string, data: Record<string, unknown>) {
-  const orgs = await prisma.webhook.findMany({ where: { enabled: true, deletedAt: null, events: { has: "model.updated" } }, select: { organizationId: true }, distinct: ["organizationId"] });
-  for (const o of orgs) await emitWebhookEvent(o.organizationId, "model.updated", { model: slug, ...data }).catch(() => undefined);
-}
-
 export async function setPlatformRole(adminId: string, userId: string, role: PlatformRole) {
   await requireAdminPermission(adminId, "admin:roles");
   if (adminId === userId) throw new ValidationError("You cannot change your own role.");
@@ -331,7 +328,24 @@ export async function setOrganizationSuspended(adminId: string, organizationId: 
   await prisma.organization.update({ where: { id: organizationId }, data: { suspendedAt: suspended ? new Date() : null, suspensionReason: suspended ? reason!.trim() : null } });
   // The gateway caches key contexts (including the suspension flag) for a minute; drop them so this applies now.
   await invalidateOrganizationKeyCache(organizationId);
+  // Recorded before the servers are touched, so a failure there cannot leave the change unaudited.
   await recordAudit({ organizationId, actorType: "ADMIN", actorId: adminId, action: suspended ? "organization.suspended" : "organization.unsuspended", targetType: "organization", targetId: organizationId, metadata: { reason } });
+  // Cloud VPS servers follow the organization: powered off while it is suspended (an org suspended
+  // for abuse must not keep sending traffic), and back under the wallet's rules when restored.
+  // This one notice covers the servers too: the hold sends none of its own.
+  const held = suspended ? await holdOrganizationServers(organizationId) : 0;
+  if (!suspended) await releaseOrganizationServers(organizationId);
+  await notify({
+    organizationId,
+    type: suspended ? "org.suspended" : "org.unsuspended",
+    title: suspended ? "Your INRENT workspace was suspended" : "Your INRENT workspace is active again",
+    body: suspended
+      ? `API keys and new servers are disabled${held ? ` and ${held} Cloud VPS server${held === 1 ? " was" : "s were"} powered off (disks kept)` : ""}${reason ? ` (reason: ${reason.trim()})` : ""}. Contact support to resolve it.`
+      : "API keys and new servers work again.",
+    link: suspended ? "/dashboard/support" : "/dashboard",
+    dedupeKey: `org-${suspended ? "suspended" : "unsuspended"}:${organizationId}:${Date.now()}`,
+    email: { audience: "admins", actionLabel: suspended ? "Contact support" : "Open INRENT" },
+  }).catch(() => undefined);
 }
 
 export async function setOrganizationPlan(adminId: string, organizationId: string, planSlug: string) {
@@ -366,7 +380,11 @@ export async function computeFinOpsAlerts(): Promise<FinOpsAlert[]> {
     WHERE "createdAt" >= now() - interval '1 day' AND NOT "isDemo" GROUP BY 1`;
   for (const s of spend) {
     const inr = Number(s.cost ?? 0n) / 1e9;
-    if (inr > spendThresholdInr) alerts.push({ kind: "provider_spend", severity: "warning", subject: s.provider ?? "unknown", message: `Provider spend in the last 24h is ₹${inr.toFixed(2)} (threshold ₹${spendThresholdInr}).` });
+    if (inr > spendThresholdInr) {
+      // Rupees → paise → nano, so a fractional env value never reaches BigInt().
+      const thresholdNano = Number.isFinite(spendThresholdInr) ? BigInt(Math.round(spendThresholdInr * 100)) * NANO_PER_PAISA : 0n;
+      alerts.push({ kind: "provider_spend", severity: "warning", subject: s.provider ?? "unknown", message: `Provider spend in the last 24h is ${formatMoney(s.cost ?? 0n)} (threshold ${formatMoney(thresholdNano)}).` });
+    }
   }
 
   const margins = await prisma.$queryRaw<Array<{ model: string | null; revenue: bigint | null; cost: bigint | null }>>`

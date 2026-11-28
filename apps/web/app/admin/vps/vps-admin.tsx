@@ -2,6 +2,7 @@
 
 import { FlaskConical, Plus, RefreshCw, Server } from "lucide-react";
 import * as React from "react";
+import { toast } from "sonner";
 import type { VpsAdminOverview } from "@inrent/services/vps";
 import { ConfirmDialog, SecretReveal, useAction } from "@/components/dashboard/client-kit";
 import { EmptyState } from "@/components/dashboard/ui";
@@ -162,7 +163,9 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                         <span className="font-mono text-fg-subtle">#{i.driverRef}</span>
                       ) : null}
                     </TD>
-                    <TD className="text-right tabular-nums">{formatCents(i.priceMonthlyCents)}</TD>
+                    <TD className="text-right tabular-nums" title={i.backupsEnabled ? "Includes the backup surcharge" : undefined}>
+                      {formatCents(i.effectiveMonthlyCents)}
+                    </TD>
                     {canWrite ? (
                       <TD className="whitespace-nowrap text-right">
                         {i.status === "SUSPENDED" ? (
@@ -260,6 +263,9 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                     {n.lastError ? (
                       <div className="mt-1 text-[12px] text-danger">{n.lastError}</div>
                     ) : null}
+                    {n.driver === "PROXMOX" ? (
+                      <BackupStorage node={n} canWrite={canWrite} />
+                    ) : null}
                   </div>
                   {canWrite ? (
                     <div className="flex flex-wrap items-center gap-2">
@@ -291,9 +297,14 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                         size="sm"
                         variant="secondary"
                         disabled={pending}
-                        onClick={() =>
-                          run(() => testNodeAction(n.id), { success: "Connection checked" })
-                        }
+                        onClick={async () => {
+                          const r = await run(() => testNodeAction(n.id));
+                          if (!r) return;
+                          if (!r.ok) toast.error(r.error);
+                          else if (r.warnings.length)
+                            r.warnings.forEach((w) => toast.warning(w, { duration: 15_000 }));
+                          else toast.success("Connection checked: ready to sell from");
+                        }}
                       >
                         <RefreshCw /> Test
                       </Button>
@@ -632,6 +643,7 @@ function NodeDialog({
     token: "",
     pveNode: "pve",
     storage: "local-lvm",
+    backupStorage: "",
     bridge: "vmbr0",
     tlsFingerprint: "",
     notes: "",
@@ -727,6 +739,17 @@ function NodeDialog({
                 />
               </div>
               <div className="grid gap-1.5">
+                <Label htmlFor="n-backup">Backup storage</Label>
+                <Input
+                  id="n-backup"
+                  value={f.backupStorage}
+                  onChange={set("backupStorage")}
+                  placeholder="pbs"
+                  className="font-mono"
+                />
+                <FieldHint>Not the VM disk storage: ideally a Proxmox Backup Server.</FieldHint>
+              </div>
+              <div className="grid gap-1.5">
                 <Label htmlFor="n-bridge">Bridge</Label>
                 <Input
                   id="n-bridge"
@@ -759,10 +782,12 @@ function NodeDialog({
           <Button
             disabled={pending || !f.name}
             onClick={async () => {
-              const id = await run(() => createNodeAction({ ...f, driver: f.driver }), {
+              const created = await run(() => createNodeAction({ ...f, driver: f.driver }), {
                 success: "Node added",
               });
-              if (id) {
+              // The node starts without accepting orders; say what must be fixed before it can.
+              created?.warnings?.forEach((w) => toast.warning(w, { duration: 15_000 }));
+              if (created) {
                 onOpenChange(false);
                 setF(blank);
               }
@@ -1094,5 +1119,69 @@ function TestServerDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Where a Proxmox node writes backups, with a warning (and a fix) when that is the VM storage. */
+function BackupStorage({ node, canWrite }: { node: NodeRow; canWrite: boolean }) {
+  const { pending, run } = useAction();
+  const cfg = node.driverConfig as {
+    storage?: string;
+    backupStorage?: string;
+    /** What the last Test read about the backup storage from Proxmox. */
+    backupStorageInfo?: { type?: string; shared?: boolean } | null;
+  };
+  const current = cfg.backupStorage ?? "";
+  const unsafe = !current || current === cfg.storage;
+  // A different ID is not a different disk: "local" and "local-lvm" share the boot disk by default.
+  const info = cfg.backupStorageInfo;
+  const onHost =
+    !unsafe &&
+    (info?.type
+      ? ["dir", "lvm", "lvmthin", "zfspool", "btrfs"].includes(info.type) && !info.shared
+      : current === "local" && (cfg.storage ?? "").startsWith("local-"));
+  const [value, setValue] = React.useState(current);
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px]">
+      <span className="text-fg-subtle">
+        Backups → <span className="font-mono text-fg-muted">{current || cfg.storage || "unset"}</span>
+      </span>
+      {unsafe ? (
+        <Badge variant="amber" title="A backup on the pool that holds the disks is lost with it.">
+          Backups on VM storage
+        </Badge>
+      ) : null}
+      {onHost ? (
+        <Badge
+          variant="amber"
+          title="This storage is on the host's own disks: a disk or host failure loses servers and backups together. Use a Proxmox Backup Server or network storage."
+        >
+          Backups on this host
+        </Badge>
+      ) : null}
+      {canWrite && (unsafe || onHost) ? (
+        <>
+          <Input
+            aria-label="Backup storage"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder="pbs"
+            className="h-7 w-36 font-mono text-[12.5px]"
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={pending || !value.trim()}
+            onClick={() =>
+              run(() => updateNodeAction(node.id, { backupStorage: value }), {
+                success: "Backup storage saved",
+              })
+            }
+          >
+            Save
+          </Button>
+        </>
+      ) : null}
+    </div>
   );
 }

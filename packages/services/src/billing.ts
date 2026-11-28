@@ -1,9 +1,18 @@
 import { Prisma, prisma, type CreditTransactionType, type TransactionClient } from "@inrent/db";
-import { formatMoney } from "@inrent/core";
+import { formatMoney, NANO_PER_PAISA, nanoToDecimalString, paiseToNano } from "@inrent/core";
 import { recordAudit } from "./audit";
 import { requireAdminPermission, requireOrgPermission } from "./authz";
 import { ValidationError } from "./errors";
 import { notify } from "./notifications";
+import { enqueue, QUEUES, type BillingJob } from "./queue";
+import { emitWebhookEvent } from "./webhooks";
+
+/**
+ * Auto-recharge buys credits, so it uses the credit-purchase limits: ₹100 to ₹5,00,000
+ * (payments MIN_PURCHASE_PAISE / MAX_PURCHASE_PAISE; inlined because payments imports this module).
+ */
+export const AUTO_RECHARGE_MIN_NANO = paiseToNano(10_000);
+export const AUTO_RECHARGE_MAX_NANO = paiseToNano(50_000_000);
 
 /**
  * Credit ledger.
@@ -185,6 +194,7 @@ export async function adjustCredits(adminUserId: string, input: { organizationId
     metadata: { amount: formatMoney(input.amountNano), reason: input.reason, duplicate: result.duplicate },
   });
   if (!result.duplicate) {
+    const reason = input.reason.trim().replace(/[.!?]+$/, "");
     const amount = formatMoney(input.amountNano < 0n ? -input.amountNano : input.amountNano);
     const type = input.type ?? "ADJUSTMENT";
     const title =
@@ -199,13 +209,63 @@ export async function adjustCredits(adminUserId: string, input: { organizationId
       organizationId: input.organizationId,
       type: input.amountNano < 0n ? "credit.deducted" : "credit.added",
       title,
-      body: `Reason: ${input.reason.trim()}. It is already in your balance and can be used for AI API requests and Cloud VPS servers.`,
+      body:
+        input.amountNano < 0n
+          ? `Reason: ${reason}. This amount has been taken from your wallet balance.`
+          : `Reason: ${reason}. It is already in your balance and can be used for AI API requests and Cloud VPS servers.`,
       link: "/dashboard/billing",
       dedupeKey: `credit-adjust:${input.organizationId}:${input.idempotencyKey}`,
       email: { audience: "billing", actionLabel: "View wallet" },
     }).catch(() => undefined);
   }
   return result;
+}
+
+/** Low-balance alert threshold when an organization has not set one. */
+export const DEFAULT_LOW_BALANCE_NANO = 100_000_000_000n; // ₹100
+
+/**
+ * Low-balance alert after a charge, for every product (AI requests in the gateway, Cloud VPS hours in
+ * the worker). Fires when the balance crosses the threshold downwards: an in-app notification and an
+ * email to billing members (at most once a day; the dedupe key is shared by all products), plus the
+ * `credit.low` webhook. Call it after the charge has committed, never inside its transaction.
+ *
+ * `thresholdNano`: pass it when already known (null = the organization has none, use the default);
+ * leave it undefined to read it. `autoRecharge` also queues an auto-recharge check when that is on.
+ */
+export async function notifyLowBalance(
+  organizationId: string,
+  beforeNano: bigint,
+  afterNano: bigint,
+  opts: { thresholdNano?: bigint | null; autoRecharge?: boolean; isSubscribed?: (type: "credit.low") => Promise<boolean> } = {},
+): Promise<boolean> {
+  let thresholdNano = opts.thresholdNano;
+  let autoRechargeEnabled = false;
+  if (thresholdNano === undefined || opts.autoRecharge) {
+    const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { lowBalanceThresholdNano: true, autoRechargeEnabled: true } });
+    if (thresholdNano === undefined) thresholdNano = org?.lowBalanceThresholdNano ?? null;
+    autoRechargeEnabled = Boolean(org?.autoRechargeEnabled);
+  }
+  if (opts.autoRecharge && autoRechargeEnabled && afterNano < beforeNano) {
+    const job: BillingJob = { kind: "auto_recharge", organizationId };
+    await enqueue(QUEUES.billing, "auto_recharge", job).catch(() => undefined);
+  }
+  const threshold = thresholdNano ?? DEFAULT_LOW_BALANCE_NANO;
+  if (!(beforeNano >= threshold && afterNano < threshold)) return false;
+  const day = new Date().toISOString().slice(0, 10);
+  const created = await notify({
+    organizationId,
+    type: "credit.low",
+    title: "Low credit balance",
+    body: `Your balance is ${formatMoney(afterNano)}. AI requests that need credits will fail when it reaches ₹0, and Cloud VPS servers are suspended when the wallet stays empty.`,
+    link: "/dashboard/billing",
+    dedupeKey: `credit.low:${organizationId}:${day}`,
+    email: { audience: "billing", subject: "Your INRENT balance is low", actionLabel: "Add credits" },
+  });
+  if (created && (opts.isSubscribed ? await opts.isSubscribed("credit.low") : true)) {
+    await emitWebhookEvent(organizationId, "credit.low", { balance_inr: nanoToDecimalString(afterNano, 6), threshold_inr: nanoToDecimalString(threshold, 6) });
+  }
+  return created;
 }
 
 export async function updateSpendControls(
@@ -223,8 +283,19 @@ export async function updateSpendControls(
   if (input.autoRechargeEnabled) {
     const threshold = input.autoRechargeThresholdNano;
     const amount = input.autoRechargeAmountNano;
-    if (!threshold || !amount || amount < 5_000_000_000n || amount > 1_000_000_000_000n) {
-      throw new ValidationError("Auto-recharge needs a threshold and a recharge amount between $5 and $1,000.");
+    // The recharge is a credit purchase, so it has the same limits as one (payments/index.ts).
+    // Whole paise only: the charge is made in paise, so a fractional paisa would credit more than it charges.
+    if (
+      !threshold ||
+      threshold <= 0n ||
+      !amount ||
+      amount < AUTO_RECHARGE_MIN_NANO ||
+      amount > AUTO_RECHARGE_MAX_NANO ||
+      amount % NANO_PER_PAISA !== 0n
+    ) {
+      throw new ValidationError(
+        `Auto-recharge needs a threshold above zero and a recharge amount between ${formatMoney(AUTO_RECHARGE_MIN_NANO)} and ${formatMoney(AUTO_RECHARGE_MAX_NANO)}, in whole paise.`,
+      );
     }
   }
   const updated = await prisma.organization.update({ where: { id: organizationId }, data: input });

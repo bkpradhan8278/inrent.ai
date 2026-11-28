@@ -1,10 +1,9 @@
 import { prisma } from "@inrent/db";
-import { formatMoney, nanoToDecimalString, type WebhookEventType } from "@inrent/core";
-import { emitWebhookEvent, notify, type RequestRecord } from "@inrent/services";
+import { nanoToDecimalString, type WebhookEventType } from "@inrent/core";
+import { emitWebhookEvent, notifyLowBalance, type RequestRecord } from "@inrent/services";
 import type { GatewayAuth, GatewayDeps } from "./types";
 
 const SUB_TTL_MS = 30_000;
-const DEFAULT_LOW_BALANCE_NANO = 100_000_000_000n; // ₹100
 
 /**
  * Post-request side effects that must never slow down or fail the request:
@@ -49,23 +48,11 @@ export function createAfterRequest(enqueue: GatewayDeps["enqueue"]) {
 
     const charge = BigInt(record.userChargeNano);
     if (balanceAfter === null || charge <= 0n) return;
-    const threshold = auth.lowBalanceThresholdNano ?? DEFAULT_LOW_BALANCE_NANO;
-    const before = balanceAfter + charge;
-    if (before >= threshold && balanceAfter < threshold) {
-      const day = new Date().toISOString().slice(0, 10);
-      const created = await notify({
-        organizationId: auth.organizationId,
-        type: "credit.low",
-        title: "Low credit balance",
-        body: `Your balance is ${formatMoney(balanceAfter)}. AI requests that need credits will fail when it reaches ₹0, and Cloud VPS servers are suspended when the wallet stays empty.`,
-        link: "/dashboard/billing",
-        dedupeKey: `credit.low:${auth.organizationId}:${day}`,
-        email: { audience: "billing", subject: "Your INRENT balance is low", actionLabel: "Add credits" },
-      });
-      if (created && (await subscribed(auth.organizationId, "credit.low"))) {
-        await emitWebhookEvent(auth.organizationId, "credit.low", { balance_inr: nanoToDecimalString(balanceAfter, 6), threshold_inr: nanoToDecimalString(threshold, 6) });
-      }
-    }
+    // Shared with Cloud VPS billing (same dedupe key), so one wallet gets at most one alert a day.
+    await notifyLowBalance(auth.organizationId, balanceAfter + charge, balanceAfter, {
+      thresholdNano: auth.lowBalanceThresholdNano ?? null,
+      isSubscribed: (t) => subscribed(auth.organizationId, t),
+    });
     if (auth.autoRechargeEnabled) {
       await enqueue("billing", "auto_recharge", { kind: "auto_recharge", organizationId: auth.organizationId });
     }

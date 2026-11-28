@@ -67,7 +67,11 @@ export default async function LimitsPage() {
             </div>
           </dl>
           <p className="mt-4 flex items-start gap-2 text-[12px] text-fg-subtle">
-            <Info className="mt-px size-3.5 shrink-0" /> Limits are enforced per organization and per key with a sliding window. Responses include <code className="font-mono">x-ratelimit-*</code> headers.
+            <Info className="mt-px size-3.5 shrink-0" />
+            {/* One flex item: otherwise the text and the <code> become separate columns. */}
+            <span>
+              Limits are enforced per organization and per key with a sliding window. Responses include <code className="font-mono">x-ratelimit-*</code> headers.
+            </span>
           </p>
         </Section>
         <Section title="Organization budget" description={`Calendar month ${period} (UTC)`} className="lg:col-span-2" actions={ws.can("billing:manage") ? <Link href="/dashboard/billing" className="text-[13px] text-accent hover:underline">Edit cap</Link> : null}>

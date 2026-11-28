@@ -52,7 +52,10 @@ export async function setRegionEnabledAction(id: string, enabled: boolean) {
   return run(true, (a) => setVpsRegionEnabled(a, id, enabled));
 }
 export async function createNodeAction(input: NodeInput) {
-  return run(true, async (a) => (await createVpsNode(a, input)).id);
+  return run(true, async (a) => {
+    const r = await createVpsNode(a, input);
+    return { id: r.id, warnings: "warnings" in r ? r.warnings : [] };
+  });
 }
 export async function testNodeAction(id: string) {
   return run(true, (a) => testVpsNode(a, id));

@@ -24,7 +24,7 @@ groups:
           summary: "Provider {{ $labels.provider }} failing more than once per second"
       - alert: InrentNegativeMargin
         expr: |
-          sum(increase(inrent_revenue_nano_usd_total[1h])) < sum(increase(inrent_provider_cost_nano_usd_total[1h]))
+          sum(increase(inrent_revenue_nano_inr_total[1h])) < sum(increase(inrent_provider_cost_nano_inr_total[1h]))
         for: 30m
         labels: { severity: page }
         annotations:

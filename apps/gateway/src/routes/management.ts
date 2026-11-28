@@ -108,6 +108,10 @@ export function registerManagementRoutes(app: Hono<GatewayEnv>, deps: GatewayDep
     } catch {
       throw Errors.invalidRequest("Request body must be valid JSON.", null, "invalid_json");
     }
+    // The old dollar field would otherwise be stripped by zod and the key created with no limit at all.
+    if (raw && typeof raw === "object" && !Array.isArray(raw) && "spend_limit_usd" in raw) {
+      throw Errors.invalidRequest("spend_limit_usd was renamed to spend_limit_inr: send the limit in Indian rupees.", "spend_limit_usd", "parameter_renamed");
+    }
     const parsed = createKeySchema.safeParse(raw);
     if (!parsed.success) {
       const { message, param } = describeZodError(parsed.error);

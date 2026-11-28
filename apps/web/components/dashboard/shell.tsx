@@ -31,7 +31,8 @@ export interface ShellData {
   projects: Array<{ id: string; name: string }>;
   activeProjectId: string;
   environment: string;
-  balanceInr: string;
+  /** Formatted with the rupee sign and Indian digit grouping, e.g. "₹12,345.00" or "-₹12.00". */
+  balanceDisplay: string;
   isDemo: boolean;
   notifications: Array<{ id: string; title: string; body: string; link: string | null; createdAt: string; read: boolean }>;
   /** Sidebar section ids the user collapsed (from the NAV_COOKIE cookie). */
@@ -282,7 +283,7 @@ export function DashboardShell({ data, children }: { data: ShellData; children: 
           Wallet balance
           <span className="normal-case tracking-normal text-accent opacity-0 transition-opacity group-hover:opacity-100">Top up →</span>
         </div>
-        <div className="mt-0.5 font-display text-lg font-semibold text-fg">₹{data.balanceInr}</div>
+        <div className="mt-0.5 font-display text-lg font-semibold text-fg">{data.balanceDisplay}</div>
         <div className="text-[11px] text-fg-subtle">One wallet for AI API and Cloud VPS</div>
       </Link>
     </div>

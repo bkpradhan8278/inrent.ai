@@ -30,7 +30,7 @@ The web app never talks to a hypervisor. It records intent; the worker carries i
 
 ### Billing (one wallet)
 
-- A server costs its monthly price ÷ 730 per hour, never more than the monthly price in a calendar month (UTC).
+- A server costs its plan's hourly price per hour (`priceHourlyCents`; monthly ÷ 730 only when no hourly price is set), never more than the monthly price in a calendar month (UTC).
 - Billing starts when the server first **runs** (a failed provision costs nothing) and covers running, off and reinstalling servers. Suspended and deleted servers are not billed.
 - The worker charges whole elapsed hours every 6 hours (`VPS_BILLING_INTERVAL_HOURS`); deleting a server charges the remaining started hour. Each charge is one `USAGE` ledger entry with `metadata.product = "vps"`, idempotent on the server's billing cursor.
 - Ordering needs one day of the server's price in the wallet.
@@ -92,13 +92,13 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 **Admin → Cloud VPS**:
 
 1. **Regions & IPs → Add region**, e.g. `in-bbi-1`, "India · Bhubaneswar".
-2. **Nodes → Add node**: driver Proxmox, API URL `https://<management-ip>:8006`, the token (stored encrypted with `INRENT_ENCRYPTION_KEYS`, never shown again), Proxmox node name, VM storage (`local-zfs`), bridge (`vmbr0`), TLS fingerprint. INRENT connects **before** saving and reads the real CPU, RAM and disk. A new node starts with **Accepting** off.
+2. **Nodes → Add node**: driver Proxmox, API URL `https://<management-ip>:8006`, the token (stored encrypted with `INRENT_ENCRYPTION_KEYS`, never shown again), Proxmox node name, VM storage (`local-zfs`), **backup storage** (required, and never the VM storage: a Proxmox Backup Server on other hardware, or at least another pool), bridge (`vmbr0`), TLS fingerprint. INRENT connects **before** saving and reads the real CPU, RAM and disk. A new node starts with **Accepting** off.
 3. **Templates** on the node: the VMID for each image (9000, 9001…).
 4. **Manage IPs** on the region: the customer block, its gateway and prefix length.
 5. **Plans**: set prices.
-6. Create a test server yourself (below), then switch the node to **Accepting**.
+6. Create a test server yourself (below), then switch the node to **Accepting**. INRENT refuses while the datacenter firewall (step 8) is off or the backups would land on the VM storage; **Test** on the node lists what is missing.
 7. Disable the `in-lab-1` region (development only; it does not exist in production unless seeded).
-8. **Turn on the Proxmox firewall at datacenter level** (Datacenter → Firewall → Options → Firewall: Yes). Until then the per-server rules INRENT writes (SSH, HTTP, HTTPS, ping) are stored but **not enforced**. Before switching it on, add datacenter rules that allow 8006 and 22 from your admin network and Tailscale (100.64.0.0/10), or you can lock yourself out of the host.
+8. **Turn on the Proxmox firewall at datacenter level** (Datacenter → Firewall → Options → Firewall: Yes). Until then the per-server rules INRENT writes (SSH, HTTP, HTTPS, ping) are stored but **not enforced**, and neither is IP anti-spoofing: every VM's firewall has `ipfilter` and `macfilter` on, with only the server's own addresses in its `ipfilter-net0` IP set, so it cannot send from another customer's IP. A customer who turns their firewall off gets an accept-all inbound policy; the VM firewall itself (and anti-spoofing) stays on. Before switching it on, add datacenter rules that allow 8006 and 22 from your admin network and Tailscale (100.64.0.0/10), or you can lock yourself out of the host.
 
 ## 5. Acceptance checklist on the first real node
 
@@ -107,6 +107,7 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 - [ ] SSH works with the selected key; the root password works.
 - [ ] Correct public IP, gateway and DNS inside the server.
 - [ ] Ports 22/80/443 and ping reach the server; another port does not.
+- [ ] Anti-spoofing: inside server A, add server B's address (`ip addr add <B>/32 dev eth0`) and ping out from it (`ping -I <B> 1.1.1.1`): nothing gets through. Turning A's firewall off in the console does not change that.
 - [ ] Shut down, power on, restart and force off all work and the status follows.
 - [ ] Reinstall wipes the disk; the new password and keys work.
 - [ ] Reset root password: the new password works for root (Screen or Text console, or SSH if password login is on); on an image without the guest agent the reset fails with a clear message.

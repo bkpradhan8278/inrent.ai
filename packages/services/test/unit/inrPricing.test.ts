@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Prisma } from "@inrent/db";
-import { computeCost } from "@inrent/core";
+import { computeCost, customerPricePerMTok } from "@inrent/core";
 import { priceToConfig } from "../../src/catalog";
 import { accrue, effectivePrice, hourlyNano, orderDepositNano } from "../../src/vps/pricing";
 
@@ -64,6 +64,15 @@ describe("AI catalog prices are converted from USD to rupees", () => {
 
   it("rounds a converted price up, never down", () => {
     expect(priceToConfig(row({ inputPerMTok: new Prisma.Decimal("0.000001") }), "88.3333")!.inputPerMTok).toBe("0.000089");
+  });
+
+  it("shows a per-image price converted at a rate with decimals without throwing", () => {
+    // $0.035 × 83.3333 = ₹2.9166655 — 7 fractional digits, more than a per-token price keeps.
+    const config = priceToConfig(row({ perImage: new Prisma.Decimal("0.035"), platformMarkupPct: new Prisma.Decimal("0") }), "83.3333")!;
+    expect(config.perImage).toBe("2.9166655");
+    // The public catalog (toPublic) shows perImage at scale 9.
+    expect(customerPricePerMTok(config.perImage, config.platformMarkupPct, 9)).toBe("2.9166655");
+    expect(customerPricePerMTok(config.inputPerMTok, config.platformMarkupPct)).toBe("12.499995");
   });
 
   it("leaves prices already in rupees unchanged", () => {

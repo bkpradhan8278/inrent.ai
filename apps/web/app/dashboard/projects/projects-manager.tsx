@@ -18,9 +18,14 @@ export interface ProjectRow {
   description: string;
   isDefault: boolean;
   budgetInr: string;
+  /** Budget for display, with Indian digit grouping ("10,000.00"). */
+  budgetDisplay: string;
   allowedModels: string[];
   keys: number;
+  /** Spend this month for display, with Indian digit grouping. */
   monthSpendInr: string;
+  /** Spend this month as a plain decimal ("1234.50"), for arithmetic. */
+  monthSpendPlain: string;
   createdAt: string;
 }
 
@@ -91,7 +96,7 @@ export function ProjectsManager({ rows, canManage, activeProjectId }: { rows: Pr
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {rows.map((p) => {
             const budget = Number(p.budgetInr);
-            const used = Number(p.monthSpendInr);
+            const used = Number(p.monthSpendPlain);
             const share = budget > 0 ? Math.min(used / budget, 1) : 0;
             return (
               <article key={p.id} className="panel flex flex-col rounded-xl p-5">
@@ -125,7 +130,7 @@ export function ProjectsManager({ rows, canManage, activeProjectId }: { rows: Pr
                     <div className="flex justify-between text-[11.5px] text-fg-subtle">
                       <span>Budget</span>
                       <span>
-                        ₹{p.monthSpendInr} / ₹{p.budgetInr}
+                        ₹{p.monthSpendInr} / ₹{p.budgetDisplay}
                       </span>
                     </div>
                     <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-3">

@@ -54,7 +54,7 @@ import {
   STATUS_VARIANT,
 } from "@/components/vps/format";
 import { SERIES, UsageChart, type UsagePoint } from "@/components/vps/usage-chart";
-import { formatDateTime, formatRelative } from "@/lib/format";
+import { formatDateTime, formatRelative, formatRupees } from "@/lib/format";
 import { hrefFor } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
 import { BackupsPanel, FirewallPanel, RenameField, ResizePanel } from "./manage-panels";
@@ -272,10 +272,25 @@ export function ServerDetail({
               <Link href="/dashboard/billing" className="font-medium underline underline-offset-2">
                 Add credits
               </Link>{" "}
-              and the server starts again automatically within a few minutes.
+              to cover at least one day of your servers and this one starts again automatically within ten
+              minutes.
+            </>
+          ) : s.suspendedReason === "org" ? (
+            <>
+              This server is off because INRENT suspended this workspace. The disk is kept.{" "}
+              <Link href="/dashboard/support" className="font-medium underline underline-offset-2">
+                Contact support
+              </Link>
+              .
             </>
           ) : (
-            "This server was suspended by INRENT staff. Contact support."
+            <>
+              This server was suspended by INRENT staff.{" "}
+              <Link href="/dashboard/support" className="font-medium underline underline-offset-2">
+                Contact support
+              </Link>
+              .
+            </>
           )}
         </div>
       ) : null}
@@ -573,7 +588,7 @@ export function ServerDetail({
                   <div className="flex items-center justify-between gap-3">
                     <dt className="text-fg-subtle">Charged this month</dt>
                     <dd className="text-fg">
-                      ${(Number(BigInt(spentThisMonthNano)) / 1e9).toFixed(2)}
+                      {formatRupees(Number(BigInt(spentThisMonthNano)) / 1e9)}
                     </dd>
                   </div>
                 </dl>

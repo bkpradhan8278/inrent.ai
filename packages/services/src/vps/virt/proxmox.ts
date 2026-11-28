@@ -208,7 +208,7 @@ export class ProxmoxDriver implements VirtDriver {
   // ── Node ─────────────────────────────────────────────────────────────────────
 
   async discover(): Promise<NodeInfo> {
-    const [status, version, storage] = await Promise.all([
+    const [status, version, storage, firewall, backups] = await Promise.all([
       this.request<{
         cpuinfo: { model: string; cpus: number; cores: number; sockets: number };
         memory: { total: number };
@@ -218,6 +218,19 @@ export class ProxmoxDriver implements VirtDriver {
         "GET",
         `${this.n}/storage/${encodeURIComponent(this.cfg.storage)}/status`,
       ),
+      // VM firewalls (customer rules and anti-spoofing) are only enforced when the datacenter
+      // firewall is on. Needs Sys.Audit, which the INRENT role has; unknown if the read fails.
+      this.request<{ enable?: number | string }>("GET", "/cluster/firewall/options").catch(
+        () => null,
+      ),
+      // Where backups go (type, shared), to tell whether they sit on this host's own disks.
+      // The node's storage status: needs Datastore.Audit, which the INRENT role has. (The cluster
+      // storage config, GET /storage/{id}, needs Datastore.Allocate and fails with 403 for INRENT.)
+      // Unknown if the read fails.
+      this.request<{ type?: string; shared?: number | string }>(
+        "GET",
+        `${this.n}/storage/${encodeURIComponent(this.cfg.backupStorage)}/status`,
+      ).catch(() => null),
     ]);
     return {
       cpuModel: status.cpuinfo.model,
@@ -227,6 +240,10 @@ export class ProxmoxDriver implements VirtDriver {
       ramMb: Math.floor(status.memory.total / 1024 / 1024),
       diskGb: Math.floor(storage.total / 1024 ** 3),
       version: `Proxmox VE ${version.version}`,
+      firewallEnforced: firewall ? Number(firewall.enable ?? 0) === 1 : undefined,
+      backupStorage: backups?.type
+        ? { type: backups.type, shared: Number(backups.shared ?? 0) === 1 }
+        : undefined,
     };
   }
 
@@ -251,29 +268,105 @@ export class ProxmoxDriver implements VirtDriver {
 
   // ── VM lifecycle ─────────────────────────────────────────────────────────────
 
+  /** Clone, configure and start in one call. Tooling and tests only: job handlers use the steps. */
   async createVm(spec: VmSpec): Promise<{ ref: string }> {
+    const { ref } = await this.cloneVm(spec);
+    await this.configureVm(ref, spec);
+    await this.startVm(ref);
+    return { ref };
+  }
+
+  /** The marker written into the description of every VM INRENT creates. */
+  private static tag(instanceId: string) {
+    return `inrent:${instanceId}`;
+  }
+
+  /** Errors Proxmox gives for a VMID that does not exist (any more). */
+  private static missing(err: unknown) {
+    return err instanceof DriverError && / 404 | 500 .*does not exist/i.test(err.message);
+  }
+
+  /** The VM's configuration, or null when the VM does not exist. */
+  private async vmConfig(ref: string): Promise<Record<string, string> | null> {
+    return this.request<Record<string, string>>("GET", `${this.n}/qemu/${ref}/config`).catch(
+      (err: unknown) => {
+        if (ProxmoxDriver.missing(err)) return null;
+        throw err;
+      },
+    );
+  }
+
+  /**
+   * Refuses to touch a VM that is not this server's. Proxmox hands out the lowest free VMID, so an
+   * id freed by a delete is soon another customer's VM; a late retry must not reach it.
+   */
+  private async assertOwned(ref: string, instanceId: string): Promise<void> {
+    const cfg = await this.vmConfig(ref);
+    if (!cfg) throw new DriverError(`VM ${ref} no longer exists.`, false);
+    if (!String(cfg.description ?? "").includes(ProxmoxDriver.tag(instanceId)))
+      throw new DriverError(`VM ${ref} belongs to another server; nothing was changed.`, false);
+  }
+
+  async findVm(instanceId: string, hostname: string): Promise<string | null> {
+    const vms = await this.request<{ vmid: number | string; name?: string; template?: number }[]>(
+      "GET",
+      `${this.n}/qemu`,
+    );
+    // The clone names the VM after the hostname; confirm the instance marker in its description.
+    for (const vm of vms.filter((v) => !v.template && v.name === hostname)) {
+      const cfg = await this.request<{ description?: string }>(
+        "GET",
+        `${this.n}/qemu/${vm.vmid}/config`,
+      ).catch(() => null);
+      if ((cfg?.description ?? "").includes(ProxmoxDriver.tag(instanceId))) return String(vm.vmid);
+    }
+    return null;
+  }
+
+  async cloneVm(spec: VmSpec): Promise<{ ref: string }> {
     const template = Number(spec.templateRef);
     if (!Number.isInteger(template) || template <= 0)
       throw new DriverError(
         `No Proxmox template is mapped for this image on this node (got "${spec.templateRef}").`,
         false,
       );
-    const vmid = Number(await this.request<string | number>("GET", "/cluster/nextid"));
-    const vm = `${this.n}/qemu/${vmid}`;
+    // /cluster/nextid does not reserve the id: another clone (another worker, or someone in the
+    // Proxmox UI) can take it first. That shows as "already exists"; ask for a new id and go again.
+    for (let attempt = 1; ; attempt++) {
+      const vmid = Number(await this.request<string | number>("GET", "/cluster/nextid"));
+      try {
+        await this.task(
+          await this.request<string>("POST", `${this.n}/qemu/${template}/clone`, {
+            newid: vmid,
+            name: spec.hostname,
+            full: 1,
+            storage: this.cfg.storage,
+            description: ProxmoxDriver.tag(spec.instanceId),
+          }),
+          "Cloning the image",
+          // A full clone copies the whole disk; large templates on busy storage take a while.
+          1_800_000,
+        );
+        return { ref: String(vmid) };
+      } catch (e) {
+        if (attempt < 5 && e instanceof DriverError && /already exists/i.test(e.message)) continue;
+        throw e;
+      }
+    }
+  }
 
-    await this.task(
-      await this.request<string>("POST", `${this.n}/qemu/${template}/clone`, {
-        newid: vmid,
-        name: spec.hostname,
-        full: 1,
-        storage: this.cfg.storage,
-        description: `inrent:${spec.instanceId}`,
-      }),
-      "Cloning the image",
-    );
-
+  async configureVm(ref: string, spec: VmSpec): Promise<void> {
+    const vm = `${this.n}/qemu/${ref}`;
+    const current = await this.request<Record<string, string>>("GET", `${vm}/config`);
+    // Keep the NIC's MAC address. A net0 without one makes Proxmox generate a new MAC on every
+    // write, and cloud-init pinned the guest's network configuration to the old one: a repeated
+    // configure would leave the server without network.
+    const mac =
+      /(?:virtio|e1000|e1000e|vmxnet3|rtl8139)=([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})/.exec(
+        current.net0 ?? "",
+      )?.[1];
     const net = [
-      `virtio`,
+      mac ? `virtio=${mac}` : "virtio",
       `bridge=${this.cfg.bridge}`,
       "firewall=1",
       this.cfg.rateMbps ? `rate=${round(this.cfg.rateMbps / 8)}` : "",
@@ -300,19 +393,49 @@ export class ProxmoxDriver implements VirtDriver {
       }),
       "Configuring the VM",
     );
+    // The config write above does not touch scsi0, so the configuration read first still holds.
+    await this.growDisk(ref, spec.diskGb, current);
+  }
 
-    await this.task(
-      await this.request<string | null>("PUT", `${vm}/resize`, {
-        disk: "scsi0",
-        size: `${spec.diskGb}G`,
-      }),
-      "Resizing the disk",
+  /** Size of scsi0 in GB, as its configuration line states it. */
+  private static diskGbOf(cfg: { scsi0?: string }): number {
+    const m = /size=(\d+(?:\.\d+)?)([KMGT])?/.exec(cfg.scsi0 ?? "");
+    if (!m) return 0;
+    const factor = { K: 1 / 1024 ** 2, M: 1 / 1024, G: 1, T: 1024 }[m[2] ?? "G"] ?? 1;
+    return Math.floor(Number(m[1]) * factor);
+  }
+
+  /** Grows scsi0 to `diskGb`. Disks never shrink, so a smaller or equal size does nothing. */
+  private async growDisk(ref: string, diskGb: number, cfg?: { scsi0?: string }): Promise<void> {
+    const vm = `${this.n}/qemu/${ref}`;
+    const current = ProxmoxDriver.diskGbOf(
+      cfg ?? (await this.request<{ scsi0?: string }>("GET", `${vm}/config`)),
     );
-    await this.task(await this.request<string>("POST", `${vm}/status/start`), "Starting the VM");
-    return { ref: String(vmid) };
+    if (diskGb > current)
+      await this.task(
+        await this.request<string | null>("PUT", `${vm}/resize`, {
+          disk: "scsi0",
+          size: `${diskGb}G`,
+        }),
+        "Resizing the disk",
+      );
+  }
+
+  async vmRunning(ref: string): Promise<boolean> {
+    const state = await this.request<{ status: string }>(
+      "GET",
+      `${this.n}/qemu/${ref}/status/current`,
+    );
+    return state.status === "running";
   }
 
   async startVm(ref: string): Promise<void> {
+    // Idempotent: a retried job may find the VM already running, and Proxmox fails a second start.
+    const state = await this.request<{ status: string }>(
+      "GET",
+      `${this.n}/qemu/${ref}/status/current`,
+    );
+    if (state.status === "running") return;
     await this.task(
       await this.request<string>("POST", `${this.n}/qemu/${ref}/status/start`),
       "Start",
@@ -320,6 +443,19 @@ export class ProxmoxDriver implements VirtDriver {
   }
 
   async stopVm(ref: string, force = false): Promise<void> {
+    // Idempotent: a suspension stops whatever VM a server has, which may already be off or gone.
+    const state = await this.request<{ status: string }>(
+      "GET",
+      `${this.n}/qemu/${ref}/status/current`,
+    ).catch((err: unknown) => {
+      if (ProxmoxDriver.missing(err)) return null;
+      throw err;
+    });
+    if (!state || state.status === "stopped") return;
+    await this.powerOff(ref, force);
+  }
+
+  private async powerOff(ref: string, force: boolean): Promise<void> {
     await this.task(
       force
         ? await this.request<string>("POST", `${this.n}/qemu/${ref}/status/stop`)
@@ -338,17 +474,27 @@ export class ProxmoxDriver implements VirtDriver {
     );
   }
 
-  async deleteVm(ref: string): Promise<void> {
+  async deleteVm(ref: string, instanceId: string): Promise<void> {
+    // Already gone: deleting is idempotent.
+    const cfg = await this.vmConfig(ref);
+    if (!cfg) return;
+    // A retried delete may find the VMID reused by the next clone (Proxmox hands out the lowest
+    // free id), possibly another customer's server. Ours is gone; leave theirs alone.
+    if (!String(cfg.description ?? "").includes(ProxmoxDriver.tag(instanceId))) {
+      console.warn(
+        `Proxmox VM ${ref} is not tagged for server ${instanceId}; treating that server's VM as already deleted.`,
+      );
+      return;
+    }
     const state = await this.request<{ status: string }>(
       "GET",
       `${this.n}/qemu/${ref}/status/current`,
-    ).catch((err: DriverError) => {
-      // Already gone: deleting is idempotent.
-      if (/ 404 | 500 .*does not exist/i.test(err.message)) return null;
+    ).catch((err: unknown) => {
+      if (ProxmoxDriver.missing(err)) return null;
       throw err;
     });
     if (!state) return;
-    if (state.status !== "stopped") await this.stopVm(ref, true);
+    if (state.status !== "stopped") await this.powerOff(ref, true);
     await this.task(
       await this.request<string>(
         "DELETE",
@@ -358,13 +504,11 @@ export class ProxmoxDriver implements VirtDriver {
     );
   }
 
-  async reinstallVm(ref: string, spec: VmSpec): Promise<{ ref: string }> {
-    await this.deleteVm(ref);
-    return this.createVm(spec);
-  }
-
-  async resizeVm(ref: string, spec: VmSize): Promise<void> {
+  async resizeVm(ref: string, spec: VmSize): Promise<VmSize> {
     const vm = `${this.n}/qemu/${ref}`;
+    // The disk first: it is the step that usually fails (storage full or locked), and failing
+    // there leaves CPU and memory as they were.
+    await this.growDisk(ref, spec.diskGb);
     await this.task(
       await this.request<string | null>("POST", `${vm}/config`, {
         cores: spec.vcpu,
@@ -372,16 +516,15 @@ export class ProxmoxDriver implements VirtDriver {
       }),
       "Reconfiguring the VM",
     );
-    const cfg = await this.request<{ scsi0?: string }>("GET", `${vm}/config`);
-    const current = Number(/size=(\d+)G/.exec(cfg.scsi0 ?? "")?.[1] ?? 0);
-    if (spec.diskGb > current)
-      await this.task(
-        await this.request<string | null>("PUT", `${vm}/resize`, {
-          disk: "scsi0",
-          size: `${spec.diskGb}G`,
-        }),
-        "Resizing the disk",
-      );
+    const cfg = await this.request<{ cores?: string | number; memory?: string | number; scsi0?: string }>(
+      "GET",
+      `${vm}/config`,
+    );
+    return {
+      vcpu: Number(cfg.cores ?? spec.vcpu),
+      ramMb: Number(cfg.memory ?? spec.ramMb),
+      diskGb: ProxmoxDriver.diskGbOf(cfg),
+    };
   }
 
   async vmUsage(ref: string): Promise<VmUsage> {
@@ -498,8 +641,28 @@ export class ProxmoxDriver implements VirtDriver {
     return { ref: newest.volid, sizeGb: round(newest.size / 1024 ** 3) };
   }
 
+  async findBackup(ref: string, since: Date): Promise<{ ref: string; sizeGb: number } | null> {
+    // A vzdump an earlier attempt started keeps running after its worker died: wait for it rather
+    // than start a second one (which would fail on the VM's backup lock, or make a second archive).
+    const active = await this.request<{ upid: string; type?: string }[]>(
+      "GET",
+      `${this.n}/tasks?vmid=${encodeURIComponent(ref)}&typefilter=vzdump&source=active`,
+    );
+    for (const t of active.filter((t) => !t.type || t.type === "vzdump"))
+      await this.task(t.upid, "Backup", 3_600_000);
+    const content = await this.request<{ volid: string; size: number; ctime: number }[]>(
+      "GET",
+      `${this.n}/storage/${encodeURIComponent(this.cfg.backupStorage)}/content?content=backup&vmid=${ref}`,
+    );
+    // Two minutes of slack for a clock difference between INRENT and the hypervisor.
+    const after = Math.floor(since.getTime() / 1000) - 120;
+    const newest = content.filter((c) => c.ctime >= after).sort((a, b) => b.ctime - a.ctime)[0];
+    return newest ? { ref: newest.volid, sizeGb: round(newest.size / 1024 ** 3) } : null;
+  }
+
   async restoreBackup(ref: string, backupRef: string): Promise<void> {
-    // qmrestore over the existing VMID: stop it, restore the archive in place (force), start it.
+    // qmrestore over the existing VMID: stop it and restore the archive in place (force). The VM
+    // stays off: the archive can carry an older firewall, so the caller re-applies it first.
     const state = await this.request<{ status: string }>(
       "GET",
       `${this.n}/qemu/${ref}/status/current`,
@@ -515,7 +678,6 @@ export class ProxmoxDriver implements VirtDriver {
       "Restore from backup",
       3_600_000,
     );
-    await this.startVm(ref);
   }
 
   async deleteBackup(_ref: string, backupRef: string): Promise<void> {
@@ -530,13 +692,28 @@ export class ProxmoxDriver implements VirtDriver {
 
   // ── Firewall ─────────────────────────────────────────────────────────────────
 
-  async applyFirewall(ref: string, enabled: boolean, rules: FirewallRule[]): Promise<void> {
+  /** Proxmox's per-interface anti-spoofing set: with ipfilter on, net0 may only send from these. */
+  static readonly IPFILTER_SET = "ipfilter-net0";
+
+  async applyFirewall(
+    ref: string,
+    enabled: boolean,
+    rules: FirewallRule[],
+    addresses: string[],
+    instanceId: string,
+  ): Promise<void> {
+    // With ipfilter on, an empty set lets the VM send nothing but link-local traffic. A server
+    // always has an address; none means it is being deleted, so its VM id may be someone else's.
+    if (!addresses.length)
+      throw new DriverError("The server has no IP address; the firewall was not changed.", false);
+    await this.assertOwned(ref, instanceId);
     const fw = `${this.n}/qemu/${ref}/firewall`;
+    await this.syncIpFilter(fw, addresses);
+
+    // The customer's allow-list. New rules go in first (each is inserted at position 0, so add them
+    // last-first to keep their order) and the previous rules, now below them, are removed after:
+    // at no point is the list empty while inbound is default-deny.
     const existing = await this.request<{ pos: number }[]>("GET", `${fw}/rules`);
-    // Positions shift as rules are removed, so delete from the end.
-    for (const rule of [...existing].sort((a, b) => b.pos - a.pos))
-      await this.request("DELETE", `${fw}/rules/${rule.pos}`);
-    // New rules are inserted at position 0, so add them last-first to preserve order.
     for (const rule of [...rules].reverse()) {
       await this.request("POST", `${fw}/rules`, {
         type: rule.direction,
@@ -553,12 +730,39 @@ export class ProxmoxDriver implements VirtDriver {
         comment: rule.note.slice(0, 120) || undefined,
       });
     }
-    // Default-deny inbound once the allow rules are in place, so a rule push never locks the VM out mid-way.
+    // The old rules now sit at positions rules.length …; positions shift as rules are removed, so
+    // delete from the end.
+    for (let pos = rules.length + existing.length - 1; pos >= rules.length; pos--)
+      await this.request("DELETE", `${fw}/rules/${pos}`);
+
+    // The VM firewall is never switched off: that would also switch off anti-spoofing. A customer
+    // who "turns the firewall off" gets an accept-all inbound policy instead.
     await this.request("PUT", `${fw}/options`, {
-      enable: enabled ? 1 : 0,
-      policy_in: "DROP",
+      enable: 1,
+      ipfilter: 1,
+      macfilter: 1,
+      policy_in: enabled ? "DROP" : "ACCEPT",
       policy_out: "ACCEPT",
     });
+  }
+
+  /** Makes the ipfilter-net0 IP set contain exactly `addresses` (adding before removing). */
+  private async syncIpFilter(fw: string, addresses: string[]): Promise<void> {
+    const set = ProxmoxDriver.IPFILTER_SET;
+    const sets = await this.request<{ name: string }[]>("GET", `${fw}/ipset`);
+    if (!sets.some((s) => s.name === set))
+      await this.request("POST", `${fw}/ipset`, {
+        name: set,
+        comment: "INRENT: addresses this server may send from",
+      });
+    const bare = (cidr: string) => cidr.replace(/\/32$/, "");
+    const want = new Set(addresses.map(bare));
+    const have = (await this.request<{ cidr: string }[]>("GET", `${fw}/ipset/${set}`)).map((e) =>
+      bare(e.cidr),
+    );
+    for (const ip of want) if (!have.includes(ip)) await this.request("POST", `${fw}/ipset/${set}`, { cidr: ip });
+    for (const ip of have)
+      if (!want.has(ip)) await this.request("DELETE", `${fw}/ipset/${set}/${encodeURIComponent(ip)}`);
   }
 
   // ── Console ──────────────────────────────────────────────────────────────────

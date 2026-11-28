@@ -91,4 +91,11 @@ describe("pricing engine", () => {
     expect(customerPricePerMTok(null, "5")).toBeNull();
     expect(applyMarkup(1000n, "10")).toBe(1100n);
   });
+
+  it("keeps up to `scale` fractional digits for per-image prices", () => {
+    expect(() => customerPricePerMTok("2.9166655", "0")).toThrow();
+    expect(customerPricePerMTok("2.9166655", "0", 9)).toBe("2.9166655");
+    expect(customerPricePerMTok("2.9166655", "10", 9)).toBe("3.20833205");
+    expect(customerPricePerMTok("3", "0", 9)).toBe("3");
+  });
 });

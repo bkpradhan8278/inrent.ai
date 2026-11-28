@@ -80,9 +80,23 @@ export class SimulatorDriver implements VirtDriver {
     };
   }
 
-  async createVm(spec: VmSpec): Promise<{ ref: string }> {
-    await delay(4000 / speed());
+  async findVm(): Promise<string | null> {
+    // Nothing is ever left half-made on a machine that does not exist.
+    return null;
+  }
+
+  async cloneVm(spec: VmSpec): Promise<{ ref: string }> {
+    await delay(2500 / speed());
     return { ref: `sim-${spec.instanceId.slice(0, 8)}` };
+  }
+
+  async configureVm(): Promise<void> {
+    await delay(1000 / speed());
+  }
+
+  async vmRunning(): Promise<boolean> {
+    // No machine keeps state here: a VM is never "already running" when a build looks.
+    return false;
   }
 
   async startVm(): Promise<void> {
@@ -97,17 +111,13 @@ export class SimulatorDriver implements VirtDriver {
     await delay(3000 / speed());
   }
 
-  async deleteVm(): Promise<void> {
+  async deleteVm(_ref: string, _instanceId: string): Promise<void> {
     await delay(1200 / speed());
   }
 
-  async reinstallVm(_ref: string, spec: VmSpec): Promise<{ ref: string }> {
-    await delay(5000 / speed());
-    return { ref: `sim-${spec.instanceId.slice(0, 8)}` };
-  }
-
-  async resizeVm(): Promise<void> {
+  async resizeVm(_ref: string, size: VmSize): Promise<VmSize> {
     await delay(1500 / speed());
+    return { ...size };
   }
 
   async vmUsage(ref: string, _size: VmSize): Promise<VmUsage> {
@@ -147,6 +157,11 @@ export class SimulatorDriver implements VirtDriver {
     return { ref: `backup/${ref}-${stamp}`, sizeGb: round(2 + 8 * unit(`${ref}:${stamp}`)) };
   }
 
+  async findBackup(_ref: string, _since: Date): Promise<{ ref: string; sizeGb: number } | null> {
+    // No archive outlives a simulated attempt: a retry always takes the backup again.
+    return null;
+  }
+
   async restoreBackup(): Promise<void> {
     await delay(5000 / speed());
   }
@@ -155,7 +170,13 @@ export class SimulatorDriver implements VirtDriver {
     await delay(600 / speed());
   }
 
-  async applyFirewall(_ref: string, _enabled: boolean, _rules: FirewallRule[]): Promise<void> {
+  async applyFirewall(
+    _ref: string,
+    _enabled: boolean,
+    _rules: FirewallRule[],
+    _addresses: string[],
+    _instanceId: string,
+  ): Promise<void> {
     await delay(500 / speed());
   }
 

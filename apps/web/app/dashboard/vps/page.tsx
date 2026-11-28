@@ -104,7 +104,9 @@ export default async function VpsPage() {
                   <TD className="hidden text-fg-muted lg:table-cell">
                     {s.vcpu} vCPU · {formatRam(s.ramMb)} · {s.diskGb} GB
                   </TD>
-                  <TD className="text-right tabular-nums">{formatCents(s.priceMonthlyCents)}</TD>
+                  <TD className="text-right tabular-nums" title={s.backupsEnabled ? "Includes the backup surcharge" : undefined}>
+                    {formatCents(s.effectiveMonthlyCents)}
+                  </TD>
                 </TR>
               ))}
             </TBody>

@@ -36,6 +36,17 @@ export interface NodeInfo {
   ramMb: number;
   diskGb: number;
   version: string;
+  /**
+   * Whether the hypervisor enforces per-VM firewalls at all (Proxmox: the datacenter firewall).
+   * When false, customer firewall rules and IP/MAC anti-spoofing are stored but not enforced.
+   * Undefined when the driver cannot tell.
+   */
+  firewallEnforced?: boolean;
+  /**
+   * The storage backups are written to, as the hypervisor describes it (Proxmox: its storage
+   * type and whether it is shared). Undefined when the driver cannot tell.
+   */
+  backupStorage?: { type: string; shared: boolean };
 }
 
 export interface NodeUsage {
@@ -128,27 +139,80 @@ export interface VirtDriver {
   discover(): Promise<NodeInfo>;
   usage(): Promise<NodeUsage>;
 
-  createVm(spec: VmSpec): Promise<{ ref: string }>;
+  /*
+   * Building a VM is split into steps so the job handler can record the VM's ref the moment it
+   * exists (cloneVm), before anything else can fail. A retried job then finishes that VM instead of
+   * creating a second one with the same IP address:
+   *
+   *   findVm (retries only) → cloneVm → record ref → configureVm → applyFirewall → startVm
+   */
+
+  /**
+   * Finds a VM an earlier attempt created for this server but did not record (the worker died
+   * between the clone and the database write). Returns its ref, or null.
+   */
+  findVm(instanceId: string, hostname: string): Promise<string | null>;
+  /** Creates a stopped VM from the image template, tagged with the instance id. */
+  cloneVm(spec: VmSpec): Promise<{ ref: string }>;
+  /**
+   * Applies size, cloud-init (user, password, keys, network) and grows the disk. Safe to repeat on
+   * a stopped VM: the network card keeps its MAC address, so the guest's network configuration
+   * (pinned to that MAC by cloud-init) still matches. Callers skip it while the VM runs.
+   */
+  configureVm(ref: string, spec: VmSpec): Promise<void>;
+  /** True when the VM is running. */
+  vmRunning(ref: string): Promise<boolean>;
+  /** Starts the VM. Does nothing when it is already running. */
   startVm(ref: string): Promise<void>;
-  /** Graceful shutdown; `force` cuts power. */
+  /** Graceful shutdown; `force` cuts power. Does nothing when the VM is stopped or gone. */
   stopVm(ref: string, force?: boolean): Promise<void>;
   rebootVm(ref: string): Promise<void>;
-  deleteVm(ref: string): Promise<void>;
-  /** Destroys the disk and builds the VM again from a template. Returns the (possibly new) ref. */
-  reinstallVm(ref: string, spec: VmSpec): Promise<{ ref: string }>;
-  /** Changes CPU, memory and disk. Disks only grow. CPU and memory apply at the next restart. */
-  resizeVm(ref: string, size: VmSize): Promise<void>;
+  /**
+   * Removes the VM and its disks. Does nothing when it no longer exists, or when the ref now
+   * belongs to a VM that is not this server's (hypervisors reuse freed VM ids).
+   */
+  deleteVm(ref: string, instanceId: string): Promise<void>;
+  /**
+   * Changes CPU, memory and disk. Disks only grow. CPU and memory apply at the next restart.
+   * Returns the size the VM has afterwards (a disk that was larger before stays larger).
+   */
+  resizeVm(ref: string, size: VmSize): Promise<VmSize>;
   vmUsage(ref: string, size: VmSize): Promise<VmUsage>;
 
   createSnapshot(ref: string, name: string): Promise<{ ref: string; sizeGb: number }>;
   restoreSnapshot(ref: string, snapshotRef: string): Promise<void>;
   deleteSnapshot(ref: string, snapshotRef: string): Promise<void>;
   createBackup(ref: string): Promise<{ ref: string; sizeGb: number }>;
+  /**
+   * For a retried backup: waits for a backup of this VM that is still running on the hypervisor
+   * (an earlier attempt's), then returns the newest archive made at or after `since`, or null when
+   * there is none and a new backup must be taken.
+   */
+  findBackup(ref: string, since: Date): Promise<{ ref: string; sizeGb: number } | null>;
   deleteBackup(ref: string, backupRef: string): Promise<void>;
-  /** Replaces the VM's disks and configuration with a backup archive, then starts it. */
+  /**
+   * Replaces the VM's disks and configuration with a backup archive. Leaves it stopped: the caller
+   * re-applies the firewall (the archive may carry an older one) and then starts it.
+   */
   restoreBackup(ref: string, backupRef: string): Promise<void>;
 
-  applyFirewall(ref: string, enabled: boolean, rules: FirewallRule[]): Promise<void>;
+  /**
+   * Pushes the server's network policy:
+   * - Anti-spoofing, always on whatever the customer chooses: the VM may only send from its own
+   *   MAC and from `addresses` (its assigned public IPs), so it cannot take over another
+   *   customer's address on the shared bridge.
+   * - The customer's inbound allow-list. `enabled = false` means "accept all inbound", not
+   *   "firewall off": the hypervisor firewall stays on so anti-spoofing keeps working.
+   * Refuses (not retryable) when the VM is not `instanceId`'s, or when `addresses` is empty: an
+   * empty anti-spoofing set cuts the VM off the network.
+   */
+  applyFirewall(
+    ref: string,
+    enabled: boolean,
+    rules: FirewallRule[],
+    addresses: string[],
+    instanceId: string,
+  ): Promise<void>;
   /** Opens a graphical-console (VNC) session on the VM's display. */
   vncConsole(ref: string): Promise<VncConsole>;
   /** Opens a serial-console session (VMs need `serial0: socket`, which INRENT templates have). */

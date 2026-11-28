@@ -150,6 +150,24 @@ export async function emitWebhookEvent(organizationId: string, type: WebhookEven
   return hooks.length;
 }
 
+/** Sends `model.updated` to every organization subscribed to it. */
+export async function broadcastModelUpdated(slug: string | null, data: Record<string, unknown>) {
+  const orgs = await prisma.webhook.findMany({
+    where: { enabled: true, deletedAt: null, events: { has: "model.updated" } },
+    select: { organizationId: true },
+    distinct: ["organizationId"],
+  });
+  for (const o of orgs) await emitWebhookEvent(o.organizationId, "model.updated", { model: slug, ...data }).catch(() => undefined);
+}
+
+/**
+ * Catalog-wide `model.updated`: every model's rupee price changed at once (e.g. the USD→INR rate).
+ * `model` is null (not a slug) and `scope` is "catalog", so subscribers re-fetch the whole catalog.
+ */
+export async function broadcastCatalogPricingChanged(data: Record<string, unknown>) {
+  await broadcastModelUpdated(null, { scope: "catalog", pricing_changed: true, ...data });
+}
+
 export async function sendTestWebhook(userId: string, organizationId: string, webhookId: string) {
   await requireOrgPermission(userId, organizationId, "webhooks:write");
   const webhook = await findWebhook(organizationId, webhookId);

@@ -23,11 +23,24 @@ description: Receive signed events for requests, credits, payments and provider 
   "type": "credit.low",
   "created": 1791000000,
   "organization_id": "…",
-  "data": { "balance_inr": "0.850000", "threshold_inr": "1.000000" }
+  "data": { "balance_inr": "76.500000", "threshold_inr": "100.000000" }
 }
 ```
 
 Request events include IDs, model, provider, tokens, cost and latency — never prompts or responses.
+
+### Catalog-wide `model.updated`
+
+Model prices are shown in rupees, converted from the providers' US-dollar list prices. When INRENT changes its USD→INR rate, every model's rupee price changes at once, so a single catalog-wide `model.updated` event is sent instead of one per model. The new prices appear on `/v1/models` within about 15 seconds.
+
+```json
+{
+  "type": "model.updated",
+  "data": { "model": null, "scope": "catalog", "pricing_changed": true, "reason": "fx_rate", "usd_inr_from": "88", "usd_inr": "90" }
+}
+```
+
+Treat `"model": null` with `"scope": "catalog"` as "re-fetch the whole catalog".
 
 ## Verifying signatures
 

@@ -488,7 +488,7 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
     vps.createSnapshot.mockResolvedValue({ id: SNAP });
     vps.backupNow.mockResolvedValue({ id: SNAP });
     vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 480 });
-    vps.resizeOptions.mockResolvedValue([{ slug: "micro", name: "Micro", vcpu: 2, ramMb: 2048, diskGb: 40, bandwidthGb: 2000, priceMonthlyCents: 800, hourlyNano: "10958904" }]);
+    vps.resizeOptions.mockResolvedValue([{ slug: "micro", name: "Micro", vcpu: 2, ramMb: 2048, diskGb: 40, bandwidthGb: 2000, priceMonthlyCents: 800, effectiveMonthlyCents: 960, hourlyNano: "13150685" }]);
     vps.listSshKeys.mockResolvedValue([{ id: SSH, name: "laptop", fingerprint: "SHA256:abc", type: "ssh-ed25519", servers: 2, createdAt: T }]);
     vps.addSshKey.mockResolvedValue({ id: SSH, name: "laptop", fingerprint: "SHA256:abc" });
   });

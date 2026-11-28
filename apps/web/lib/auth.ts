@@ -108,6 +108,8 @@ export const auth = betterAuth({
     maxPasswordLength: 128,
     requireEmailVerification: isProduction,
     autoSignIn: !isProduction,
+    // A reset ends every session, so an intruder is signed out too (the sign-in alert relies on this).
+    revokeSessionsOnPasswordReset: true,
     sendResetPassword: async ({ user, url }) => {
       await sendTemplateEmail(user.email, {
         subject: "Reset your INRENT password",

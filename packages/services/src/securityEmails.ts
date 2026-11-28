@@ -1,5 +1,5 @@
 import { prisma } from "@inrent/db";
-import { dashboardUrl } from "./dashboardUrl";
+import { passwordResetUrl } from "./dashboardUrl";
 import { formatDateTimeUtc } from "./emailTemplates";
 import { enqueueEmail } from "./queue";
 
@@ -16,7 +16,9 @@ export function describeDevice(userAgent: string | null | undefined): string {
 }
 
 /**
- * Emails the account owner after every new sign-in (new session), except right after sign-up.
+ * Emails the account owner after every new sign-in (new session), except the account's first one.
+ * "First" comes from the audit log (user.signed_in rows are never pruned, while sign-out and expiry
+ * delete Session rows): apps/web/lib/auth.ts records the audit row before calling this.
  * Best effort: never throws, so sign-in cannot fail because of email.
  */
 export async function sendSignInAlert(session: { id: string; userId: string; ipAddress?: string | null; userAgent?: string | null; createdAt?: Date }): Promise<void> {
@@ -25,6 +27,10 @@ export async function sendSignInAlert(session: { id: string; userId: string; ipA
     if (!user?.emailVerified) return;
     const at = session.createdAt ?? new Date();
     if (at.getTime() - user.createdAt.getTime() < NEW_ACCOUNT_GRACE_MS) return;
+    // The first sign-in ever (e.g. when a new user opens the verification link hours later) gets the
+    // welcome email, not a security alert.
+    const earlier = await prisma.auditLog.count({ where: { actorId: session.userId, action: "user.signed_in", targetId: { not: session.id } } });
+    if (earlier === 0) return;
     await enqueueEmail(
       user.email,
       "notification",
@@ -34,9 +40,9 @@ export async function sendSignInAlert(session: { id: string; userId: string; ipA
         title: "New sign-in to your account",
         intro: `Your INRENT account was just signed in to from ${describeDevice(session.userAgent)}.`,
         body: [`Time: ${formatDateTimeUtc(at.toISOString())}`, ...(session.ipAddress ? [`IP address: ${session.ipAddress}`] : []), "If this was you, there is nothing to do."].join("\n"),
-        actionLabel: "Review account security",
-        actionUrl: dashboardUrl("/settings"),
-        note: "If you don't recognise this sign-in, change your password right away and sign out other sessions from Settings.",
+        actionLabel: "Reset your password",
+        actionUrl: passwordResetUrl(),
+        note: "If you don't recognise this sign-in, reset your password from the sign-in page right away. Resetting it signs you out everywhere. Then check your API keys and team members in the dashboard; the audit log in Settings lists recent account activity.",
       },
       { jobId: `email:signin-${session.id}` },
     );
@@ -54,8 +60,8 @@ export async function sendPasswordChangedEmail(user: { id: string; email: string
       title: "Your password was changed",
       intro: `The password for your INRENT account was changed on ${formatDateTimeUtc(new Date().toISOString())}.`,
       body: "If you made this change, there is nothing to do.",
-      actionLabel: "Open account settings",
-      actionUrl: dashboardUrl("/settings"),
+      actionLabel: "Reset your password",
+      actionUrl: passwordResetUrl(),
       note: "If you didn't change it, reset your password now from the sign-in page and contact support.",
     });
   } catch (err) {

@@ -5,7 +5,7 @@ description: How credits, pricing, budgets and auto-recharge work.
 
 ## Credits
 
-INRENT uses prepaid credits in Indian rupees. Buy credits in **Dashboard → Billing** (₹500, ₹1,000, ₹2,500, ₹5,000, ₹10,000 or a custom amount from ₹100) and pay with UPI, cards or netbanking through Razorpay. Credits equal the amount you pay: ₹1,000 adds ₹1,000 to your wallet. Credits are added only after the payment provider's signed webhook confirms the payment — never from a browser redirect.
+INRENT uses prepaid credits in Indian rupees. Buy credits in **Dashboard → Billing** (₹500, ₹1,000, ₹2,500, ₹5,000, ₹10,000 or a custom amount from ₹100). When online payments are enabled, you pay with UPI, cards or netbanking through Razorpay; until then, contact support to add credits. Credits equal the amount you pay: ₹1,000 adds ₹1,000 to your wallet. Credits are added only after the payment provider's signed webhook confirms the payment — never from a browser redirect.
 
 One wallet pays for everything: AI API requests and Cloud VPS servers.
 
@@ -16,7 +16,7 @@ provider cost = input tokens × input price + output tokens × output price (+ c
 your charge   = provider cost × (1 + platform fee)
 ```
 
-- Prices are in rupees per 1M tokens and published on each model page, platform fee included. Providers list their prices in US dollars; INRENT converts them to rupees at a published USD→INR rate, rounded up.
+- Prices are in rupees per 1M tokens and published on each model page, platform fee included. Providers list their prices in US dollars; INRENT converts them to rupees at a USD→INR rate set by INRENT, rounded up. The rupee price shown on each model page is the price you pay.
 - Token counts come from the provider. They are estimated only when a provider omits them, and the request log flags those cases.
 - Amounts are calculated server-side with exact integer arithmetic, down to a billionth of a rupee.
 - Each request is charged exactly once. Retries of the same request can't double-charge.
@@ -37,7 +37,7 @@ Before calling a provider, INRENT checks the estimated maximum cost against your
 
 ## Auto-recharge
 
-Auto-recharge is **off by default**. If you enable it with a threshold and an amount (for example, "below ₹500, add ₹2,000"), INRENT charges your saved card off-session when your balance falls under the threshold. A failed charge notifies you and doesn't retry endlessly.
+Auto-recharge is **off by default**. If you enable it with a threshold and an amount (for example, "below ₹500, add ₹2,000"), INRENT charges your saved card off-session when your balance falls under the threshold. Auto-recharge needs a card saved during a card (Stripe) checkout; Razorpay payments (UPI, cards, netbanking) don't save a card for automatic charges. A failed charge notifies you and doesn't retry endlessly.
 
 ## Low-balance alerts
 

@@ -12,3 +12,10 @@ export function dashboardUrl(path: `/${string}`): string {
   const { origin, protocol } = new URL(getServerEnv().APP_URL);
   return root ? `${protocol}//app.${root}${path}` : `${origin}/dashboard${path}`;
 }
+
+/** Public URL of the "forgot password" page, which lives on the auth host (auth.<root>) in subdomain mode. */
+export function passwordResetUrl(): string {
+  const root = (process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? "").trim().toLowerCase();
+  const { origin, protocol } = new URL(getServerEnv().APP_URL);
+  return root ? `${protocol}//auth.${root}/forgot-password` : `${origin}/forgot-password`;
+}

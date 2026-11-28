@@ -2,8 +2,8 @@
 //
 // Conventions
 // - Domain tables use UUID primary keys and created/updated timestamps.
-// - Money is stored as BigInt "nano-USD" (1 USD = 1_000_000_000 nano) so ledger math is exact.
-// - Catalog prices are Decimal USD per 1M tokens (human-editable); the pricing engine converts them.
+// - Money is stored as BigInt "nano-rupees" (₹1 = 1_000_000_000 nano) so ledger math is exact; minor-unit "...Cents" columns hold paise.
+// - Catalog prices are Decimal USD per 1M tokens (human-editable); the pricing engine converts them to nano-rupees at PlatformSetting "fx.usd_inr".
 // - Auth tables (user/session/account/verification) follow the Better Auth schema.
 // - Soft delete via `deletedAt` where records are referenced by history (keys, projects, orgs).
 
@@ -168,7 +168,7 @@ model Organization {
   // Routing defaults
   routingPolicy             RoutingPolicy @default(BALANCED)
   preferByok                Boolean       @default(true)
-  // Spend controls (nano-USD)
+  // Spend controls (nano-rupees)
   monthlySpendCapNano       BigInt?
   lowBalanceThresholdNano   BigInt?
   autoRechargeEnabled       Boolean       @default(false)

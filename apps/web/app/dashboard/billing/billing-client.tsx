@@ -138,6 +138,8 @@ export function SpendControlsForm({ initial, disabled, autoRechargeAvailable }: 
   const [v, setV] = React.useState(initial);
   const { pending, run } = useAction();
   const money = "^\\d+(\\.\\d{1,6})?$";
+  // The recharge is charged in paise, so the amount takes at most two decimals.
+  const paise = "^\\d+(\\.\\d{1,2})?$";
   return (
     <form
       className="grid gap-5"
@@ -167,7 +169,7 @@ export function SpendControlsForm({ initial, disabled, autoRechargeAvailable }: 
             </div>
             <Switch id="auto" checked={v.autoRecharge} disabled={!autoRechargeAvailable} onCheckedChange={(c) => setV({ ...v, autoRecharge: c })} />
           </div>
-          {!autoRechargeAvailable ? <p className="mt-2 text-[12px] text-fg-subtle">Requires Stripe to be configured.</p> : null}
+          {!autoRechargeAvailable ? <p className="mt-2 text-[12px] text-fg-subtle">Auto-recharge isn&apos;t available on this account yet.</p> : null}
           {v.autoRecharge ? (
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <div className="grid gap-1.5">
@@ -175,10 +177,10 @@ export function SpendControlsForm({ initial, disabled, autoRechargeAvailable }: 
                 <Input id="thr" inputMode="decimal" pattern={money} value={v.thresholdInr} onChange={(e) => setV({ ...v, thresholdInr: e.target.value })} required />
               </div>
               <div className="grid gap-1.5">
-                <Label htmlFor="amt">Add this amount</Label>
-                <Input id="amt" inputMode="decimal" pattern={money} value={v.amountInr} onChange={(e) => setV({ ...v, amountInr: e.target.value })} required />
+                <Label htmlFor="amt">Add this amount (₹100 to ₹5,00,000)</Label>
+                <Input id="amt" inputMode="decimal" pattern={paise} title="Rupees, up to two decimals" value={v.amountInr} onChange={(e) => setV({ ...v, amountInr: e.target.value })} required />
               </div>
-              <p className="text-[12px] text-fg-subtle sm:col-span-2">A card is saved the next time you buy credits with auto-recharge on.</p>
+              <p className="text-[12px] text-fg-subtle sm:col-span-2">A card is saved the next time you buy credits by international card (Stripe) with auto-recharge on.</p>
             </div>
           ) : null}
         </div>

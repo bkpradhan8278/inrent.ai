@@ -73,7 +73,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 | `apps/gateway`           | OpenAI-compatible API (`/v1/chat/completions`, `/completions`, `/responses`, `/embeddings`, `/images/generations`, `/models`, key/usage/request management)              |
 | `apps/web`               | Marketing site, model catalog, docs (Markdown), auth, dashboard, admin console, payment webhooks                                                                         |
 | `apps/worker`            | Background jobs: webhook delivery with retries, usage rollups, provider health checks, auto-recharge, retention, FinOps alerts                                           |
-| `packages/core`          | Pure domain logic: money (nano-USD), pricing, routing, serving policy, rate limiting, RBAC, errors, crypto (API keys, AES-GCM envelopes, webhook signatures, SSRF guard) |
+| `packages/core`          | Pure domain logic: money (nano-rupees; USD catalog prices converted at the platform rate), pricing, routing, serving policy, rate limiting, RBAC, errors, crypto (API keys, AES-GCM envelopes, webhook signatures, SSRF guard) |
 | `packages/db`            | Prisma schema, migrations, idempotent seed and catalog                                                                                                                   |
 | `packages/services`      | Server-side business logic shared by web, gateway and worker (billing ledger, payments, keys, orgs, BYOK, webhooks, analytics, admin)                                    |
 | `packages/providers`     | Provider adapters (OpenAI-compatible, Anthropic, dev mock) and the GPU provider interface                                                                                |

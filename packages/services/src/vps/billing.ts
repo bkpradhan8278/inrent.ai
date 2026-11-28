@@ -1,6 +1,6 @@
 import { formatMoney } from "@inrent/core";
 import { prisma, type VpsInstanceStatus } from "@inrent/db";
-import { applyLedgerEntry } from "../billing";
+import { applyLedgerEntry, notifyLowBalance } from "../billing";
 import { notify } from "../notifications";
 import { accrue, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pricing";
 
@@ -14,7 +14,8 @@ import { accrue, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pri
  *   concurrent run can never charge an hour twice.
  * - The monthly cap is tracked per server per calendar month in SpendCounter (scope "vps").
  * - A wallet that runs more than about one day of server use into debt gets its servers
- *   suspended (powered off, disks kept). Adding credits brings them back automatically.
+ *   suspended (powered off, disks kept), after a warning. Adding credits that cover a day of the
+ *   servers brings them back automatically (enforceVpsBalances).
  */
 
 export const BILLABLE: VpsInstanceStatus[] = ["RUNNING", "STOPPED", "REINSTALLING"];
@@ -70,15 +71,16 @@ export async function settleInstance(
     spentByPeriod,
   });
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // Optimistic lock on the cursor: if another run moved it, this one charges nothing.
     const moved = await tx.vpsInstance.updateMany({
       where: { id: inst.id, billedThrough: inst.billedThrough },
       data: { billedThrough: bill.billedThrough },
     });
-    if (moved.count === 0) return { chargedNano: 0n, hours: 0 };
+    if (moved.count === 0) return { chargedNano: 0n, hours: 0, balanceAfterNano: null };
+    let balanceAfterNano: bigint | null = null;
     if (bill.totalNano > 0n) {
-      await applyLedgerEntry(
+      const entry = await applyLedgerEntry(
         {
           organizationId: inst.organizationId,
           type: "USAGE",
@@ -95,6 +97,7 @@ export async function settleInstance(
         },
         tx,
       );
+      if (!entry.duplicate) balanceAfterNano = entry.balanceAfterNano;
     }
     for (const e of bill.entries) {
       if (e.amountNano === 0n) continue;
@@ -104,8 +107,18 @@ export async function settleInstance(
         ON CONFLICT ("scope", "scopeId", "period")
         DO UPDATE SET "spentNano" = "SpendCounter"."spentNano" + EXCLUDED."spentNano", "updatedAt" = now()`;
     }
-    return { chargedNano: bill.totalNano, hours: bill.hours };
+    return { chargedNano: bill.totalNano, hours: bill.hours, balanceAfterNano };
   });
+  // After the commit: the alert (notification, email, webhook) must not run inside, or roll back
+  // with, the billing transaction, and must never break the billing sweep.
+  if (result.balanceAfterNano !== null && result.chargedNano > 0n) {
+    try {
+      await notifyLowBalance(inst.organizationId, result.balanceAfterNano + result.chargedNano, result.balanceAfterNano, { autoRecharge: true });
+    } catch (err) {
+      console.error(`Could not check the low balance after a VPS charge: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { chargedNano: result.chargedNano, hours: result.hours };
 }
 
 /** Charges every billable server whose cursor is at least one billing interval old. */
@@ -133,77 +146,305 @@ export async function sweepVpsBilling(
   return { charged, totalNano };
 }
 
-/** Suspends servers of wallets deep in debt and resumes them once the wallet is positive again. */
-export async function enforceVpsBalances(): Promise<{ suspended: number; resumed: number }> {
-  let suspended = 0;
-  let resumed = 0;
+type PricedServer = {
+  priceMonthlyCents: number;
+  priceHourlyCents: number | null;
+  backupsEnabled: boolean;
+};
 
-  const debtors = await prisma.$queryRaw<Array<{ organizationId: string; balanceNano: bigint }>>`
-    SELECT b."organizationId"::text AS "organizationId", b."balanceNano"
-    FROM "CreditBalance" b
-    WHERE b."balanceNano" < 0
-      AND EXISTS (SELECT 1 FROM "VpsInstance" i WHERE i."organizationId" = b."organizationId" AND i."deletedAt" IS NULL AND i.status IN ('RUNNING', 'STOPPED'))`;
-  for (const d of debtors) {
-    const servers = await prisma.vpsInstance.findMany({
-      where: {
-        organizationId: d.organizationId,
-        deletedAt: null,
-        status: { in: ["RUNNING", "STOPPED"] },
-      },
-      select: {
-        id: true,
-        priceMonthlyCents: true,
-        priceHourlyCents: true,
-        backupsEnabled: true,
-        jobs: { where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } },
-      },
-    });
-    // Grace: one day of what these servers cost.
-    const grace = servers.reduce((s, x) => s + hourlyNano(effectivePrice(x)) * 24n, 0n);
-    if (-d.balanceNano <= grace) continue;
-    for (const s of servers) {
-      if (s.jobs.length) continue;
-      await settleInstance(s.id, { final: true });
+/** One day of what these servers cost (backup surcharge included). */
+function dailyNano(servers: PricedServer[]): bigint {
+  return servers.reduce((s, x) => s + hourlyNano(effectivePrice(x)) * 24n, 0n);
+}
+
+function byOrganization<T extends { organizationId: string }>(rows: T[]): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const r of rows) map.set(r.organizationId, [...(map.get(r.organizationId) ?? []), r]);
+  return map;
+}
+
+async function balancesOf(organizationIds: string[]): Promise<Map<string, bigint>> {
+  if (!organizationIds.length) return new Map();
+  const rows = await prisma.creditBalance.findMany({
+    where: { organizationId: { in: organizationIds } },
+    select: { organizationId: true, balanceNano: true },
+  });
+  return new Map(rows.map((r) => [r.organizationId, r.balanceNano]));
+}
+
+const priceSelect = { priceMonthlyCents: true, priceHourlyCents: true, backupsEnabled: true } as const;
+const today = () => new Date().toISOString().slice(0, 10);
+
+/**
+ * The wallet rules for Cloud VPS, run by the worker every ten minutes:
+ * - Warn (once a day) when the wallet covers less than one day of the organization's servers.
+ * - Suspend (power off, disks kept) when the wallet is more than one day of their cost below zero.
+ * - Resume servers suspended for billing once the wallet covers at least one day of what all the
+ *   organization's servers cost — not merely "above zero", which would start them only to suspend
+ *   them again a few hours later.
+ * Free servers (staff test servers, price 0) are never suspended for billing.
+ */
+export async function enforceVpsBalances(): Promise<{
+  suspended: number;
+  resumed: number;
+  warned: number;
+}> {
+  let suspended = 0;
+  let warned = 0;
+
+  const active = await prisma.vpsInstance.findMany({
+    where: { deletedAt: null, status: { in: ["RUNNING", "STOPPED"] } },
+    select: {
+      id: true,
+      organizationId: true,
+      ...priceSelect,
+      jobs: { where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } },
+    },
+  });
+  const orgs = byOrganization(active);
+  const balances = await balancesOf([...orgs.keys()]);
+
+  for (const [organizationId, servers] of orgs) {
+    const daily = dailyNano(servers);
+    if (daily === 0n) continue; // Only free servers: nothing is billed, nothing to enforce.
+    const balance = balances.get(organizationId) ?? 0n;
+
+    if (-balance > daily) {
+      let orgSuspended = 0;
+      for (const s of servers) {
+        // Busy servers wait for the next round; free ones (staff test servers) are never suspended.
+        if (s.jobs.length || hourlyNano(effectivePrice(s)) === 0n) continue;
+        await settleInstance(s.id, { final: true });
+        await prisma.vpsJob.create({
+          data: {
+            kind: "instance.suspend",
+            instanceId: s.id,
+            organizationId,
+            payload: { reason: "billing" },
+          },
+        });
+        suspended++;
+        orgSuspended++;
+      }
+      // Servers busy with a job are skipped this round: only say "suspended" when one really was.
+      if (orgSuspended > 0) {
+        // The balance after the final charges above, and the amount resumeFundedVpsServers needs:
+        // adding what the notice says must be enough to start the servers again.
+        const fresh = (await balancesOf([organizationId])).get(organizationId) ?? 0n;
+        const topUp = (await vpsResumeThresholdNano(organizationId)) - fresh;
+        await notify({
+          organizationId,
+          type: "vps.suspended",
+          title: "Servers suspended: wallet is empty",
+          body: `Your balance is ${formatMoney(fresh)}. Your Cloud VPS servers were powered off; their disks are kept. Add ${formatMoney(topUp)} or more (one day of their cost above zero) and they start again automatically within ten minutes.`,
+          link: "/dashboard/billing",
+          dedupeKey: `vps-suspended:${organizationId}:${today()}`,
+          email: {
+            audience: "billing",
+            subject: "Action needed: your INRENT servers were suspended",
+            actionLabel: "Add credits",
+          },
+        });
+      }
+      continue;
+    }
+
+    if (balance < daily) {
+      // Hours until the wallet is one day of server cost below zero, when servers are powered off.
+      const hourly = daily / 24n;
+      const hoursLeft = hourly > 0n ? Number((balance + daily) / hourly) : 0;
+      // The billing sweep that ran just before may have sent the generic low-balance email today
+      // (same audience, same "add credits"): keep this notice in the app, but send one email.
+      const genericSent = await prisma.notification.findFirst({
+        where: { organizationId, dedupeKey: `credit.low:${organizationId}:${today()}` },
+        select: { id: true },
+      });
+      const sent = await notify({
+        organizationId,
+        type: "vps.balance_low",
+        title: "Your servers will be suspended soon",
+        body: `Your wallet has ${formatMoney(balance)}, less than one day of your Cloud VPS servers (${formatMoney(daily)} a day). If nothing is added, they are powered off in about ${hoursLeft} hour${hoursLeft === 1 ? "" : "s"}. Their disks are kept.`,
+        link: "/dashboard/billing",
+        dedupeKey: `vps-balance-low:${organizationId}:${today()}`,
+        email: genericSent
+          ? undefined
+          : {
+              audience: "billing",
+              subject: "Add credits to keep your INRENT servers running",
+              actionLabel: "Add credits",
+            },
+      });
+      if (sent) warned++;
+    }
+  }
+
+  const resumed = await resumeFundedVpsServers();
+  return { suspended, resumed, warned };
+}
+
+/**
+ * Starts servers that were suspended for billing, in organizations (one, or all) whose wallet now
+ * covers one day of every server they have. Organizations that are suspended or closed are skipped.
+ */
+export async function resumeFundedVpsServers(organizationId?: string): Promise<number> {
+  const parked = await prisma.vpsInstance.findMany({
+    where: {
+      ...(organizationId ? { organizationId } : {}),
+      deletedAt: null,
+      status: "SUSPENDED",
+      suspendedReason: "billing",
+      organization: { suspendedAt: null, deletedAt: null },
+      jobs: { none: { status: { in: ["QUEUED", "RUNNING"] } } },
+    },
+    select: { id: true, organizationId: true, ...priceSelect },
+  });
+  if (!parked.length) return 0;
+  const orgs = byOrganization(parked);
+  const ids = [...orgs.keys()];
+  const [balances, running] = await Promise.all([
+    balancesOf(ids),
+    prisma.vpsInstance.findMany({
+      where: { organizationId: { in: ids }, deletedAt: null, status: { in: ["RUNNING", "STOPPED"] } },
+      select: { organizationId: true, ...priceSelect },
+    }),
+  ]);
+  const runningByOrg = byOrganization(running);
+  let resumed = 0;
+  for (const [org, servers] of orgs) {
+    const balance = balances.get(org) ?? 0n;
+    // Free servers (staff test servers) cost the wallet nothing: they start whatever its balance.
+    const free = servers.filter((s) => hourlyNano(effectivePrice(s)) === 0n);
+    const paid = servers.filter((s) => hourlyNano(effectivePrice(s)) !== 0n);
+    const needed = dailyNano([...paid, ...(runningByOrg.get(org) ?? [])]);
+    const funded = paid.length > 0 && balance > 0n && balance >= needed;
+    for (const s of [...free, ...(funded ? paid : [])]) {
       await prisma.vpsJob.create({
+        data: { kind: "instance.unsuspend", instanceId: s.id, organizationId: org, payload: {} },
+      });
+      resumed++;
+    }
+  }
+  return resumed;
+}
+
+/**
+ * What the wallet must hold for resumeFundedVpsServers to start an organization's servers that
+ * are suspended for billing: one day of every paid server it has running, stopped or parked.
+ * Servers whose suspension is queued but has not run yet still count, as running ones.
+ */
+export async function vpsResumeThresholdNano(organizationId: string): Promise<bigint> {
+  const servers = await prisma.vpsInstance.findMany({
+    where: {
+      organizationId,
+      deletedAt: null,
+      OR: [
+        { status: { in: ["RUNNING", "STOPPED"] } },
+        { status: "SUSPENDED", suspendedReason: "billing" },
+      ],
+    },
+    select: priceSelect,
+  });
+  return dailyNano(servers);
+}
+
+/** Queued jobs that would start a server again (an unsuspend from staff is staff's own decision). */
+function startsServer(job: { kind: string; payload: unknown }): boolean {
+  const payload = (job.payload ?? {}) as Record<string, unknown>;
+  if (job.kind === "instance.unsuspend") return payload.reason !== "admin";
+  if (job.kind === "instance.power") return payload.action === "start" || payload.action === "reboot";
+  return job.kind === "snapshot.restore" || job.kind === "backup.restore";
+}
+
+/**
+ * Powers off every server of an organization that staff suspended (abuse, chargebacks). Servers
+ * already off for billing switch to the organization's reason, so a top-up cannot start them.
+ * Returns how many servers are being powered off. The organization's own notice (admin.ts) says
+ * so; nothing is sent from here.
+ *
+ * Queued jobs that would start a server again are cancelled first. The handlers refuse to start a
+ * server of a suspended organization as well, which covers a job already running: it finishes
+ * before the suspend queued here, and the suspend then stops whatever VM it left running.
+ * Builds (provision, reinstall) are left to finish: they leave the VM off while it is held.
+ */
+export async function holdOrganizationServers(organizationId: string): Promise<number> {
+  return prisma.$transaction(async (tx) => {
+    const queued = await tx.vpsJob.findMany({
+      where: {
+        organizationId,
+        status: "QUEUED",
+        kind: { in: ["instance.unsuspend", "instance.power", "snapshot.restore", "backup.restore"] },
+      },
+      select: { id: true, kind: true, payload: true },
+    });
+    const cancel = queued.filter(startsServer);
+    if (cancel.length) {
+      await tx.vpsJob.updateMany({
+        where: { id: { in: cancel.map((j) => j.id) }, status: "QUEUED" },
         data: {
-          kind: "instance.suspend",
-          instanceId: s.id,
-          organizationId: d.organizationId,
-          payload: { reason: "billing" },
+          status: "FAILED",
+          error: "Cancelled: organization suspended",
+          finishedAt: new Date(),
         },
       });
-      suspended++;
+      // A cancelled restore leaves its copy as it was, ready to restore later.
+      const snapshotIds = cancel
+        .filter((j) => j.kind.endsWith(".restore"))
+        .map((j) => String((j.payload as Record<string, unknown> | null)?.snapshotId ?? ""))
+        .filter(Boolean);
+      if (snapshotIds.length)
+        await tx.vpsSnapshot.updateMany({
+          where: { id: { in: snapshotIds }, status: "RESTORING" },
+          data: { status: "READY" },
+        });
     }
-    if (servers.length) {
-      await notify({
-        organizationId: d.organizationId,
-        type: "vps.suspended",
-        title: "Servers suspended: wallet is empty",
-        body: `Your balance is ${formatMoney(d.balanceNano)}. Your Cloud VPS servers were powered off; their disks are kept. Add credits and they start again automatically.`,
-        link: "/dashboard/billing",
-        dedupeKey: `vps-suspended:${d.organizationId}:${new Date().toISOString().slice(0, 10)}`,
-        email: { audience: "billing", subject: "Action needed: your INRENT servers were suspended", actionLabel: "Add credits" },
-      });
-    }
-  }
-
-  const back = await prisma.$queryRaw<Array<{ id: string; organizationId: string }>>`
-    SELECT i.id::text, i."organizationId"::text AS "organizationId"
-    FROM "VpsInstance" i JOIN "CreditBalance" b ON b."organizationId" = i."organizationId"
-    WHERE i."deletedAt" IS NULL AND i.status = 'SUSPENDED' AND i."suspendedReason" = 'billing' AND b."balanceNano" > 0
-      AND NOT EXISTS (SELECT 1 FROM "VpsJob" j WHERE j."instanceId" = i.id AND j.status IN ('QUEUED', 'RUNNING'))`;
-  for (const b of back) {
-    await prisma.vpsJob.create({
-      data: {
-        kind: "instance.unsuspend",
-        instanceId: b.id,
-        organizationId: b.organizationId,
-        payload: {},
-      },
+    await tx.vpsInstance.updateMany({
+      where: { organizationId, deletedAt: null, status: "SUSPENDED", suspendedReason: "billing" },
+      data: { suspendedReason: "org" },
     });
-    resumed++;
-  }
-  return { suspended, resumed };
+    // ERROR and DELETING servers run nothing. A server busy with another job is suspended right
+    // after it (jobs of one server run one at a time).
+    const servers = await tx.vpsInstance.findMany({
+      where: {
+        organizationId,
+        deletedAt: null,
+        status: { in: ["RUNNING", "STOPPED", "PROVISIONING", "REINSTALLING"] },
+      },
+      select: { id: true },
+    });
+    if (!servers.length) return 0;
+    await tx.vpsJob.createMany({
+      data: servers.map((s) => ({
+        kind: "instance.suspend",
+        instanceId: s.id,
+        organizationId,
+        payload: { reason: "org" },
+      })),
+    });
+    return servers.length;
+  });
+}
+
+/**
+ * Undoes holdOrganizationServers when the organization is restored: its servers go back under the
+ * wallet's rules and start now if the wallet covers a day of them, otherwise once it does.
+ */
+export async function releaseOrganizationServers(organizationId: string): Promise<number> {
+  // Suspensions that were queued but have not run yet are no longer wanted.
+  await prisma.vpsJob.updateMany({
+    where: {
+      organizationId,
+      kind: "instance.suspend",
+      status: "QUEUED",
+      payload: { path: ["reason"], equals: "org" },
+    },
+    data: { status: "FAILED", error: "Cancelled: organization restored", finishedAt: new Date() },
+  });
+  const moved = await prisma.vpsInstance.updateMany({
+    where: { organizationId, deletedAt: null, status: "SUSPENDED", suspendedReason: "org" },
+    data: { suspendedReason: "billing" },
+  });
+  if (moved.count) await resumeFundedVpsServers(organizationId);
+  return moved.count;
 }
 
 /** What the organization's servers cost: this month so far and the projected monthly run-rate. */

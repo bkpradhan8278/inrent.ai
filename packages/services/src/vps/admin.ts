@@ -240,6 +240,55 @@ function driverConfigFrom(input: NodeInput): Record<string, string> {
   return cfg;
 }
 
+/** A backup on the pool that holds the disks it protects is lost with that pool. */
+function backupStorageProblem(cfg: Record<string, unknown>): string | null {
+  const storage = String(cfg.storage ?? "");
+  const backups = String(cfg.backupStorage ?? "");
+  if (!backups || backups === storage)
+    return `Backups would be written to the same storage as the servers' disks (${storage || "unset"}), so a failed pool loses both. Set a separate backup storage, ideally a Proxmox Backup Server on other hardware.`;
+  return null;
+}
+
+const FIREWALL_OFF =
+  "The Proxmox datacenter firewall is off (or INRENT could not read it), so customer firewall rules and IP anti-spoofing are not enforced: one customer could take over another's IP address. Turn it on under Datacenter → Firewall → Options after allowing 8006 and 22 from your admin network (docs/cloud-vps.md, step 4.8).";
+
+/** What makes a Proxmox node unsafe to sell from. Empty when it may accept orders. */
+function nodeSafetyProblems(cfg: Record<string, unknown>, firewallEnforced: boolean | undefined) {
+  return [backupStorageProblem(cfg), firewallEnforced === true ? null : FIREWALL_OFF].filter(
+    (p): p is string => p !== null,
+  );
+}
+
+/** Proxmox storage types that live on the host's own disks unless marked shared. */
+const HOST_STORAGE_TYPES = ["dir", "lvm", "lvmthin", "zfspool", "btrfs"];
+
+/**
+ * A different storage ID is not a different failure domain: on a default install "local" (a
+ * directory) and "local-lvm" (the thin pool) sit on the same boot disk. Uses the storage type
+ * Proxmox reports; without it, flags the default "local" next to a "local-*" disk storage.
+ */
+export function backupStorageOnHost(
+  cfg: Record<string, unknown>,
+  info?: { type: string; shared: boolean } | null,
+): boolean {
+  const storage = String(cfg.storage ?? "");
+  const backups = String(cfg.backupStorage ?? "");
+  if (!backups || backups === storage) return false; // backupStorageProblem already refuses this.
+  if (info?.type) return HOST_STORAGE_TYPES.includes(info.type) && !info.shared;
+  return backups === "local" && storage.startsWith("local-");
+}
+
+/** Warnings that do not stop a node from accepting orders, but staff should act on. */
+function nodeWarnings(
+  cfg: Record<string, unknown>,
+  info: { firewallEnforced?: boolean; backupStorage?: { type: string; shared: boolean } },
+) {
+  const onHost = backupStorageOnHost(cfg, info.backupStorage)
+    ? `Backups go to ${String(cfg.backupStorage)}, which is on this host's own disks; a disk or host failure loses servers and backups together. Use a Proxmox Backup Server or network storage.`
+    : null;
+  return [...nodeSafetyProblems(cfg, info.firewallEnforced), ...(onHost ? [onHost] : [])];
+}
+
 /**
  * Registers a physical server. For Proxmox the connection is tested first and the hardware is
  * read from the machine itself, so capacity is never typed in by hand.
@@ -295,6 +344,8 @@ export async function createVpsNode(adminId: string, input: NodeInput) {
   const cfg = driverConfigFrom(input);
   if (!cfg.pveNode || !cfg.storage)
     throw new ValidationError("Proxmox node name and storage are required.");
+  const backupProblem = backupStorageProblem(cfg);
+  if (backupProblem) throw new ValidationError(backupProblem);
   if (apiUrl.startsWith("https://") && !cfg.tlsFingerprint)
     throw new ValidationError(
       "Pin the API certificate: paste its SHA-256 fingerprint (pvenode cert info).",
@@ -324,6 +375,8 @@ export async function createVpsNode(adminId: string, input: NodeInput) {
   await prisma.vpsNode.create({
     data: {
       ...row,
+      // Remembered for the admin page's backup badge; refreshed by every Test.
+      driverConfig: { ...cfg, ...(info.backupStorage ? { backupStorageInfo: info.backupStorage } : {}) },
       regionId: region.id,
       credentialHint: secretHint(token),
       status: "ONLINE",
@@ -343,7 +396,8 @@ export async function createVpsNode(adminId: string, input: NodeInput) {
     driver: "PROXMOX",
     version: info.version,
   });
-  return { id, info };
+  // The node starts without accepting orders; the safety problems must be fixed before it can.
+  return { id, info, warnings: nodeWarnings(cfg, info) };
 }
 
 /** Re-reads a node's hardware and marks it online, or records why it cannot be reached. */
@@ -353,9 +407,18 @@ export async function testVpsNode(adminId: string, id: string) {
   if (!node) throw new NotFoundError("Node");
   try {
     const info = await driverFor(node).discover();
+    const cfg = node.driverConfig as Record<string, unknown>;
     await prisma.vpsNode.update({
       where: { id },
       data: {
+        ...(node.driver === "PROXMOX"
+          ? {
+              driverConfig: {
+                ...cfg,
+                backupStorageInfo: info.backupStorage ?? null,
+              } as Prisma.InputJsonValue,
+            }
+          : {}),
         cpuModel: info.cpuModel,
         cpuCores: info.cpuCores,
         cpuThreads: info.cpuThreads,
@@ -366,7 +429,8 @@ export async function testVpsNode(adminId: string, id: string) {
         ...(node.status === "MAINTENANCE" ? {} : { status: "ONLINE" }),
       },
     });
-    return { ok: true as const, info };
+    const warnings = node.driver === "PROXMOX" ? nodeWarnings(cfg, info) : [];
+    return { ok: true as const, info, warnings };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     await prisma.vpsNode.update({
@@ -392,12 +456,43 @@ export async function updateVpsNode(
     ramOvercommit?: number;
     notes?: string;
     token?: string;
+    /** Proxmox storage for vzdump backups; must differ from the VM disk storage. */
+    backupStorage?: string;
   },
 ) {
   await requireAdminPermission(adminId, "compute:write");
   const node = await prisma.vpsNode.findUnique({ where: { id } });
   if (!node) throw new NotFoundError("Node");
   const data: Prisma.VpsNodeUpdateInput = {};
+  let cfg = node.driverConfig as Record<string, unknown>;
+  if (input.backupStorage !== undefined) {
+    if (node.driver !== "PROXMOX")
+      throw new ValidationError("Only Proxmox nodes have a backup storage.");
+    const backupStorage = input.backupStorage.trim();
+    if (!/^[a-zA-Z][\w.-]*$/.test(backupStorage))
+      throw new ValidationError("Enter the Proxmox storage ID, e.g. pbs or backup-nfs.");
+    // What the last Test learned about the old backup storage no longer applies.
+    const { backupStorageInfo: _stale, ...rest } = cfg;
+    cfg = { ...rest, backupStorage };
+    const problem = backupStorageProblem(cfg);
+    if (problem) throw new ValidationError(problem);
+    data.driverConfig = cfg as Prisma.InputJsonValue;
+  }
+  if (input.accepting && !node.accepting && node.driver === "PROXMOX") {
+    // Selling from a node that cannot enforce isolation or keep real backups is never allowed.
+    let firewallEnforced: boolean | undefined;
+    try {
+      firewallEnforced = (await driverFor({ ...node, driverConfig: cfg as Prisma.JsonValue }).discover())
+        .firewallEnforced;
+    } catch (e) {
+      throw new ValidationError(
+        `Could not reach the node to check it: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    const problems = nodeSafetyProblems(cfg, firewallEnforced);
+    if (problems.length)
+      throw new ValidationError(`This node cannot accept orders yet. ${problems.join(" ")}`);
+  }
   if (input.accepting !== undefined) data.accepting = input.accepting;
   if (input.maintenance !== undefined) data.status = input.maintenance ? "MAINTENANCE" : "OFFLINE"; // The next metrics run brings it back online.
   if (input.cpuOvercommit !== undefined)

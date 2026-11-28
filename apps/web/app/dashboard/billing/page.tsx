@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { formatMoney } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { currentPeriod } from "@inrent/services";
-import { configuredPaymentProviders, CREDIT_PRESETS_INR } from "@inrent/services/payments";
+import { configuredPaymentProviders, CREDIT_PRESETS_INR, formatPaymentAmount } from "@inrent/services/payments";
 import { vpsSpendSummary } from "@inrent/services/vps";
 import { ExportMenu } from "@/components/dashboard/export-menu";
 import { EmptyState, PageHeader, Section, StatusPill } from "@/components/dashboard/ui";
@@ -330,7 +330,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
                         {p.isAutoRecharge ? <Badge variant="outline" className="ml-1.5">auto</Badge> : null}
                       </TD>
                       <TD className="text-right font-mono tabular-nums">
-                        {(p.amountCents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} {p.currency.toUpperCase()}
+                        {formatPaymentAmount(p.amountCents, p.currency)}
                       </TD>
                       <TD className="text-right font-mono tabular-nums text-fg">₹{rupees(p.creditsNano)}</TD>
                       <TD title={p.failureReason ?? undefined}>
@@ -363,7 +363,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
                         {formatDate(i.periodStart)} – {formatDate(i.periodEnd)}
                       </TD>
                       <TD className="text-right font-mono tabular-nums">
-                        {(i.amountCents / 100).toFixed(2)} {i.currency.toUpperCase()}
+                        {formatPaymentAmount(i.amountCents, i.currency)}
                       </TD>
                       <TD>
                         <StatusPill status={i.status} />

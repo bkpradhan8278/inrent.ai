@@ -7,9 +7,9 @@ import { prisma } from "@inrent/db";
 import { provisionPersonalWorkspace } from "@inrent/services";
 import { auth } from "./auth";
 import { hrefFor } from "@/lib/hosts";
+import { ORG_COOKIE, PROJECT_COOKIE } from "./workspace-cookies";
 
-export const ORG_COOKIE = "inrent_org";
-export const PROJECT_COOKIE = "inrent_project";
+export { ORG_COOKIE, PROJECT_COOKIE };
 
 export const getSession = cache(async () => {
   try {

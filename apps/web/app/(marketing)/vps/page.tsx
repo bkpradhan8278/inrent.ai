@@ -1,6 +1,6 @@
 import { Activity, ArrowRight, Camera, DatabaseBackup, Globe, Maximize2, Power, Shield, SquareTerminal, Terminal, Wallet } from "lucide-react";
 import type { Metadata } from "next";
-import { BACKUP_SURCHARGE_PCT, BACKUPS_KEPT, HOURS_PER_MONTH, MAX_FIREWALL_RULES, MAX_SNAPSHOTS } from "@inrent/services/vps";
+import { BACKUP_SURCHARGE_PCT, BACKUPS_KEPT, MAX_FIREWALL_RULES, MAX_SNAPSHOTS } from "@inrent/services/vps";
 import Link from "@/components/ui/link";
 import { PageHero } from "@/components/marketing/page-hero";
 import { safeVpsCatalog, type PublicVpsCatalog } from "@/components/marketing/vps-catalog";
@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 };
 
 const FACTS = [
-  { n: "Hourly", label: "billing", body: `The monthly price ÷ ${HOURS_PER_MONTH} per hour, never more than the monthly price in a calendar month. Delete a server and billing stops.` },
+  { n: "Hourly", label: "billing", body: "Each size has an hourly price, shown below. A calendar month never costs more than the monthly price. Delete a server and billing stops." },
   { n: "1", label: "wallet", body: "Paid from the same prepaid credits as your AI usage. Every charge appears in your wallet's transactions." },
   { n: "Root", label: "access", body: "A real KVM machine with its own kernel. Log in with your SSH key, or open the console in your browser." },
 ];
