@@ -3,7 +3,7 @@ import { prisma } from "@inrent/db";
 import { createErrorReporter, createLogger } from "@inrent/observability";
 import { sendTemplateEmail } from "@inrent/services/email";
 import { closeQueues, emailFromJob, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
-import { closeRedis } from "@inrent/services/redis";
+import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { getServerEnv } from "@inrent/services";
 import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, vpsJanitor } from "@inrent/services/vps";
 import {
@@ -117,6 +117,22 @@ schedule()
   });
 
 /**
+ * Heartbeat for uptime monitoring: the gateway's /ready fails when it goes stale, so an external
+ * monitor notices a dead or stuck worker (VPS jobs, billing, backups and email all run here).
+ * It is written only while the worker can also reach Postgres.
+ */
+const beat = async () => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    await getRedis().set(CACHE_KEYS.workerHeartbeat, String(Date.now()), "EX", 120);
+  } catch (err) {
+    logger.warn({ err }, "worker heartbeat failed");
+  }
+};
+void beat();
+const heartbeat = setInterval(() => void beat(), WORKER_HEARTBEAT_INTERVAL_MS);
+
+/**
  * Cloud VPS jobs live in Postgres (VpsJob), written in the same transaction as the order or the
  * action, and are claimed with FOR UPDATE SKIP LOCKED. Each slot runs one job at a time.
  */
@@ -135,6 +151,7 @@ const vpsSlots = Array.from({ length: Math.max(1, Number(process.env.VPS_WORKER_
 async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
+  clearInterval(heartbeat);
   logger.info({ signal }, "worker shutting down");
   await Promise.allSettled([...workers.map((w) => w.close()), ...vpsSlots]);
   await Promise.allSettled([closeQueues(), closeRedis(), prisma.$disconnect(), reporter.flush()]);

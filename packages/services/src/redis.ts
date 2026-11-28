@@ -83,4 +83,10 @@ export class RedisRateLimitStore implements RateLimitStore {
 export const CACHE_KEYS = {
   apiKey: (hash: string) => `inrent:apikey:${hash}`,
   catalogVersion: "inrent:catalog:version",
+  /** Epoch ms of the worker's last heartbeat (expires after 2 minutes). Checked by the gateway's /ready. */
+  workerHeartbeat: "inrent:worker:heartbeat",
 } as const;
+
+/** The worker refreshes its heartbeat this often; /ready fails when it is older than WORKER_HEARTBEAT_MAX_AGE_MS. */
+export const WORKER_HEARTBEAT_INTERVAL_MS = 15_000;
+export const WORKER_HEARTBEAT_MAX_AGE_MS = 90_000;
