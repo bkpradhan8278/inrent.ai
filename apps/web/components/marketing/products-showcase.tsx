@@ -1,4 +1,4 @@
-import { Activity, ArrowRight, Cpu, CreditCard, KeyRound, type LucideIcon, Server, Sparkles, Terminal, Users } from "lucide-react";
+import { ArrowRight, Cpu, CreditCard, LayoutDashboard, type LucideIcon, ScrollText, Server, ShieldCheck, Sparkles, Users } from "lucide-react";
 import Link from "@/components/ui/link";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
@@ -11,6 +11,7 @@ interface Product {
   title: string;
   body: string;
   points: string[];
+  cta: string;
 }
 
 const PRODUCTS: Product[] = [
@@ -22,15 +23,17 @@ const PRODUCTS: Product[] = [
     title: "Every model, one API",
     body: "OpenAI-compatible access to leading models with routing, fallbacks and cost on every response.",
     points: ["Chat, tools, embeddings, images", "Bring your own provider keys", "Usage by model, key and project"],
+    cta: "Start building",
   },
   {
     name: "Cloud VPS",
     href: "/vps",
     icon: Server,
-    live: false,
+    live: true,
     title: "Linux servers with root",
-    body: "KVM servers with a public IPv4, firewall, snapshots and backups — next to your AI workloads.",
-    points: ["Ubuntu, Debian, Alma, Rocky", "No lock-in, same price at renewal", "API, CLI and MCP control"],
+    body: "KVM servers with a public IPv4, firewall, snapshots, backups and a browser console — next to your AI workloads.",
+    points: ["Ubuntu, Debian, AlmaLinux, Rocky Linux", "Hourly billing, capped at the monthly price", "Resize, snapshots and daily backups"],
+    cta: "Explore Cloud VPS",
   },
   {
     name: "GPU Cloud",
@@ -40,15 +43,16 @@ const PRODUCTS: Product[] = [
     title: "GPUs for training and serving",
     body: "Rent GPUs and deploy open models behind an endpoint your app already knows how to call.",
     points: ["From RTX to data-centre GPUs", "One-click model deploys", "GPU metrics with your API usage"],
+    cta: "Join the waitlist",
   },
 ];
 
 const SHARED: Array<{ icon: LucideIcon; label: string }> = [
   { icon: Users, label: "One login & team" },
   { icon: CreditCard, label: "One wallet & bill" },
-  { icon: KeyRound, label: "One set of API keys" },
-  { icon: Activity, label: "One monitoring view" },
-  { icon: Terminal, label: "One API, CLI & MCP" },
+  { icon: LayoutDashboard, label: "One console" },
+  { icon: ShieldCheck, label: "One set of roles" },
+  { icon: ScrollText, label: "One audit log" },
 ];
 
 /** The homepage's product overview: what INRENT sells, what's live, and what every product shares. */
@@ -89,7 +93,7 @@ export function ProductsShowcase() {
               ))}
             </ul>
             <span className={cn("relative mt-6 inline-flex items-center gap-1.5 pt-1 text-[13.5px] font-medium", p.live ? "text-accent" : "text-amber")}>
-              {p.live ? "Start building" : "See what's coming"}
+              {p.cta}
               <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
             </span>
           </Link>

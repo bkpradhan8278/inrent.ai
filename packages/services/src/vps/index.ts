@@ -12,6 +12,6 @@ export {
   driverFor,
   simulatorAllowed,
   DriverError,
-  type ConsoleAccess,
   type SerialConsole,
+  type VncConsole,
 } from "./virt";

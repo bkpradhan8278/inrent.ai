@@ -93,6 +93,7 @@ function takePassword(job: VpsJobRow): string {
 }
 
 async function scrub(job: VpsJobRow) {
+  if (!("rootPasswordEnc" in job.payload)) return;
   const rest = { ...job.payload };
   delete rest.rootPasswordEnc;
   await prisma.vpsJob.update({
@@ -169,6 +170,19 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     await setStatus(inst, "RUNNING", { lastError: null });
     await scrub(job);
     return { ref };
+  },
+
+  async "instance.password"(job) {
+    const { inst, driver } = await load(job);
+    if (!inst.driverRef) throw new DriverError("The server has no VM yet.", false);
+    if (inst.status !== "RUNNING")
+      throw new DriverError(
+        `The password was not changed: the server is ${inst.status.toLowerCase()}. Power it on and reset the password again.`,
+        false,
+      );
+    await driver.setPassword(inst.driverRef, "root", takePassword(job));
+    await scrub(job);
+    return { user: "root", simulated: driver.simulated };
   },
 
   async "instance.suspend"(job) {
@@ -312,7 +326,11 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
 
 /** What to do when a job has used all its attempts. */
 export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<void> {
+  // A password that was never applied must not stay in the job, even encrypted.
+  await scrub(job);
   if (!job.instanceId) return;
+  // A failed password reset changes nothing on the server; the job's error says why.
+  if (job.kind === "instance.password") return;
   const inst = await prisma.vpsInstance.findUnique({
     where: { id: job.instanceId },
     select: { id: true, name: true, status: true, organizationId: true },

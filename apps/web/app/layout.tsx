@@ -15,18 +15,18 @@ const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains", 
 
 export const metadata: Metadata = {
   metadataBase: new URL(site.url),
-  title: { default: "INRENT — One API. Every AI model.", template: "%s · INRENT" },
+  title: { default: "INRENT — One cloud for AI and servers", template: "%s · INRENT" },
   description: site.description,
   applicationName: "INRENT",
-  keywords: ["unified AI API", "OpenAI compatible API", "LLM API", "AI model API", "AI inference API", "LLM router", "AI gateway", "GPU cloud"],
+  keywords: ["unified AI API", "OpenAI compatible API", "LLM API", "AI model API", "AI inference API", "LLM router", "AI gateway", "cloud VPS", "Linux VPS", "KVM VPS", "GPU cloud"],
   openGraph: {
     type: "website",
     siteName: "INRENT",
-    title: "INRENT — One API. Every AI model.",
+    title: "INRENT — One cloud for AI and servers",
     description: site.description,
     url: site.url,
   },
-  twitter: { card: "summary_large_image", title: "INRENT — One API. Every AI model.", description: site.description },
+  twitter: { card: "summary_large_image", title: "INRENT — One cloud for AI and servers", description: site.description },
   alternates: { canonical: "/" },
   robots: { index: true, follow: true },
 };

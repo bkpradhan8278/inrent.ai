@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { Errors, isInrentError, LIMITS, newRequestId, newTraceId } from "@inrent/core";
+import { registerComputeRoutes } from "./routes/compute";
 import { registerInferenceRoutes } from "./routes/inference";
 import { registerManagementRoutes } from "./routes/management";
 import { registerModelRoutes } from "./routes/models";
@@ -43,7 +44,7 @@ export function createApp(deps: GatewayDeps) {
     "*",
     cors({
       origin: "*",
-      allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
+      allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowHeaders: ["authorization", "content-type", "x-api-key", "x-request-id", "traceparent", "openai-beta", "x-stainless-*"],
       exposeHeaders: [
         "x-request-id",
@@ -76,6 +77,7 @@ export function createApp(deps: GatewayDeps) {
   registerSystemRoutes(app, deps);
   registerModelRoutes(app, deps);
   registerManagementRoutes(app, deps);
+  registerComputeRoutes(app, deps);
   registerInferenceRoutes(app, deps, state);
 
   app.notFound((c) =>
@@ -85,7 +87,8 @@ export function createApp(deps: GatewayDeps) {
   app.onError((err, c) => {
     const requestId = c.get("requestId") ?? null;
     if (isInrentError(err)) {
-      if (err.status >= 500 && err.type === "api_error") deps.reporter.captureException(err, { requestId: requestId ?? undefined });
+      // A region running out of Cloud VPS capacity is an expected answer, not a fault to report.
+      if (err.status >= 500 && err.type === "api_error" && err.code !== "capacity_unavailable") deps.reporter.captureException(err, { requestId: requestId ?? undefined });
       return c.json(err.toBody(requestId), err.status as 400, { ...err.headers, "x-request-id": requestId ?? "" });
     }
     deps.reporter.captureException(err, { requestId: requestId ?? undefined });

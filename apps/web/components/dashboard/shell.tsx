@@ -283,7 +283,7 @@ export function DashboardShell({ data, children }: { data: ShellData; children: 
           <span className="normal-case tracking-normal text-accent opacity-0 transition-opacity group-hover:opacity-100">Top up →</span>
         </div>
         <div className="mt-0.5 font-display text-lg font-semibold text-fg">${data.balanceUsd}</div>
-        <div className="text-[11px] text-fg-subtle">One wallet for AI, VPS and GPU</div>
+        <div className="text-[11px] text-fg-subtle">One wallet for AI API and Cloud VPS</div>
       </Link>
     </div>
   );

@@ -128,5 +128,9 @@ export function platformRoleCan(role: PlatformRole, permission: AdminPermission)
   return PLATFORM_ROLE_PERMISSIONS[role].has(permission);
 }
 
-export const API_KEY_PERMISSIONS = ["inference", "keys:read", "keys:write", "usage:read", "logs:read"] as const;
+/**
+ * What an API key may do. compute:* keys act as the user who created them (see the gateway's
+ * /v1/compute routes): the key permission and that user's organization role must both allow it.
+ */
+export const API_KEY_PERMISSIONS = ["inference", "keys:read", "keys:write", "usage:read", "logs:read", "compute:read", "compute:write"] as const;
 export type ApiKeyPermission = (typeof API_KEY_PERMISSIONS)[number];

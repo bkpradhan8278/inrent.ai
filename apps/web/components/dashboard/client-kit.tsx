@@ -46,7 +46,8 @@ export function SecretReveal({ secret, label = "Secret", hashedOnly = true }: { 
     <div className="grid gap-2">
       <div className="flex items-center gap-2 rounded-md border border-accent/35 bg-accent-soft px-3 py-2">
         <code aria-label={label} className="min-w-0 flex-1 truncate font-mono text-[13px] text-fg">
-          {visible ? secret : `${secret.slice(0, 14)}${"•".repeat(24)}`}
+          {/* An API key's first characters are its public prefix; any other secret is masked entirely. */}
+          {visible ? secret : `${hashedOnly ? secret.slice(0, 14) : ""}${"•".repeat(24)}`}
         </code>
         <button type="button" onClick={() => setVisible((v) => !v)} aria-label={visible ? "Hide secret" : "Show secret"} className="inline-flex size-7 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg">
           {visible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}

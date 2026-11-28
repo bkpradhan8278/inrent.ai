@@ -1,0 +1,93 @@
+---
+title: Cloud VPS
+description: Create and run KVM Linux servers with root access, paid by the hour from your INRENT wallet.
+---
+
+Cloud VPS servers are KVM virtual machines on hardware operated by INRENT. They live in the same workspace and are paid from the same prepaid wallet as the AI API. Everything on this page is done in the console under **Cloud VPS**, and the same operations are available through the [API](/docs/api#cloud-vps).
+
+> [!NOTE]
+> Ordering opens in each location as capacity is added. If no region has room, the order page says so and nothing is charged.
+
+## Create a server
+
+**Cloud VPS → Create server.** Choose:
+
+- **Region.** Where the server runs. A region that is full is shown but cannot be picked.
+- **Image.** The operating system to install.
+- **Size.** vCPUs, memory and disk, with the hourly and monthly price.
+- **Authentication.** SSH keys from your workspace (recommended). A root password is always generated as well.
+- **Hostname.** Letters a–z, digits and hyphens.
+
+Your wallet needs at least one day of the server's price to order it. The server is usually running within a minute.
+
+> [!WARNING]
+> The root password is shown once, when the server is created. INRENT does not keep a readable copy. Save it before you close the dialog.
+
+## SSH keys
+
+**Cloud VPS → SSH keys** holds public keys shared by everyone in the workspace. Pick them when you create or reinstall a server and INRENT installs them for `root`:
+
+```bash
+ssh root@<server-ip>
+```
+
+Adding a key later does not change existing servers; add it to `~/.ssh/authorized_keys` on the server, or reinstall.
+
+## Power, reinstall and delete
+
+From the server page you can **start**, **shut down**, **restart** and **force off** a server.
+
+- **Reinstall** wipes the disk and installs a fresh image, with a new root password and the SSH keys you pick. The IP address stays the same.
+- **Delete** removes the server with its disk, snapshots and backups. This cannot be undone. Its IP address is not reused for another customer straight away.
+- **Rename** changes the name shown in the console.
+
+## Browser console
+
+**Console** on the server page opens a terminal in the browser, with no SSH client needed. It works even when the network or SSH on the server is broken.
+
+- **Text** is the server's serial console. Log in as `root` with the root password.
+- **Screen** shows the server's display and takes keyboard and mouse input.
+
+Console sessions are short-lived and tied to your signed-in account.
+
+### Reset the root password
+
+**Reset root password** on the server page sets a new random password for `root` and shows it once. The server must be running and its image must include the QEMU guest agent; if it does not, the reset fails with a message and nothing is changed. Whether SSH accepts passwords depends on the image; the browser console always does.
+
+## Firewall
+
+The **Networking** tab lists the server's inbound rules. Inbound traffic is dropped unless a rule allows it; outbound traffic is always allowed. New servers allow SSH (22), HTTP (80), HTTPS (443) and ping.
+
+## Snapshots and backups
+
+The **Backups & snapshots** tab has two kinds of copies:
+
+| | Snapshots | Backups |
+| --- | --- | --- |
+| Taken | When you click **Take snapshot** | Daily, once turned on; you can also take one now |
+| Kept | Up to 3 per server | The newest 7 |
+| Stored | On the same machine as the server | On separate backup storage |
+| Price | Free | A surcharge on the server price, shown before you turn them on |
+
+Restoring a snapshot rolls the disk back and restarts the server. Restoring a backup powers the server off and replaces its disk. In both cases everything written since the copy is lost.
+
+> [!TIP]
+> Snapshots are for rolling back a risky change. They are not a replacement for backups, and neither replaces your own copies of data you cannot lose.
+
+## Resize
+
+The **Resize** tab moves a server to another size of the same CPU type. Shut the server down first. CPU and memory change; the disk grows and can never shrink. The new price applies from the moment you resize.
+
+## Billing
+
+- A server is billed by the hour from your wallet: its monthly price divided by 730. In a calendar month (UTC) it is never charged more than its monthly price.
+- Billing starts when the server first runs. A server that fails to provision costs nothing.
+- Running, shut-down and reinstalling servers are billed, because their resources stay reserved. Delete a server to stop paying for it; the last started hour is charged.
+- Backups add their surcharge to the server price.
+- Cloud VPS charges appear next to AI usage on the **Billing** page.
+
+If your balance falls below zero by more than about one day of server charges, your servers are suspended: they are powered off and their disks are kept. Add credits and they start again automatically, usually within ten minutes. See [Billing & credits](/docs/billing).
+
+## Your responsibilities
+
+You have full root access. You are responsible for what runs on your servers, the data on them and their security: keep software updated, protect passwords and keys, and keep firewall rules tight. Use is subject to the [Acceptable Use Policy](/acceptable-use).

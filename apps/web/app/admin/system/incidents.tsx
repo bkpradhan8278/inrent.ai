@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { createIncidentAction, updateIncidentAction } from "../actions";
 
-const COMPONENTS = ["api", "gateway", "models", "billing", "dashboard", "docs"];
+const COMPONENTS = ["api", "gateway", "models", "billing", "vps", "dashboard", "docs"];
 type Impact = "NONE" | "MINOR" | "MAJOR" | "CRITICAL";
 type Status = "INVESTIGATING" | "IDENTIFIED" | "MONITORING" | "RESOLVED";
 

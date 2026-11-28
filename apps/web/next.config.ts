@@ -78,7 +78,8 @@ const nextConfig: NextConfig = {
   },
   async redirects() {
     return [
-      { source: "/api", destination: "/docs/api-reference", permanent: false },
+      // Marketing shortcut only: on the docs host, /api is the "API overview" page (/docs/api).
+      { source: "/api", missing: [{ type: "host", value: "docs\\..*" }], destination: "/docs/api-reference", permanent: false },
       { source: "/faq", destination: "/support#faq", permanent: false },
       { source: "/login", destination: "/sign-in", permanent: false },
       { source: "/signup", destination: "/sign-up", permanent: false },

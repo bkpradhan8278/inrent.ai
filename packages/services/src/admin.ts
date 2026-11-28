@@ -403,7 +403,7 @@ export async function computeFinOpsAlerts(): Promise<FinOpsAlert[]> {
 
 // ── Incidents (status page) ──────────────────────────────────────────────────
 
-const STATUS_COMPONENTS = ["api", "gateway", "models", "billing", "dashboard", "docs"];
+const STATUS_COMPONENTS = ["api", "gateway", "models", "billing", "vps", "dashboard", "docs"];
 
 export async function createIncident(adminId: string, input: { title: string; body: string; impact: "NONE" | "MINOR" | "MAJOR" | "CRITICAL"; components: string[] }) {
   await requireAdminPermission(adminId, "incidents:write");

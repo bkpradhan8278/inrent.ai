@@ -1,9 +1,9 @@
 /** Public site configuration. Endpoints come from the environment, never hard-coded in UI. */
 export const site = {
   name: "INRENT",
-  tagline: "One API. Every AI model.",
+  tagline: "One cloud for AI and servers.",
   description:
-    "INRENT is a developer-first AI API platform: one OpenAI-compatible API for leading AI models, with unified billing, routing, observability and infrastructure.",
+    "INRENT is one cloud for AI and servers: an OpenAI-compatible API for leading AI models and KVM Linux servers (Cloud VPS) on one account and one wallet, with routing, billing and observability built in.",
   url: process.env.NEXT_PUBLIC_APP_URL ?? "https://inrent.ai",
   apiBaseUrl: process.env.NEXT_PUBLIC_API_BASE_URL ?? "https://api.inrent.ai/v1",
   statusUrl: "/status",
@@ -17,14 +17,14 @@ export type NavLink = { label: string; href: string; description?: string; badge
 
 export const mainNav: Array<NavLink | { label: string; items: NavLink[] }> = [
   {
-    // Every product on one account; the badge marks what isn't live yet.
+    // Every product on one account; the "Soon" badge marks what isn't live yet (only GPU Cloud).
     label: "Products",
     items: [
       { label: "AI API", href: "/solutions/unified-ai-api", description: "One OpenAI-compatible API for every model." },
       { label: "Models", href: "/models", description: "Browse the catalog, prices and providers." },
       { label: "Playground", href: "/playground", description: "Try any model in your browser." },
-      { label: "Cloud VPS", href: "/vps", description: "Linux servers with root access.", badge: "Soon" },
-      { label: "GPU Cloud", href: "/gpu", description: "GPUs for training and inference.", badge: "Soon" },
+      { label: "Cloud VPS", href: "/vps", description: "KVM Linux servers with root access, billed hourly." },
+      { label: "GPU Cloud", href: "/gpu", description: "GPUs for training and inference. Waitlist open.", badge: "Soon" },
       { label: "MCP & agents", href: "/mcp", description: "Connect models to tools, with approvals.", brand: "mcp" },
     ],
   },
@@ -61,7 +61,7 @@ export const footerNav: Array<{ title: string; links: NavLink[] }> = [
       { label: "API", href: "/docs/api-reference" },
       { label: "Models", href: "/models" },
       { label: "Playground", href: "/playground" },
-      { label: "Cloud VPS", href: "/vps", badge: "Soon" },
+      { label: "Cloud VPS", href: "/vps" },
       { label: "GPU Cloud", href: "/gpu", badge: "Soon" },
       { label: "MCP", href: "/mcp" },
       { label: "Agents", href: "/agents", badge: "Preview" },

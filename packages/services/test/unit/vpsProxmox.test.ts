@@ -25,6 +25,12 @@ const TOKEN = "inrent@pve!control=0b1e5c8a-77aa-4f1c-9d2e-3a4b5c6d7e8f";
 let calls: Call[] = [];
 let failTask: string | null = null;
 let rejectPath: RegExp | null = null;
+/** VMs whose guest agent does not answer (an image without qemu-guest-agent). */
+/** VMs whose guest agent does not answer (still booting, or not installed in the image). */
+const noAgent = new Set<number>();
+/** VMs with no guest agent device in their configuration. */
+const agentOff = new Set<number>();
+const passwords = new Map<string, string>();
 const vms = new Map<
   number,
   {
@@ -149,7 +155,18 @@ beforeAll(async () => {
           return send(200, null);
         }
         if (rest === "/firewall/options") return send(200, null);
-        if (rest === "/vncproxy") return send(200, { ticket: "PVEVNC:ABC", port: "5901" });
+        if (rest === "/vncproxy")
+          return send(200, {
+            ticket: "PVEVNC:ABC",
+            port: "5901",
+            ...(call.form.get("generate-password") === "1" ? { password: "Xy7!kQ2z" } : {}),
+          });
+        if (rest === "/agent/set-user-password" && call.method === "POST") {
+          if (agentOff.has(id)) return send(500, { agent: "No QEMU guest agent configured" });
+          if (noAgent.has(id)) return send(500, { agent: "QEMU guest agent is not running" });
+          passwords.set(`${id}:${call.form.get("username")}`, call.form.get("password")!);
+          return send(200, null);
+        }
         if (rest === "" && call.method === "DELETE")
           return (vms.delete(id), send(200, upid("qmdestroy", id)));
       }
@@ -177,6 +194,9 @@ beforeEach(() => {
   failTask = null;
   rejectPath = null;
   vms.clear();
+  noAgent.clear();
+  agentOff.clear();
+  passwords.clear();
 });
 
 const node = (overrides: Partial<NodeRecord> = {}): NodeRecord => ({
@@ -429,10 +449,60 @@ describe("ProxmoxDriver", () => {
     ).toBe("120G");
   });
 
-  it("opens a VNC proxy ticket for the console", async () => {
+  it("opens a graphical console with a generated one-time VNC password", async () => {
     const d = new ProxmoxDriver(node());
     const { ref } = await d.createVm(spec);
-    const access = await d.console(ref);
-    expect(access).toMatchObject({ kind: "vnc", port: 5901, ticket: "PVEVNC:ABC" });
+    calls = [];
+    const vnc = await d.vncConsole(ref);
+    const proxy = calls.find((c) => c.path.endsWith("/vncproxy"))!;
+    expect(proxy.form.get("websocket")).toBe("1");
+    expect(proxy.form.get("generate-password")).toBe("1");
+    expect(vnc).toEqual({
+      kind: "proxmox-vnc",
+      url: `${base.replace("http:", "ws:")}/api2/json/nodes/pve1/qemu/${ref}/vncwebsocket?port=5901&vncticket=PVEVNC%3AABC`,
+      headers: { authorization: `PVEAPIToken=${TOKEN}` },
+      tlsFingerprint: undefined,
+      password: "Xy7!kQ2z",
+    });
+  });
+
+  it("sets a user's password through the guest agent", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    await d.setPassword(ref, "root", "N3w-Pass+word");
+    expect(passwords.get(`${ref}:root`)).toBe("N3w-Pass+word");
+    const call = calls.find((c) => c.path.endsWith("/agent/set-user-password"))!;
+    expect(call.method).toBe("POST");
+    expect(call.form.get("username")).toBe("root");
+  });
+
+  it("retries when the guest agent does not answer yet, as right after a start or restart", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    noAgent.add(Number(ref));
+    const err = await d.setPassword(ref, "root", "N3w-Pass+word").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DriverError);
+    expect((err as DriverError).retryable).toBe(true);
+    expect((err as DriverError).message).toMatch(/did not answer/);
+    expect((err as DriverError).message).toMatch(/just started/);
+    // Not a reason to wipe the disk: a booting server is the common case.
+    expect((err as DriverError).message).not.toMatch(/reinstall/i);
+    expect((err as DriverError).message).not.toContain("N3w-Pass+word");
+    // Once the system has booted, the same call works.
+    noAgent.delete(Number(ref));
+    await d.setPassword(ref, "root", "N3w-Pass+word");
+    expect(passwords.get(`${ref}:root`)).toBe("N3w-Pass+word");
+  });
+
+  it("explains, without retrying, that a server with no guest agent device cannot have its password reset", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    agentOff.add(Number(ref));
+    const err = await d.setPassword(ref, "root", "N3w-Pass+word").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DriverError);
+    expect((err as DriverError).retryable).toBe(false);
+    expect((err as DriverError).message).toMatch(/no QEMU guest agent/);
+    expect((err as DriverError).message).toMatch(/passwd/);
+    expect((err as DriverError).message).not.toContain("N3w-Pass+word");
   });
 });

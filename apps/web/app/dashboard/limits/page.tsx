@@ -76,6 +76,7 @@ export default async function LimitsPage() {
             When the cap is reached, requests fail with <code className="font-mono">402 organization_budget_exceeded</code> until the next month or until the cap is raised. Low balance alerts:{" "}
             {ws.org.lowBalanceThresholdNano !== null ? <span className="font-mono text-fg">${usd(ws.org.lowBalanceThresholdNano)}</span> : "off"}.
           </p>
+          <p className="mt-2 text-[12.5px] text-fg-subtle">This cap counts AI API usage. Cloud VPS servers are billed separately from the same wallet, and each is capped at its monthly price.</p>
         </Section>
       </div>
 

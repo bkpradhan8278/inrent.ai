@@ -60,6 +60,10 @@ console.log(completion.choices[0].message.content);
 > [!TIP]
 > New here? Follow the [Quickstart](/docs/quickstart) — it takes under five minutes.
 
+## Cloud VPS
+
+The same account and wallet also run **Cloud VPS**: KVM Linux servers with root access on INRENT hardware, billed by the hour. Create servers, use the browser console, and manage firewall rules, snapshots, backups and resizing from the console or the API. See the [Cloud VPS guide](/docs/cloud-vps).
+
 ## Availability, honestly
 
 Every model in the [catalog](/models) shows one of three states:

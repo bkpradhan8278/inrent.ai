@@ -1,6 +1,6 @@
 import { ImageResponse } from "next/og";
 
-export const alt = "INRENT — One API. Every AI model.";
+export const alt = "INRENT — One cloud for AI and servers.";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -33,10 +33,10 @@ export default function OpengraphImage() {
           <div style={{ fontSize: 30, letterSpacing: 8, fontWeight: 700 }}>INRENT</div>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <div style={{ fontSize: 88, fontWeight: 700, letterSpacing: -3, lineHeight: 1 }}>One API.</div>
-          <div style={{ fontSize: 88, fontWeight: 700, letterSpacing: -3, lineHeight: 1, color: "#5cebc0" }}>Every AI model.</div>
+          <div style={{ fontSize: 88, fontWeight: 700, letterSpacing: -3, lineHeight: 1 }}>One cloud</div>
+          <div style={{ fontSize: 88, fontWeight: 700, letterSpacing: -3, lineHeight: 1, color: "#5cebc0" }}>for AI and servers.</div>
         </div>
-        <div style={{ fontSize: 26, color: "#a3aab7" }}>Unified AI API · routing & fallback · billing · observability · GPU Cloud coming</div>
+        <div style={{ fontSize: 26, color: "#a3aab7" }}>AI API · Cloud VPS · one wallet · routing & observability · GPU Cloud coming soon</div>
       </div>
     ),
     size,

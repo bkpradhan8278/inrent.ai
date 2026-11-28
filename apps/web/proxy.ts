@@ -48,7 +48,8 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Everything except API routes, Next internals and static files (by extension, so dotted page paths
-  // such as /dashboard/logs/a.b still go through the proxy).
-  matcher: ["/((?!api(?:/|$)|_next/|__nextjs|.*\\.(?:png|jpe?g|gif|svg|ico|webp|avif|txt|xml|webmanifest|woff2?|map)$).*)"],
+  // Everything except API routes (/api/…), Next internals and static files (by extension, so dotted
+  // page paths such as /dashboard/logs/a.b still go through the proxy). A bare /api is a page: on the
+  // docs host it is the API overview (/docs/api); elsewhere next.config redirects it first.
+  matcher: ["/((?!api/|_next/|__nextjs|.*\\.(?:png|jpe?g|gif|svg|ico|webp|avif|txt|xml|webmanifest|woff2?|map)$).*)"],
 };

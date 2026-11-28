@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "INRENT",
     short_name: "INRENT",
-    description: "One API. Every AI model.",
+    description: "One cloud for AI and servers: an AI API and Linux servers on one wallet.",
     start_url: "/",
     display: "standalone",
     background_color: "#06070a",

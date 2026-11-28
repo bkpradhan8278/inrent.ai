@@ -33,13 +33,375 @@ const routing = {
   },
 };
 
+// ── Cloud VPS (/v1/compute) ──────────────────────────────────────────────────
+//
+// Every response is wrapped: a single object as { data: … } (plus warning when a one-time root
+// password is included) and a collection as { object: "list", data: […] }. The schemas below declare
+// exactly the fields the gateway returns (apps/gateway/src/routes/compute.ts); a gateway test
+// checks real responses against them.
+
+type VpsErrorCode = "400" | "402" | "403" | "404" | "409" | "429" | "503";
+const vpsErrors = {
+  "400": { description: "Invalid request body or parameter", content: { "application/json": { schema: errorRef } } },
+  "402": { description: "Not enough credits in the wallet", content: { "application/json": { schema: errorRef } } },
+  "403": { description: "Key lacks compute:read / compute:write, or the key's creator is no longer allowed", content: { "application/json": { schema: errorRef } } },
+  "404": { description: "Not found in your organization", content: { "application/json": { schema: errorRef } } },
+  "409": { description: "Another operation is running, or the server is in the wrong state", content: { "application/json": { schema: errorRef } } },
+  "429": { description: "Rate limit exceeded (see retry-after)", content: { "application/json": { schema: errorRef } } },
+  "503": { description: "No capacity or free public IPv4 address in the region", content: { "application/json": { schema: errorRef } } },
+} as const;
+const vpsErr = (...codes: VpsErrorCode[]) => Object.fromEntries(codes.map((c) => [c, vpsErrors[c]])) as Partial<Record<VpsErrorCode, { description: string }>>;
+/** 403 for operations that add charges: also refused for keys with a spend limit (key_spend_limit_not_supported). */
+const chargeable403 = {
+  "403": {
+    description: "Key lacks compute:write, the key's creator is no longer allowed, or the key has a spend limit (key_spend_limit_not_supported)",
+    content: { "application/json": { schema: errorRef } },
+  },
+} as const;
+const VPS = ["Cloud VPS"] as const;
+const serverId = { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } } as const;
+const snapshotId = { name: "sid", in: "path", required: true, schema: { type: "string", format: "uuid" } } as const;
+const jsonBody = <T extends Record<string, unknown>>(schema: T) => ({ required: true, content: { "application/json": { schema } } }) as const;
+const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+const json = (description: string, schema: Record<string, unknown>) => ({ description, content: { "application/json": { schema } } });
+/** A response whose body is the named component schema (a { data: … } envelope). */
+const one = (description: string, schema: string) => json(description, ref(schema));
+/** { object: "list", data: [<item>] } */
+const many = (description: string, item: string) =>
+  json(description, { type: "object", required: ["object", "data"], additionalProperties: false, properties: { object: { const: "list" }, data: { type: "array", items: ref(item) } } });
+
+const computePaths = {
+  "/compute/regions": {
+    get: { tags: VPS, operationId: "listComputeRegions", summary: "List regions (compute:read)", description: "Enabled regions and what can be ordered there right now. available_plans is empty when the region has no free capacity or public IPv4 addresses.", responses: { "200": many("Regions", "Region"), ...vpsErr("403", "429") } },
+  },
+  "/compute/images": {
+    get: { tags: VPS, operationId: "listComputeImages", summary: "List operating system images (compute:read)", responses: { "200": many("Images", "Image"), ...vpsErr("403", "429") } },
+  },
+  "/compute/plans": {
+    get: { tags: VPS, operationId: "listComputePlans", summary: "List plans and prices (compute:read)", description: "Plans with on_sale=false have no price yet and cannot be ordered.", responses: { "200": many("Plans", "Plan"), ...vpsErr("403", "429") } },
+  },
+  "/compute/servers": {
+    get: { tags: VPS, operationId: "listServers", summary: "List servers (compute:read)", responses: { "200": many("Servers", "Server"), ...vpsErr("403", "429") } },
+    post: {
+      tags: VPS,
+      operationId: "createServer",
+      summary: "Create a server (compute:write)",
+      description:
+        "Paid hourly from the organization's wallet, which must hold at least one day of use. Returns 201 while the server is still provisioning: poll GET /compute/servers/{id} until status is running. root_password is in this response only. Keys with a spend limit are refused (403 key_spend_limit_not_supported): a key's spend limit applies to AI requests only and cannot cap server charges.",
+      requestBody: jsonBody(ref("ServerCreateRequest")),
+      responses: { "201": one("Created (provisioning), with the one-time root_password", "ServerCreatedResponse"), ...vpsErr("400", "402"), ...chargeable403, ...vpsErr("409", "429", "503") },
+    },
+  },
+  "/compute/servers/{id}": {
+    get: { tags: VPS, operationId: "getServer", summary: "Retrieve a server (compute:read)", parameters: [serverId], responses: { "200": one("Server", "ServerResponse"), ...vpsErr("403", "404", "429") } },
+    patch: {
+      tags: VPS,
+      operationId: "renameServer",
+      summary: "Rename a server (compute:write)",
+      description: "Changes the name shown in the console and the API. The hostname inside the server is not changed.",
+      parameters: [serverId],
+      requestBody: jsonBody({ type: "object", required: ["name"], properties: { name: { type: "string", description: "Lowercase letters, digits and hyphens, 1-63 characters" } } }),
+      responses: { "200": one("Renamed", "ServerResponse"), ...vpsErr("400", "403", "404", "409", "429") },
+    },
+    delete: { tags: VPS, operationId: "deleteServer", summary: "Delete a server (compute:write)", description: "Charges the hours used so far, then destroys the server, its disk and its snapshots. This cannot be undone.", parameters: [serverId], responses: { "202": one("Deleting", "StatusResponse"), ...vpsErr("403", "404", "409", "429") } },
+  },
+  "/compute/servers/{id}/actions": {
+    get: { tags: VPS, operationId: "listServerActions", summary: "Recent operations on a server (compute:read)", parameters: [serverId], responses: { "200": many("The 20 most recent operations", "ServerOperation"), ...vpsErr("403", "404", "429") } },
+    post: {
+      tags: VPS,
+      operationId: "serverAction",
+      summary: "Power and reinstall actions (compute:write)",
+      description: "start, stop (graceful shutdown), reboot, force_stop, or reinstall with an image. Reinstall erases the disk and its snapshots and returns a new one-time root_password. Actions are queued: 202 means accepted.",
+      parameters: [serverId],
+      requestBody: jsonBody(ref("ServerAction")),
+      responses: { "202": one("Queued", "QueuedActionResponse"), ...vpsErr("400", "403", "404", "409", "429", "503") },
+    },
+  },
+  "/compute/servers/{id}/actions/{action_id}": {
+    get: {
+      tags: VPS,
+      operationId: "getServerAction",
+      summary: "Status of one operation (compute:read)",
+      parameters: [serverId, { name: "action_id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+      responses: { "200": one("queued, running, done or failed", "ServerOperationStatusResponse"), ...vpsErr("403", "404", "429") },
+    },
+  },
+  "/compute/servers/{id}/metrics": {
+    get: {
+      tags: VPS,
+      operationId: "getServerMetrics",
+      summary: "CPU, memory, disk and network metrics (compute:read)",
+      parameters: [serverId, { name: "range", in: "query", schema: { type: "string", enum: ["1h", "6h", "24h", "7d"], default: "1h" } }],
+      responses: { "200": one("Averaged points, at most about 180 per range", "ServerMetricsResponse"), ...vpsErr("400", "403", "404", "429") },
+    },
+  },
+  "/compute/servers/{id}/firewall": {
+    get: { tags: VPS, operationId: "getServerFirewall", summary: "Get the inbound firewall (compute:read)", parameters: [serverId], responses: { "200": one("Firewall", "FirewallResponse"), ...vpsErr("403", "404", "429") } },
+    put: {
+      tags: VPS,
+      operationId: "setServerFirewall",
+      summary: "Replace the inbound firewall (compute:write)",
+      description: "Replaces the whole allow-list (up to 50 rules). With enabled=true, inbound traffic that no rule allows is dropped. Outbound traffic is always allowed.",
+      parameters: [serverId],
+      requestBody: jsonBody(ref("FirewallRequest")),
+      responses: { "200": one("Saved", "FirewallResponse"), ...vpsErr("400", "403", "404", "409", "429") },
+    },
+  },
+  "/compute/servers/{id}/snapshots": {
+    get: { tags: VPS, operationId: "listServerSnapshots", summary: "List snapshots and backups (compute:read)", parameters: [serverId], responses: { "200": many("Snapshots and backups, newest first", "Snapshot"), ...vpsErr("403", "404", "429") } },
+    post: {
+      tags: VPS,
+      operationId: "createServerSnapshot",
+      summary: "Take a snapshot (compute:write)",
+      description: "Up to 3 snapshots per server. Snapshots live with the server's disk, so a reinstall deletes them.",
+      parameters: [serverId],
+      requestBody: jsonBody({ type: "object", properties: { name: { type: "string", description: "Up to 60 characters. A dated name is used when omitted." } } }),
+      responses: { "202": one("Creating", "SnapshotAcceptedResponse"), ...vpsErr("403", "404", "409", "429") },
+    },
+  },
+  "/compute/servers/{id}/snapshots/{sid}/restore": {
+    post: { tags: VPS, operationId: "restoreServerSnapshot", summary: "Restore a snapshot or backup (compute:write)", description: "Rolls the disk back. Data written since the snapshot was taken is lost.", parameters: [serverId, snapshotId], responses: { "202": one("Restoring", "StatusResponse"), ...vpsErr("403", "404", "409", "429") } },
+  },
+  "/compute/servers/{id}/snapshots/{sid}": {
+    delete: { tags: VPS, operationId: "deleteServerSnapshot", summary: "Delete a snapshot or backup (compute:write)", parameters: [serverId, snapshotId], responses: { "202": one("Deleting", "StatusResponse"), ...vpsErr("403", "404", "409", "429") } },
+  },
+  "/compute/servers/{id}/backups": {
+    put: {
+      tags: VPS,
+      operationId: "setServerBackups",
+      summary: "Turn daily backups on or off (compute:write)",
+      description: "Backups add a surcharge to the server price from now on. The response shows the new monthly price. Keys with a spend limit cannot turn backups on (403 key_spend_limit_not_supported); they can turn them off.",
+      parameters: [serverId],
+      requestBody: jsonBody({ type: "object", required: ["enabled"], properties: { enabled: { type: "boolean" } } }),
+      responses: { "200": one("Saved", "BackupsResponse"), ...vpsErr("400"), ...chargeable403, ...vpsErr("404", "429") },
+    },
+    post: { tags: VPS, operationId: "backupServerNow", summary: "Take a backup now (compute:write)", description: "Backups must be turned on. One manual backup per hour.", parameters: [serverId], responses: { "202": one("Creating", "SnapshotAcceptedResponse"), ...vpsErr("403", "404", "409", "429") } },
+  },
+  "/compute/servers/{id}/resize": {
+    get: { tags: VPS, operationId: "listServerResizeOptions", summary: "Plans this server can move to (compute:read)", parameters: [serverId], responses: { "200": many("Plans with the same CPU type and no smaller disk", "ResizeOption"), ...vpsErr("403", "404", "429") } },
+    post: {
+      tags: VPS,
+      operationId: "resizeServer",
+      summary: "Resize a stopped server (compute:write)",
+      description: "The server must be stopped, and stays stopped afterwards. CPU and memory change; the disk only grows. The new price applies from now. Keys with a spend limit are refused (403 key_spend_limit_not_supported).",
+      parameters: [serverId],
+      requestBody: jsonBody({ type: "object", required: ["plan"], properties: { plan: { type: "string", description: "Plan slug from GET /compute/servers/{id}/resize" } } }),
+      responses: { "202": one("Queued", "QueuedActionResponse"), ...vpsErr("400"), ...chargeable403, ...vpsErr("404", "409", "429", "503") },
+    },
+  },
+  "/compute/ssh-keys": {
+    get: { tags: VPS, operationId: "listSshKeys", summary: "List SSH keys (compute:read)", responses: { "200": many("SSH keys (fingerprints, not key material)", "SshKey"), ...vpsErr("403", "429") } },
+    post: {
+      tags: VPS,
+      operationId: "addSshKey",
+      summary: "Add an SSH public key (compute:write)",
+      requestBody: jsonBody({ type: "object", required: ["public_key"], properties: { name: { type: "string" }, public_key: { type: "string", description: "OpenSSH public key line, e.g. the contents of ~/.ssh/id_ed25519.pub" } } }),
+      responses: { "201": one("Added", "SshKeyCreatedResponse"), ...vpsErr("400", "403", "409", "429") },
+    },
+  },
+  "/compute/ssh-keys/{id}": {
+    delete: {
+      tags: VPS,
+      operationId: "deleteSshKey",
+      summary: "Delete an SSH key (compute:write)",
+      description: "Servers that already have the key installed keep it.",
+      parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+      responses: { "200": one("Deleted", "SshKeyDeletedResponse"), ...vpsErr("403", "404", "429") },
+    },
+  },
+} as const;
+
+const str = { type: "string" } as const;
+const nullableStr = { type: ["string", "null"] } as const;
+const int = { type: "integer" } as const;
+const bool = { type: "boolean" } as const;
+const dateTime = { type: "string", format: "date-time" } as const;
+const uuid = { type: "string", format: "uuid" } as const;
+const usdAmount = (description: string) => ({ type: ["string", "null"], description }) as const;
+/** A closed object: the gateway always returns every listed field (values may be null) and nothing else. */
+const obj = <P extends Record<string, unknown>>(properties: P) => ({ type: "object", required: Object.keys(properties), additionalProperties: false, properties }) as const;
+/** The { data: … } envelope, plus optional siblings such as warning. */
+const wrapped = (data: Record<string, unknown>, siblings: Record<string, unknown> = {}) => ({ type: "object", required: ["data"], additionalProperties: false, properties: { data, ...siblings } }) as const;
+const warning = { warning: { type: "string", description: "Present when the response contains a one-time root password" } };
+const jobStatus = { type: "string", enum: ["queued", "running", "done", "failed"] } as const;
+
+const serverFields = {
+  id: uuid,
+  name: str,
+  hostname: str,
+  status: { type: "string", enum: ["provisioning", "running", "stopped", "reinstalling", "suspended", "error", "deleting", "deleted"] },
+  pending_action: { type: ["string", "null"], description: "Operation queued or running, e.g. instance.power; null when idle" },
+  category: { type: "string", enum: ["shared", "dedicated"] },
+  vcpu: int,
+  memory_mb: int,
+  disk_gb: int,
+  bandwidth_gb: int,
+  ipv4: nullableStr,
+  region: obj({ slug: str, name: str, city: str }),
+  image: obj({ slug: str, name: str, family: str, default_user: str }),
+  plan: { type: ["object", "null"], required: ["slug", "name"], additionalProperties: false, properties: { slug: str, name: str } },
+  firewall_enabled: bool,
+  backups_enabled: bool,
+  price: obj({
+    currency: { const: "USD" },
+    monthly_usd: usdAmount("Monthly price including backups"),
+    hourly_usd: usdAmount("Hourly rate charged to the wallet"),
+    plan_monthly_usd: usdAmount("Plan price fixed at order time"),
+  }),
+  suspended_reason: nullableStr,
+  last_error: nullableStr,
+  simulated: { type: "boolean", description: "True in simulated test regions, where no real machine exists" },
+  created_at: dateTime,
+  billed_through: dateTime,
+} as const;
+
+const ruleFields = {
+  protocol: { type: "string", enum: ["tcp", "udp", "icmp", "any"] },
+  port_range: { type: "string", description: "tcp/udp only: 22 or 8000-8100" },
+  source_cidr: { type: "string", description: "IPv4 address or range. Default 0.0.0.0/0" },
+  note: { type: "string", maxLength: 60 },
+} as const;
+
+const computeSchemas = {
+  // Collection items
+  Region: obj({
+    slug: str,
+    name: str,
+    city: str,
+    country: str,
+    simulated: bool,
+    available: { type: "boolean", description: "False when no plan can be ordered here right now" },
+    available_plans: { type: "array", items: str, description: "Plan slugs that can be ordered here right now" },
+    images: { type: "array", items: str, description: "Image slugs available here" },
+  }),
+  Image: obj({ slug: str, name: str, family: str, version: str, min_disk_gb: int, default_user: str }),
+  Plan: obj({
+    slug: str,
+    name: str,
+    category: { type: "string", enum: ["shared", "dedicated"] },
+    vcpu: int,
+    memory_mb: int,
+    disk_gb: int,
+    bandwidth_gb: int,
+    description: { type: "string", description: "Short description; may be empty" },
+    on_sale: { type: "boolean", description: "False when the plan has no price yet and cannot be ordered" },
+    price: obj({ currency: { const: "USD" }, monthly_usd: usdAmount("null when not on sale"), hourly_usd: usdAmount("null when not on sale") }),
+  }),
+  Server: obj(serverFields),
+  ServerOperation: obj({
+    id: uuid,
+    kind: { type: "string", description: "e.g. instance.provision, instance.power, instance.reinstall" },
+    type: { type: ["string", "null"], description: "The power action (start, stop, reboot, force_stop) for instance.power; null otherwise" },
+    status: jobStatus,
+    attempts: int,
+    error: nullableStr,
+    created_at: dateTime,
+    finished_at: { type: ["string", "null"], format: "date-time" },
+  }),
+  Snapshot: obj({
+    id: uuid,
+    kind: { type: "string", enum: ["snapshot", "backup"] },
+    name: str,
+    status: { type: "string", enum: ["creating", "ready", "restoring", "deleting", "error"] },
+    size_gb: { type: "number", description: "0 until the copy is finished" },
+    automatic: bool,
+    created_at: dateTime,
+  }),
+  ResizeOption: obj({
+    slug: str,
+    name: str,
+    vcpu: int,
+    memory_mb: int,
+    disk_gb: int,
+    bandwidth_gb: int,
+    price: obj({ currency: { const: "USD" }, monthly_usd: str, hourly_usd: str }),
+  }),
+  SshKey: obj({
+    id: uuid,
+    name: str,
+    fingerprint: { type: "string", description: "SHA256:…" },
+    type: { type: "string", description: "e.g. ssh-ed25519" },
+    servers: { type: "integer", description: "Servers the key is installed on" },
+    created_at: dateTime,
+  }),
+  FirewallRule: obj({ id: uuid, ...ruleFields, port_range: nullableStr, note: nullableStr }),
+
+  // Response envelopes
+  ServerResponse: wrapped(ref("Server")),
+  ServerCreatedResponse: wrapped(obj({ ...serverFields, root_password: { type: "string", description: "Shown once. Store it now." } }), warning),
+  QueuedActionResponse: wrapped(
+    {
+      type: "object",
+      required: ["type", "status", "server"],
+      additionalProperties: false,
+      properties: {
+        type: { type: "string", enum: ["start", "stop", "reboot", "force_stop", "reinstall", "resize"] },
+        status: { const: "queued" },
+        root_password: { type: "string", description: "reinstall only. Shown once. Store it now." },
+        server: ref("Server"),
+      },
+    },
+    warning,
+  ),
+  ServerOperationStatusResponse: wrapped(obj({ id: uuid, kind: str, status: jobStatus, attempts: int, max_attempts: int, error: nullableStr })),
+  ServerMetricsResponse: wrapped(
+    obj({
+      range: { type: "string", enum: ["1h", "6h", "24h", "7d"] },
+      simulated: bool,
+      units: obj({ cpu: { const: "percent" }, memory: { const: "percent" }, disk: { const: "percent" }, network_in: { const: "kbps" }, network_out: { const: "kbps" } }),
+      points: { type: "array", items: obj({ t: dateTime, cpu: { type: "number" }, memory: { type: "number" }, disk: { type: "number" }, network_in: { type: "number" }, network_out: { type: "number" } }) },
+    }),
+  ),
+  FirewallResponse: wrapped(obj({ enabled: bool, rules: { type: "array", items: ref("FirewallRule") } })),
+  SnapshotAcceptedResponse: wrapped(obj({ id: uuid, kind: { type: "string", enum: ["snapshot", "backup"] }, status: { const: "creating" } })),
+  BackupsResponse: wrapped(obj({ enabled: bool, price: obj({ currency: { const: "USD" }, monthly_usd: usdAmount("New monthly price of the server") }) })),
+  StatusResponse: wrapped(obj({ id: uuid, status: { type: "string", enum: ["deleting", "restoring"] } })),
+  SshKeyCreatedResponse: wrapped(obj({ id: uuid, name: str, fingerprint: str })),
+  SshKeyDeletedResponse: wrapped(obj({ id: uuid, deleted: { const: true } })),
+
+  // Request bodies
+  ServerCreateRequest: {
+    type: "object",
+    required: ["name", "region", "image", "plan"],
+    properties: {
+      name: { type: "string", description: "Lowercase letters, digits and hyphens, 1-63 characters. Also used as the hostname." },
+      region: { type: "string", description: "Region slug from GET /compute/regions" },
+      image: { type: "string", description: "Image slug from GET /compute/images" },
+      plan: { type: "string", description: "Plan slug from GET /compute/plans" },
+      ssh_keys: { type: "array", items: { type: "string" }, description: "SSH key ids or SHA256 fingerprints from GET /compute/ssh-keys" },
+    },
+  },
+  ServerAction: {
+    type: "object",
+    required: ["type"],
+    properties: {
+      type: { type: "string", enum: ["start", "stop", "reboot", "force_stop", "reinstall"] },
+      image: { type: "string", description: "reinstall only (required): image slug" },
+      ssh_keys: { type: "array", items: { type: "string" }, description: "reinstall only: SSH key ids or fingerprints to install" },
+    },
+  },
+  FirewallRequest: {
+    type: "object",
+    required: ["enabled", "rules"],
+    properties: {
+      enabled: { type: "boolean" },
+      rules: {
+        type: "array",
+        maxItems: 50,
+        description: "Each rule: protocol (tcp, udp, icmp, any), port_range (tcp/udp: 22 or 8000-8100), source_cidr (IPv4 address or range, default 0.0.0.0/0), note",
+        items: { type: "object", required: ["protocol"], additionalProperties: false, properties: ruleFields },
+      },
+    },
+  },
+} as const;
+
 export const OPENAPI_SPEC = {
   openapi: "3.1.0",
   info: {
     title: "INRENT API",
     version: "1.0.0",
     description:
-      "One API for every AI model. OpenAI-compatible: point any OpenAI SDK at the INRENT base URL and use your INRENT API key.",
+      "One API for every AI model, plus Cloud VPS management. The AI endpoints are OpenAI-compatible: point any OpenAI SDK at the INRENT base URL and use your INRENT API key.",
     contact: { name: "INRENT", url: "https://inrent.ai/support" },
   },
   servers: [{ url: "https://api.inrent.ai/v1", description: "Production" }],
@@ -50,6 +412,11 @@ export const OPENAPI_SPEC = {
     { name: "Images" },
     { name: "Models", description: "Model discovery (no key required)" },
     { name: "Management", description: "Keys, usage and logs — requires keys with management permissions" },
+    {
+      name: "Cloud VPS",
+      description:
+        "Servers, firewalls, snapshots, backups and SSH keys. Needs compute:read or compute:write. Requests act as the person who created the key. Servers belong to the organization, not the key's project, and are billed hourly to the organization wallet: a key's spend limit, model allowlist and project budget apply to AI requests only, so keys with a spend limit cannot order, resize or turn on backups.",
+    },
   ],
   paths: {
     "/chat/completions": {
@@ -150,7 +517,7 @@ export const OPENAPI_SPEC = {
         tags: ["Management"],
         operationId: "createKey",
         summary: "Create an API key (keys:write)",
-        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["name"], properties: { name: { type: "string" }, environment: { type: "string", enum: ["development", "staging", "production"] }, project_id: { type: "string", format: "uuid" }, permissions: { type: "array", items: { type: "string" } }, allowed_models: { type: "array", items: { type: "string" } }, spend_limit_usd: { type: "string" }, rpm_limit: { type: "integer" }, expires_at: { type: "string", format: "date-time" } } } } } },
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["name"], properties: { name: { type: "string" }, environment: { type: "string", enum: ["development", "staging", "production"] }, project_id: { type: "string", format: "uuid" }, permissions: { type: "array", items: { type: "string", enum: ["inference", "keys:read", "keys:write", "usage:read", "logs:read"] }, description: "compute:read and compute:write cannot be granted here: create Cloud VPS keys in the console" }, allowed_models: { type: "array", items: { type: "string" } }, spend_limit_usd: { type: "string" }, rpm_limit: { type: "integer" }, expires_at: { type: "string", format: "date-time" } } } } } },
         responses: { "201": { description: "Created — the secret is returned once" }, "403": errorResponses["403"] },
       },
     },
@@ -166,10 +533,12 @@ export const OPENAPI_SPEC = {
     "/requests/{id}": {
       get: { tags: ["Management"], operationId: "getRequest", summary: "Request detail (logs:read)", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Request" } } },
     },
+    ...computePaths,
   },
   components: {
     securitySchemes: { bearerAuth: { type: "http", scheme: "bearer", description: "INRENT API key: sk-inrent-<env>-…" } },
     schemas: {
+      ...computeSchemas,
       Error: {
         type: "object",
         required: ["error"],

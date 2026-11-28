@@ -200,6 +200,13 @@ export const ERROR_CATALOG: Array<{
   { code: "provider_error", type: "provider_error", status: 502, what: "The upstream provider returned an error.", fix: "Retry, or allow fallbacks so another provider can serve the request." },
   { code: "upstream_timeout", type: "timeout_error", status: 504, what: "The upstream provider did not respond in time.", fix: "Retry with a smaller request or allow fallbacks." },
   { code: "endpoint_not_supported", type: "not_supported_error", status: 501, what: "The endpoint or feature is not available for this model yet.", fix: "Check the model's supported endpoints on its model page." },
+  { code: "key_has_no_user", type: "permission_error", status: 403, what: "Cloud VPS: the key was created by another API key, so there is no person for it to act as.", fix: "Create a key with Cloud VPS permissions in the console under API Keys." },
+  { code: "key_creator_not_member", type: "permission_error", status: 403, what: "Cloud VPS: the person who created the key has left the organization.", fix: "Create a new key." },
+  { code: "key_creator_forbidden", type: "permission_error", status: 403, what: "Cloud VPS: the key's creator no longer has the needed role permission.", fix: "Give that person a role with Cloud VPS access, or use a key created by someone who has it." },
+  { code: "key_spend_limit_not_supported", type: "permission_error", status: 403, what: "Cloud VPS: a key with a spend limit cannot order servers, resize them or turn on backups.", fix: "Use a key without a spend limit for those calls." },
+  { code: "compute_permission_needs_user", type: "invalid_request_error", status: 400, what: "Keys created through the API cannot have Cloud VPS permissions.", fix: "Create the key in the console under API Keys." },
+  { code: "conflict", type: "conflict_error", status: 409, what: "Cloud VPS: the server is busy with another action or in a state that does not allow this one.", fix: "Wait for the current action to finish (GET the server's actions), then retry." },
+  { code: "capacity_unavailable", type: "api_error", status: 503, what: "Cloud VPS: no machine in the region has room for this server right now.", fix: "Try another region or a smaller size, or retry later." },
   { code: "organization_suspended", type: "permission_error", status: 403, what: "The organization is suspended.", fix: "Contact support." },
   { code: "internal_error", type: "api_error", status: 500, what: "Something failed inside INRENT.", fix: "Retry. If it persists, contact support with the request_id." },
 ];

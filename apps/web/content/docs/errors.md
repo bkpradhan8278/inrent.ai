@@ -45,6 +45,20 @@ Always log `request_id`. Support can trace any request with it.
 | 504 | `upstream_timeout` | The provider didn't respond in time. | Retry or reduce the request size. |
 | 500 | `internal_error` | Something failed inside INRENT. | Retry; contact support with the request_id. |
 
+### Cloud VPS
+
+| Status | Code | What happened | How to fix |
+| --- | --- | --- | --- |
+| 400 | `compute_permission_needs_user` | A key created through the API asked for `compute:*` permissions. | Create the key in the console under API Keys. |
+| 403 | `key_has_no_user` | The key was created by another key, so there is no person for it to act as. | Use a key created in the console. |
+| 403 | `key_creator_not_member` | The person who created the key left the workspace. | Create a new key. |
+| 403 | `key_creator_forbidden` | The key's creator no longer has the role permission. | Change their role, or use another person's key. |
+| 403 | `key_spend_limit_not_supported` | A key with a spend limit tried to order, resize or turn on backups. | Use a key without a spend limit for those calls. |
+| 409 | `conflict` | The server is busy with another action, or its state does not allow this one. | Wait for the current action to finish, then retry. |
+| 503 | `capacity_unavailable` | No machine in the region has room for the server. | Try another region or size, or retry later. |
+
+See [Cloud VPS keys](/docs/api-keys#cloud-vps-keys).
+
 ## Errors from providers
 
 Upstream error messages are passed through when they help, with credentials redacted. `details.provider` and `details.upstream_status` identify the source.

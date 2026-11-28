@@ -236,10 +236,26 @@ export async function updateApiKeyLimits(
   actor: Actor,
   organizationId: string,
   keyId: string,
-  input: { name?: string; allowedModels?: string[]; spendLimitNano?: bigint | null; rpmLimit?: number | null; tpmLimit?: number | null; expiresAt?: Date | null },
+  input: { name?: string; permissions?: ApiKeyPermission[]; allowedModels?: string[]; spendLimitNano?: bigint | null; rpmLimit?: number | null; tpmLimit?: number | null; expiresAt?: Date | null },
 ) {
   if (actor.type === "USER") await requireOrgPermission(actor.id, organizationId, "keys:write");
   const key = await findOrgKey(organizationId, keyId);
+  let permissions: ApiKeyPermission[] | undefined;
+  if (input.permissions !== undefined) {
+    permissions = [...new Set(input.permissions)];
+    if (!permissions.length) throw new ValidationError("A key needs at least one permission.");
+    // Cloud VPS requests act as the person who created the key, so only that person can give a
+    // key Cloud VPS access (a key created through the API has no person and never can). Removing
+    // it is always allowed.
+    const added = permissions.filter((p) => p.startsWith("compute:") && !key.permissions.includes(p));
+    if (added.length && (actor.type !== "USER" || key.createdById !== actor.id)) {
+      throw new ValidationError(
+        key.createdById
+          ? "Only the person who created this key can give it Cloud VPS access, because Cloud VPS requests act as them. Create a new key instead."
+          : "This key was created through the API and cannot use Cloud VPS. Create a new key in the console instead.",
+      );
+    }
+  }
   const org = await prisma.organization.findUniqueOrThrow({ where: { id: organizationId }, include: { plan: true } });
   validate(
     {
@@ -247,6 +263,7 @@ export async function updateApiKeyLimits(
       projectId: key.projectId,
       environment: key.environment,
       name: input.name ?? key.name,
+      permissions,
       allowedModels: input.allowedModels,
       spendLimitNano: input.spendLimitNano,
       rpmLimit: input.rpmLimit,
@@ -260,6 +277,7 @@ export async function updateApiKeyLimits(
     where: { id: key.id },
     data: {
       name: input.name?.trim() || undefined,
+      permissions,
       allowedModels: input.allowedModels,
       spendLimitNano: input.spendLimitNano,
       rpmLimit: input.rpmLimit,
@@ -269,7 +287,7 @@ export async function updateApiKeyLimits(
     select: apiKeyPublicSelect,
   });
   await invalidateCache(key.id);
-  await recordAudit({ organizationId, actorType: actor.type, actorId: actor.id, action: "api_key.updated", targetType: "api_key", targetId: key.id, metadata: { fields: Object.keys(input) } });
+  await recordAudit({ organizationId, actorType: actor.type, actorId: actor.id, action: "api_key.updated", targetType: "api_key", targetId: key.id, metadata: { fields: Object.keys(input), ...(permissions ? { permissions } : {}) } });
   return updated;
 }
 

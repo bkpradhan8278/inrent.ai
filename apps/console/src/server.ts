@@ -8,18 +8,26 @@ import {
   authorizeConsoleTicket,
   isAllowedConsoleMessage,
   type AuthorizedConsole,
+  type ConsoleMode,
   type SerialConsole,
+  type VncConsole,
 } from "@inrent/services/vps";
+import { acceptClient, authenticateUpstream, ByteReader, isRfbUserInput, RfbError } from "./vnc";
 
 /**
  * Console gateway.
  *
  *   browser ──wss /v1/serial?t=<ticket>──► gateway ──wss vncwebsocket (API token, pinned TLS)──► Proxmox termproxy ──► VM serial0
+ *   browser ──wss /v1/vnc?t=<ticket>─────► gateway ──wss vncwebsocket (API token, pinned TLS)──► Proxmox vncproxy ──► VM display
  *
- * The browser only ever holds a 60-second single-use ticket. The gateway checks the Origin (so
- * another site cannot open a console with the user's ticket), verifies and consumes the ticket,
- * re-checks permission and server state, then relays bytes. Client messages are restricted to
- * keystrokes, resize and keep-alive.
+ * The browser only ever holds a 60-second single-use ticket, issued for one of the two modes. The
+ * gateway checks the Origin (so another site cannot open a console with the user's ticket),
+ * verifies and consumes the ticket, re-checks permission and server state, then relays bytes.
+ *
+ * Serial: client messages are restricted to keystrokes, resize and keep-alive.
+ * VNC: the gateway answers the hypervisor's VNC password challenge itself (vnc.ts), so the
+ * one-time VNC password never reaches the browser, then relays binary frames unchanged within
+ * size limits.
  */
 
 export interface Log {
@@ -30,9 +38,12 @@ export interface Log {
 
 export interface ConsoleServerOptions {
   isAllowedOrigin: (origin: string | undefined) => boolean;
-  authorize?: (ticket: string) => Promise<AuthorizedConsole>;
+  authorize?: (ticket: string, mode: ConsoleMode) => Promise<AuthorizedConsole>;
   log: Log;
-  /** Close a session after this long without a keystroke. */
+  /**
+   * Close a session after this long without user input: a keystroke on the text console; a key,
+   * mouse or paste on the graphical one (the viewer's own screen-update requests do not count).
+   */
   idleMs?: number;
   /** Hard limit on one session. */
   maxSessionMs?: number;
@@ -44,10 +55,27 @@ const PINNED_AGENT = new https.Agent({ keepAlive: false, maxCachedSessions: 0 })
 
 const say = (text: string) => `\r\n\x1b[38;5;79m[INRENT]\x1b[0m ${text}\r\n`;
 
+const ROUTES: Record<string, ConsoleMode> = { "/v1/serial": "serial", "/v1/vnc": "vnc" };
+/** Largest message from the browser in a VNC session (key and pointer events are a few bytes). */
+const VNC_CLIENT_MAX = 128 * 1024;
+/** Largest message accepted from the hypervisor in a VNC session (screen updates can be large). */
+const VNC_UPSTREAM_MAX = 16 * 1024 * 1024;
+/** Stop reading from the hypervisor while this much is waiting to reach a slow browser. */
+const VNC_BACKPRESSURE = 8 * 1024 * 1024;
+const VNC_HANDSHAKE_MS = 20_000;
+
+/** A websocket close reason is limited to 123 bytes; cut on a character boundary. */
+export function closeReason(text: string): string {
+  let r = text;
+  while (Buffer.byteLength(r) > 123) r = r.slice(0, -1);
+  return r;
+}
+
 export function createConsoleServer(opts: ConsoleServerOptions) {
   const authorize = opts.authorize ?? authorizeConsoleTicket;
   const idleMs = opts.idleMs ?? 30 * 60_000;
   const maxSessionMs = opts.maxSessionMs ?? 4 * 3600_000;
+  const checkEveryMs = Math.max(50, Math.min(15_000, Math.floor(idleMs / 4)));
   const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
   let active = 0;
 
@@ -66,29 +94,34 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
       socket.write(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
       socket.destroy();
     };
-    if (url.pathname !== "/v1/serial") return reject(404, "Not Found");
+    const mode = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : undefined;
+    if (!mode) return reject(404, "Not Found");
     if (!opts.isAllowedOrigin(req.headers.origin)) {
       opts.log.warn({ origin: req.headers.origin }, "console: origin refused");
       return reject(403, "Forbidden");
     }
     const ticket = url.searchParams.get("t") ?? "";
-    wss.handleUpgrade(req, socket, head, (client) => void session(client, ticket));
+    wss.handleUpgrade(req, socket, head, (client) => void session(client, ticket, mode));
   });
 
-  async function session(client: WebSocket, ticket: string) {
+  async function session(client: WebSocket, ticket: string, mode: ConsoleMode) {
     const started = Date.now();
+    // A terminal shows text frames; a VNC viewer cannot, so it only gets the close reason
+    // (a close frame carries at most 123 bytes of it).
     const fail = (text: string, code = 4003) => {
       if (client.readyState === WebSocket.OPEN) {
-        client.send(Buffer.from(say(text)));
-        client.close(code, text.slice(0, 120));
+        if (mode === "serial") client.send(Buffer.from(say(text)));
+        client.close(code, closeReason(text));
       }
     };
 
     let auth: AuthorizedConsole;
-    let sc: SerialConsole;
+    let sc: SerialConsole | null = null;
+    let vc: VncConsole | null = null;
     try {
-      auth = await authorize(ticket);
-      sc = await auth.open();
+      auth = await authorize(ticket, mode);
+      if (mode === "vnc") vc = await auth.openVnc();
+      else sc = await auth.open();
     } catch (e) {
       const text =
         e instanceof ServiceError
@@ -97,10 +130,12 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
       if (!(e instanceof ServiceError)) opts.log.error({ err: e }, "console: open failed");
       return fail(text);
     }
+    if (vc?.kind === "simulated")
+      return fail("The graphical console is not available for simulated servers.");
 
     active++;
     opts.log.info(
-      { instanceId: auth.instanceId, userId: auth.userId, simulated: auth.simulated },
+      { instanceId: auth.instanceId, userId: auth.userId, simulated: auth.simulated, mode },
       "console: session open",
     );
     if (opts.audit !== false) {
@@ -111,6 +146,7 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
         action: "vps.console_opened",
         targetType: "vps_instance",
         targetId: auth.instanceId,
+        metadata: { mode },
       }).catch(() => {});
     }
 
@@ -122,8 +158,9 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
       closed = true;
       active--;
       timers.forEach(clearInterval);
+      const seconds = Math.round((Date.now() - started) / 1000);
       opts.log.info(
-        { instanceId: auth.instanceId, reason, seconds: Math.round((Date.now() - started) / 1000) },
+        { instanceId: auth.instanceId, mode, reason, seconds },
         "console: session closed",
       );
       if (opts.audit !== false) {
@@ -134,7 +171,7 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
           action: "vps.console_closed",
           targetType: "vps_instance",
           targetId: auth.instanceId,
-          metadata: { reason, seconds: Math.round((Date.now() - started) / 1000) },
+          metadata: { mode, reason, seconds },
         }).catch(() => {});
       }
     };
@@ -147,38 +184,23 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
           fail("Session time limit reached. Reconnect to continue.", 4000);
           finish("max-duration");
         }
-      }, 15_000),
+      }, checkEveryMs),
     );
 
+    if (vc?.kind === "proxmox-vnc")
+      return relayVnc(client, vc, auth, () => (lastInput = Date.now()), fail, finish, timers);
+    if (!sc) return;
     if (sc.kind === "simulated")
       return simulated(client, sc.hostname, () => (lastInput = Date.now()), finish);
 
-    // ── Real hypervisor console ──
-    const pin = sc.tlsFingerprint;
-    const upstream = new WebSocket(sc.url, ["binary"], {
-      headers: sc.headers,
-      ...(sc.url.startsWith("wss:") ? { agent: PINNED_AGENT, rejectUnauthorized: !pin } : {}),
-      handshakeTimeout: 15_000,
-    });
+    // ── Real hypervisor serial console ──
+    const authLine = sc.authLine;
+    const upstream = openUpstream(sc, auth);
     let gotOk = false;
     const pending: string[] = [];
 
-    upstream.on("upgrade", (res) => {
-      if (!pin) return;
-      const actual = (res.socket as TLSSocket)
-        .getPeerCertificate?.()
-        .fingerprint256?.replace(/:/g, "")
-        .toUpperCase();
-      if (actual !== pin) {
-        opts.log.error(
-          { instanceId: auth.instanceId },
-          "console: hypervisor certificate does not match the pinned fingerprint",
-        );
-        upstream.terminate();
-      }
-    });
     upstream.on("open", () => {
-      upstream.send(sc.authLine);
+      upstream.send(authLine);
       for (const m of pending.splice(0)) upstream.send(m);
       timers.push(
         setInterval(() => upstream.readyState === WebSocket.OPEN && upstream.send("2"), 30_000),
@@ -212,6 +234,156 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
       else if (pending.length < 100) pending.push(msg);
     });
     client.on("close", () => {
+      upstream.close();
+      finish("client-closed");
+    });
+    client.on("error", () => upstream.close());
+  }
+
+  /** Connects to the hypervisor's websocket with INRENT's API token, pinning its certificate. */
+  function openUpstream(
+    target: { url: string; headers: Record<string, string>; tlsFingerprint?: string },
+    auth: AuthorizedConsole,
+    maxPayload?: number,
+  ) {
+    const pin = target.tlsFingerprint;
+    const upstream = new WebSocket(target.url, ["binary"], {
+      headers: target.headers,
+      ...(target.url.startsWith("wss:") ? { agent: PINNED_AGENT, rejectUnauthorized: !pin } : {}),
+      handshakeTimeout: 15_000,
+      ...(maxPayload ? { maxPayload } : {}),
+    });
+    upstream.on("upgrade", (res) => {
+      if (!pin) return;
+      const actual = (res.socket as TLSSocket)
+        .getPeerCertificate?.()
+        .fingerprint256?.replace(/:/g, "")
+        .toUpperCase();
+      if (actual !== pin) {
+        opts.log.error(
+          { instanceId: auth.instanceId },
+          "console: hypervisor certificate does not match the pinned fingerprint",
+        );
+        upstream.terminate();
+      }
+    });
+    return upstream;
+  }
+
+  /**
+   * Graphical console. Two handshakes, then a raw relay:
+   *   1. gateway ⇄ hypervisor: RFB version and the VNC password challenge, answered with the
+   *      session's one-time password (which is never sent to the browser);
+   *   2. gateway ⇄ browser: RFB version and security type None (the ticket was the credential);
+   *   3. bytes flow unchanged both ways, starting with the browser's ClientInit.
+   */
+  function relayVnc(
+    client: WebSocket,
+    vc: Extract<VncConsole, { kind: "proxmox-vnc" }>,
+    auth: AuthorizedConsole,
+    touched: () => void,
+    fail: (text: string, code?: number) => void,
+    finish: (reason: string) => void,
+    timers: NodeJS.Timeout[],
+  ) {
+    // The browser may have gone while the ticket was being checked.
+    if (client.readyState !== WebSocket.OPEN) return finish("client-closed");
+    const upstream = openUpstream(vc, auth, VNC_UPSTREAM_MAX);
+    const fromServer = new ByteReader();
+    const fromClient = new ByteReader();
+    let relaying = false;
+
+    const toServer = (buf: Buffer) => {
+      if (upstream.readyState === WebSocket.OPEN) upstream.send(buf);
+    };
+    const toClient = (buf: Buffer) => {
+      if (client.readyState !== WebSocket.OPEN) return;
+      client.send(buf);
+      // A slow browser: stop reading from the hypervisor until it catches up.
+      if (client.bufferedAmount > VNC_BACKPRESSURE && !upstream.isPaused) {
+        upstream.pause();
+        const wait = setInterval(() => {
+          if (
+            client.readyState !== WebSocket.OPEN ||
+            client.bufferedAmount < VNC_BACKPRESSURE / 4
+          ) {
+            clearInterval(wait);
+            timers.splice(timers.indexOf(wait), 1);
+            if (upstream.readyState === WebSocket.OPEN) upstream.resume();
+          }
+        }, 25);
+        timers.push(wait);
+      }
+    };
+
+    const handshakeTimer = setTimeout(() => {
+      fromServer.fail(new RfbError("The server's display did not answer in time."));
+      fromClient.fail(new RfbError("The viewer did not answer in time."));
+    }, VNC_HANDSHAKE_MS);
+    timers.push(handshakeTimer);
+
+    upstream.on("open", () => {
+      void (async () => {
+        try {
+          await authenticateUpstream(fromServer, toServer, vc.password);
+          await acceptClient(fromClient, (b) => {
+            if (client.readyState === WebSocket.OPEN) client.send(b);
+          });
+        } catch (e) {
+          const text =
+            e instanceof RfbError
+              ? e.message
+              : "Could not open the server's display. Try again in a moment.";
+          opts.log.warn(
+            { instanceId: auth.instanceId, err: e instanceof Error ? e.message : String(e) },
+            "console: vnc handshake failed",
+          );
+          fail(text, 4002);
+          upstream.close();
+          return finish("handshake-failed");
+        }
+        clearTimeout(handshakeTimer);
+        relaying = true;
+        // Whatever arrived during the handshakes (normally the browser's ClientInit) goes first.
+        const ahead = fromClient.drain();
+        if (ahead.length) toServer(ahead);
+        const back = fromServer.drain();
+        if (back.length) toClient(back);
+      })();
+    });
+    upstream.on("message", (data: RawData) => {
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      if (relaying) toClient(buf);
+      else fromServer.push(buf);
+    });
+    upstream.on("close", () => {
+      fromServer.fail(new RfbError("The server's display closed."));
+      fail("The server's display closed.", 4000);
+      finish("upstream-closed");
+    });
+    upstream.on("error", (err) => {
+      opts.log.warn({ err: err.message, instanceId: auth.instanceId }, "console: upstream error");
+      fromServer.fail(new RfbError("Lost the connection to the server's display."));
+      fail("Lost the connection to the server's display.", 4002);
+      finish("upstream-error");
+    });
+
+    client.on("message", (data: RawData, isBinary) => {
+      // RFB is a binary protocol: a viewer never sends text frames.
+      if (!isBinary) return;
+      const buf = Buffer.isBuffer(data)
+        ? data
+        : Array.isArray(data)
+          ? Buffer.concat(data)
+          : Buffer.from(data);
+      if (buf.length > VNC_CLIENT_MAX) return;
+      if (relaying) {
+        if (isRfbUserInput(buf)) touched();
+        toServer(buf);
+      } else fromClient.push(buf);
+    });
+    client.on("close", () => {
+      fromClient.fail(new RfbError("The viewer closed."));
       upstream.close();
       finish("client-closed");
     });

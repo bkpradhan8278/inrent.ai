@@ -3,9 +3,11 @@ import { prisma, type Prisma } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
 import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
+import { aad, encrypt } from "../secrets";
 import { settleInstance } from "./billing";
 import {
   ConflictError,
+  generatePassword,
   HOSTNAME,
   loadInstance,
   nodeCapacity,
@@ -16,7 +18,7 @@ import {
 import { BACKUP_SURCHARGE_PCT, effectiveMonthlyCents, hourlyNano } from "./pricing";
 
 /**
- * Day-two management of a Cloud VPS: rename, firewall, snapshots, backups, resize.
+ * Day-two management of a Cloud VPS: rename, root password, firewall, snapshots, backups, resize.
  * Like the rest of the control plane, these only validate and record intent; hypervisor work is
  * queued as a VpsJob and carried out by the worker (jobs.ts).
  */
@@ -92,6 +94,64 @@ export async function renameInstance(
   if (dup) throw new ConflictError(`You already have a server called "${next}".`);
   await prisma.vpsInstance.update({ where: { id: row.id }, data: { name: next } });
   await audit(organizationId, userId, "vps.renamed", row.id, meta, { from: row.name, to: next });
+}
+
+// ── Root password ────────────────────────────────────────────────────────────
+
+/**
+ * Sets a new root password inside the running server, without reinstalling. The worker changes it
+ * through the QEMU guest agent (the image must run it). The password is returned once, here; it
+ * travels to the worker encrypted for this server and is wiped from the job when the job ends.
+ */
+export async function resetRootPassword(
+  userId: string,
+  organizationId: string,
+  id: string,
+  meta: ActorMeta = {},
+) {
+  const row = await writable(userId, organizationId, id);
+  assertIdle(row);
+  if (row.status !== "RUNNING" || !row.driverRef)
+    throw new ConflictError(
+      row.status === "STOPPED"
+        ? "Power the server on first: the password is changed inside the running system."
+        : `The password cannot be reset while the server is ${row.status.toLowerCase()}.`,
+    );
+  const rootPassword = generatePassword();
+  const job = await prisma.$transaction(async (tx) => {
+    const j = await tx.vpsJob.create({
+      data: {
+        kind: "instance.password",
+        instanceId: row.id,
+        organizationId,
+        payload: { rootPasswordEnc: encrypt(rootPassword, aad.vpsRootPassword(row.id)) },
+      },
+      select: { id: true },
+    });
+    await audit(organizationId, userId, "vps.password_reset", row.id, meta, undefined, tx);
+    return j;
+  });
+  return { rootPassword, jobId: job.id };
+}
+
+/** Status of one job on a server, for a page waiting on it. Never returns the job's payload. */
+export async function getInstanceJob(organizationId: string, id: string, jobId: string) {
+  const row = await loadInstance(id, { organizationId });
+  if (!/^[0-9a-f-]{36}$/i.test(jobId)) throw new NotFoundError("Job");
+  const job = await prisma.vpsJob.findFirst({
+    where: { id: jobId, instanceId: row.id, organizationId },
+    select: { id: true, kind: true, status: true, error: true, attempts: true, maxAttempts: true },
+  });
+  if (!job) throw new NotFoundError("Job");
+  return {
+    id: job.id,
+    kind: job.kind,
+    status: job.status,
+    /** Shown while a retry is pending or after the job failed. */
+    error: job.status === "DONE" ? null : job.error,
+    attempts: job.attempts,
+    maxAttempts: job.maxAttempts,
+  };
 }
 
 // ── Firewall ─────────────────────────────────────────────────────────────────

@@ -4,7 +4,6 @@ import type { TLSSocket } from "node:tls";
 import {
   DriverError,
   round1 as round,
-  type ConsoleAccess,
   type FirewallRule,
   type NodeInfo,
   type NodeRecord,
@@ -14,6 +13,7 @@ import {
   type VmSize,
   type VmSpec,
   type VmUsage,
+  type VncConsole,
 } from "./types";
 
 /**
@@ -563,18 +563,30 @@ export class ProxmoxDriver implements VirtDriver {
 
   // ── Console ──────────────────────────────────────────────────────────────────
 
-  async console(ref: string): Promise<ConsoleAccess> {
-    const proxy = await this.request<{ ticket: string; port: number }>(
+  private get wsBase() {
+    const port = this.base.port || (this.base.protocol === "https:" ? "8006" : "80");
+    return `${this.base.protocol === "https:" ? "wss:" : "ws:"}//${this.base.hostname}:${port}`;
+  }
+
+  async vncConsole(ref: string): Promise<VncConsole> {
+    // generate-password: Proxmox sets a random 8-character VNC password for this session instead of
+    // using the ticket (VNC authentication only reads 8 characters, and every ticket starts alike).
+    const proxy = await this.request<{ ticket: string; port: number | string; password?: string }>(
       "POST",
       `${this.n}/qemu/${ref}/vncproxy`,
-      { websocket: 1 },
+      { websocket: 1, "generate-password": 1 },
     );
+    if (!proxy.password)
+      throw new DriverError(
+        "This Proxmox version does not generate VNC passwords (vncproxy generate-password). Update Proxmox VE.",
+        false,
+      );
     return {
-      kind: "vnc",
-      host: this.base.host,
-      port: Number(proxy.port),
-      ticket: proxy.ticket,
-      path: `/api2/json${this.n}/qemu/${ref}/vncwebsocket?port=${proxy.port}&vncticket=${encodeURIComponent(proxy.ticket)}`,
+      kind: "proxmox-vnc",
+      url: `${this.wsBase}/api2/json${this.n}/qemu/${ref}/vncwebsocket?port=${proxy.port}&vncticket=${encodeURIComponent(proxy.ticket)}`,
+      headers: { authorization: `PVEAPIToken=${this.token}` },
+      tlsFingerprint: this.cfg.tlsFingerprint,
+      password: proxy.password,
     };
   }
 
@@ -585,15 +597,42 @@ export class ProxmoxDriver implements VirtDriver {
       `${this.n}/qemu/${ref}/termproxy`,
       { serial: "serial0" },
     );
-    const wsBase = this.base.protocol === "https:" ? "wss:" : "ws:";
-    const port = this.base.port || (this.base.protocol === "https:" ? "8006" : "80");
     return {
       kind: "proxmox-termproxy",
-      url: `${wsBase}//${this.base.hostname}:${port}/api2/json${this.n}/qemu/${ref}/vncwebsocket?port=${tp.port}&vncticket=${encodeURIComponent(tp.ticket)}`,
+      url: `${this.wsBase}/api2/json${this.n}/qemu/${ref}/vncwebsocket?port=${tp.port}&vncticket=${encodeURIComponent(tp.ticket)}`,
       headers: { authorization: `PVEAPIToken=${this.token}` },
       tlsFingerprint: this.cfg.tlsFingerprint,
       authLine: `${tp.user}:${tp.ticket}
 `,
     };
+  }
+
+  // ── Guest ────────────────────────────────────────────────────────────────────
+
+  async setPassword(ref: string, user: string, password: string): Promise<void> {
+    try {
+      // The guest agent runs chpasswd inside the VM. Proxmox answers 500 when no agent responds.
+      await this.request<unknown>("POST", `${this.n}/qemu/${ref}/agent/set-user-password`, {
+        username: user,
+        password,
+      });
+    } catch (e) {
+      if (!(e instanceof DriverError)) throw e;
+      // The VM has no agent device at all: no retry will help.
+      if (/no qemu guest agent configured/i.test(e.message))
+        throw new DriverError(
+          "The password was not changed: this server has no QEMU guest agent, which INRENT needs to change a password inside the server. Log in and change it with passwd.",
+          false,
+        );
+      // The agent device exists but nothing answered. A server that has just started or restarted
+      // answers once its system has booted, so this is retried; an image without the agent never
+      // answers, which only becomes clear after the retries.
+      if (/guest agent is not running|got timeout|guest agent/i.test(e.message))
+        throw new DriverError(
+          "The password was not changed: the server's QEMU guest agent did not answer. If the server has just started or restarted, wait a minute and reset the password again. If it keeps happening, the server's image may not include the guest agent; log in and change the password with passwd.",
+          true,
+        );
+      throw e;
+    }
   }
 }

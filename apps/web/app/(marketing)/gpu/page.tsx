@@ -4,6 +4,7 @@ import { GpuGrid } from "@/components/marketing/gpu-grid";
 import { WaitlistForm } from "@/components/marketing/forms";
 import { PageHero } from "@/components/marketing/page-hero";
 import { Badge } from "@/components/ui/badge";
+import Link from "@/components/ui/link";
 import { SectionHeading } from "@/components/ui/misc";
 
 export const metadata: Metadata = {
@@ -36,6 +37,13 @@ export default function GpuPage() {
           <Badge variant="amber">In development</Badge>
           <Badge variant="outline">No live availability or pricing yet</Badge>
         </div>
+        <p className="text-sm text-fg-subtle">
+          Need a Linux server?{" "}
+          <Link href="/vps" className="text-fg-muted underline underline-offset-2 hover:text-fg">
+            See Cloud VPS
+          </Link>
+          , on the same account and wallet.
+        </p>
       </PageHero>
 
       <section className="container-page grid gap-12 py-20 lg:grid-cols-[1fr_1fr] lg:items-center">

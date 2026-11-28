@@ -5,7 +5,9 @@ import {
   Cpu,
   FlaskConical,
   Globe2,
+  CheckCircle2,
   HardDrive,
+  KeyRound,
   Loader2,
   MapPin,
   MemoryStick,
@@ -58,8 +60,10 @@ import { cn } from "@/lib/utils";
 import { BackupsPanel, FirewallPanel, RenameField, ResizePanel } from "./manage-panels";
 import {
   deleteServerAction,
+  jobStatusAction,
   powerServerAction,
   reinstallServerAction,
+  resetPasswordAction,
   serverStateAction,
 } from "../actions";
 
@@ -115,6 +119,7 @@ export function ServerDetail({
     keys: [] as string[],
   });
   const [password, setPassword] = React.useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = React.useState(false);
   const s = state.server;
   const busy =
     Boolean(s.pendingJob) ||
@@ -443,7 +448,7 @@ export function ServerDetail({
 
               <Section
                 title="Connect"
-                description="Log in over SSH with your key or the root password shown when the server was created."
+                description="Log in over SSH with your key or the root password. Lost the password? Reset it in the danger zone."
                 actions={
                   canWrite && s.status === "RUNNING" ? (
                     <Button asChild size="sm" variant="secondary">
@@ -585,6 +590,21 @@ export function ServerDetail({
                       <Button
                         variant="secondary"
                         size="sm"
+                        disabled={pending || busy || s.status !== "RUNNING"}
+                        onClick={() => setConfirmReset(true)}
+                      >
+                        <KeyRound /> Reset root password
+                      </Button>
+                      <p className="mt-1.5 text-[12px] text-fg-subtle">
+                        {s.status === "RUNNING"
+                          ? "Sets a new root password inside the server. Files and settings stay as they are."
+                          : "Power the server on to reset its root password."}
+                      </p>
+                    </div>
+                    <div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         disabled={
                           pending || busy || !["RUNNING", "STOPPED", "ERROR"].includes(s.status)
                         }
@@ -636,6 +656,14 @@ export function ServerDetail({
             router.push(hrefFor("/dashboard/vps"));
           }
         }}
+      />
+
+      <ResetPassword
+        id={s.id}
+        name={s.name}
+        open={confirmReset}
+        onOpenChange={setConfirmReset}
+        onQueued={() => void refresh()}
       />
 
       <Dialog open={reinstallOpen} onOpenChange={setReinstallOpen}>
@@ -732,5 +760,192 @@ export function ServerDetail({
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+type ResetStep =
+  | { step: "confirm" }
+  | {
+      step: "applying";
+      jobId: string;
+      password: string;
+      /** Why the password is already on screen: it is slow, or the customer tried to close. */
+      reveal: null | "slow" | "early";
+    }
+  | { step: "done"; password: string }
+  | { step: "failed"; error: string };
+
+/**
+ * Confirm, queue the reset, then wait for the worker to apply it inside the server. The new
+ * password is shown once it works (or after a minute, with a note), and never if it failed.
+ * Once queued, the change goes ahead whatever the page does, so closing the dialog early shows the
+ * password (with a note) instead of throwing it away.
+ */
+function ResetPassword({
+  id,
+  name,
+  open,
+  onOpenChange,
+  onQueued,
+}: {
+  id: string;
+  name: string;
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  onQueued: () => void;
+}) {
+  const { run } = useAction();
+  // Its own flag rather than the transition's: a transition stays pending while the page's other
+  // server actions (the job polling) run, and this one must clear as soon as the reset is queued.
+  const [queuing, setQueuing] = React.useState(false);
+  const [flow, setFlow] = React.useState<ResetStep>({ step: "confirm" });
+  const jobId = flow.step === "applying" ? flow.jobId : null;
+
+  React.useEffect(() => {
+    if (!jobId) return;
+    const started = Date.now();
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      const r = await jobStatusAction(id, jobId);
+      if (stop) return;
+      if (r.ok && r.data.status === "DONE") {
+        setFlow((f) => (f.step === "applying" ? { step: "done", password: f.password } : f));
+        return;
+      }
+      if (r.ok && r.data.status === "FAILED") {
+        setFlow({
+          step: "failed",
+          error: r.data.error ?? "The password could not be changed.",
+        });
+        return;
+      }
+      if (Date.now() - started > 60_000)
+        setFlow((f) => (f.step === "applying" && !f.reveal ? { ...f, reveal: "slow" } : f));
+      timer = setTimeout(() => void tick(), 1500);
+    };
+    timer = setTimeout(() => void tick(), 1000);
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [id, jobId]);
+
+  const close = (o: boolean) => {
+    if (o) return onOpenChange(true);
+    // While the reset is being queued, its answer carries the only copy of the password.
+    if (queuing) return;
+    // The job is queued and will change the password: closing now would lose it. Show it instead.
+    if (flow.step === "applying" && !flow.reveal) {
+      setFlow({ ...flow, reveal: "early" });
+      return;
+    }
+    onOpenChange(false);
+    // Forget the password as soon as the dialog has closed.
+    setTimeout(() => setFlow({ step: "confirm" }), 200);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent
+        onInteractOutside={(e) => (queuing || flow.step !== "confirm") && e.preventDefault()}
+      >
+        {flow.step === "confirm" ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>Reset the root password of {name}?</DialogTitle>
+              <DialogDescription>
+                INRENT sets a new random password for <code className="font-mono">root</code>{" "}
+                inside the running server. The old password stops working. SSH keys, files and
+                running programs are not touched.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => close(false)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={queuing}
+                onClick={async () => {
+                  setQueuing(true);
+                  const r = await run(() => resetPasswordAction(id), { refresh: false });
+                  setQueuing(false);
+                  if (r) {
+                    setFlow({
+                      step: "applying",
+                      jobId: r.jobId,
+                      password: r.rootPassword,
+                      reveal: null,
+                    });
+                    onQueued();
+                  }
+                }}
+              >
+                {queuing ? <Loader2 className="animate-spin" /> : <KeyRound />} Reset password
+              </Button>
+            </DialogFooter>
+          </>
+        ) : flow.step === "applying" ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>Setting the new password…</DialogTitle>
+              <DialogDescription>
+                The password is being changed inside the server. This usually takes a few seconds.
+              </DialogDescription>
+            </DialogHeader>
+            {flow.reveal ? (
+              <div className="grid gap-3">
+                <p className="text-[13px] text-amber">
+                  {flow.reveal === "slow"
+                    ? "This is taking longer than usual. Here is the new password: it applies as soon as the server answers."
+                    : "The change is already on its way, so save the new password now: it applies as soon as the server answers, usually within seconds."}{" "}
+                  If it does not work in a few minutes, check the activity list on this page; until
+                  then the old password still works.
+                </p>
+                <SecretReveal secret={flow.password} label="Root password" hashedOnly={false} />
+                <DialogFooter>
+                  <Button onClick={() => close(false)}>I&apos;ve saved it</Button>
+                </DialogFooter>
+              </div>
+            ) : (
+              <p className="flex items-center gap-2 py-2 text-[13px] text-fg-muted">
+                <Loader2 className="size-4 animate-spin text-accent" /> Waiting for the server…
+              </p>
+            )}
+          </>
+        ) : flow.step === "done" ? (
+          <>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <CheckCircle2 className="size-5 text-success" /> New root password
+              </DialogTitle>
+              <DialogDescription>
+                It works now. Shown once: INRENT does not keep a readable copy.
+              </DialogDescription>
+            </DialogHeader>
+            <SecretReveal secret={flow.password} label="Root password" hashedOnly={false} />
+            <DialogFooter>
+              <Button onClick={() => close(false)}>I&apos;ve saved it</Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>The password was not changed</DialogTitle>
+              <DialogDescription>The old root password still works.</DialogDescription>
+            </DialogHeader>
+            <p
+              role="alert"
+              className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2.5 text-[13px] text-danger"
+            >
+              {flow.error}
+            </p>
+            <DialogFooter>
+              <Button onClick={() => close(false)}>Close</Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

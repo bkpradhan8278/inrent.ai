@@ -4,16 +4,41 @@ import { KeyRound, MoreHorizontal, Pencil, Plus, RefreshCw, ShieldOff, Trash2 } 
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { API_KEY_PERMISSIONS, type ApiKeyPermission } from "@inrent/core/rbac";
-import { ConfirmDialog, PlainCode, SecretDialog, useAction } from "@/components/dashboard/client-kit";
+import {
+  ConfirmDialog,
+  PlainCode,
+  SecretDialog,
+  useAction,
+} from "@/components/dashboard/client-kit";
 import { EmptyState } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { formatDate, formatRelative } from "@/lib/format";
-import { createApiKeyAction, deleteApiKeyAction, revokeApiKeyAction, rotateApiKeyAction, updateApiKeyAction, type KeyFormInput } from "../actions";
+import {
+  createApiKeyAction,
+  deleteApiKeyAction,
+  revokeApiKeyAction,
+  rotateApiKeyAction,
+  updateApiKeyAction,
+  type KeyFormInput,
+} from "../actions";
 import { navigate } from "@/lib/navigate";
 
 export interface KeyRow {
@@ -41,19 +66,35 @@ const PERMISSION_LABELS: Record<ApiKeyPermission, string> = {
   "keys:write": "Keys: create & revoke",
   "usage:read": "Usage: read",
   "logs:read": "Logs: read",
+  "compute:read": "Cloud VPS: read",
+  "compute:write": "Cloud VPS: manage servers",
 };
 
 const ENV_VARIANT = { PRODUCTION: "accent", STAGING: "iris", DEVELOPMENT: "neutral" } as const;
 
 function status(k: KeyRow) {
   if (k.revokedAt) return <Badge variant="danger">Revoked</Badge>;
-  if (k.expiresAt && new Date(k.expiresAt) < new Date()) return <Badge variant="amber">Expired</Badge>;
+  if (k.expiresAt && new Date(k.expiresAt) < new Date())
+    return <Badge variant="amber">Expired</Badge>;
   return <Badge variant="success">Active</Badge>;
 }
 
-function KeyForm({ initial, projects, mode, pending, onSubmit }: { initial: KeyFormInput; projects: Array<{ id: string; name: string }>; mode: "create" | "edit"; pending: boolean; onSubmit: (v: KeyFormInput) => void }) {
+function KeyForm({
+  initial,
+  projects,
+  mode,
+  pending,
+  onSubmit,
+}: {
+  initial: KeyFormInput;
+  projects: Array<{ id: string; name: string }>;
+  mode: "create" | "edit";
+  pending: boolean;
+  onSubmit: (v: KeyFormInput) => void;
+}) {
   const [v, setV] = React.useState(initial);
-  const set = <K extends keyof KeyFormInput>(k: K, val: KeyFormInput[K]) => setV((s) => ({ ...s, [k]: val }));
+  const set = <K extends keyof KeyFormInput>(k: K, val: KeyFormInput[K]) =>
+    setV((s) => ({ ...s, [k]: val }));
   return (
     <form
       onSubmit={(e) => {
@@ -64,13 +105,25 @@ function KeyForm({ initial, projects, mode, pending, onSubmit }: { initial: KeyF
     >
       <div className="grid gap-1.5">
         <Label htmlFor="key-name">Name</Label>
-        <Input id="key-name" value={v.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. production-backend" required maxLength={64} autoFocus />
+        <Input
+          id="key-name"
+          value={v.name}
+          onChange={(e) => set("name", e.target.value)}
+          placeholder="e.g. production-backend"
+          required
+          maxLength={64}
+          autoFocus
+        />
       </div>
       {mode === "create" ? (
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-1.5">
             <Label htmlFor="key-project">Project</Label>
-            <NativeSelect id="key-project" value={v.projectId} onChange={(e) => set("projectId", e.target.value)}>
+            <NativeSelect
+              id="key-project"
+              value={v.projectId}
+              onChange={(e) => set("projectId", e.target.value)}
+            >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -80,7 +133,11 @@ function KeyForm({ initial, projects, mode, pending, onSubmit }: { initial: KeyF
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="key-env">Environment</Label>
-            <NativeSelect id="key-env" value={v.environment} onChange={(e) => set("environment", e.target.value as KeyFormInput["environment"])}>
+            <NativeSelect
+              id="key-env"
+              value={v.environment}
+              onChange={(e) => set("environment", e.target.value as KeyFormInput["environment"])}
+            >
               <option value="DEVELOPMENT">Development</option>
               <option value="STAGING">Staging</option>
               <option value="PRODUCTION">Production</option>
@@ -88,50 +145,101 @@ function KeyForm({ initial, projects, mode, pending, onSubmit }: { initial: KeyF
           </div>
         </div>
       ) : null}
-      {mode === "create" ? (
-        <fieldset className="grid gap-2">
-          <legend className="mb-1 text-[13px] font-medium text-fg">Permissions</legend>
-          <div className="grid gap-1.5 sm:grid-cols-2">
-            {API_KEY_PERMISSIONS.map((p) => (
-              <label key={p} className="flex items-center gap-2 text-[13px] text-fg-muted">
-                <input
-                  type="checkbox"
-                  className="size-3.5 accent-accent"
-                  checked={v.permissions.includes(p)}
-                  onChange={(e) => set("permissions", e.target.checked ? [...v.permissions, p] : v.permissions.filter((x) => x !== p))}
-                />
-                {PERMISSION_LABELS[p]}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      ) : null}
+      <fieldset className="grid gap-2">
+        <legend className="mb-1 text-[13px] font-medium text-fg">Permissions</legend>
+        <div className="grid gap-1.5 sm:grid-cols-2">
+          {API_KEY_PERMISSIONS.map((p) => (
+            <label key={p} className="flex items-center gap-2 text-[13px] text-fg-muted">
+              <input
+                type="checkbox"
+                className="size-3.5 accent-accent"
+                checked={v.permissions.includes(p)}
+                onChange={(e) =>
+                  set(
+                    "permissions",
+                    e.target.checked ? [...v.permissions, p] : v.permissions.filter((x) => x !== p),
+                  )
+                }
+              />
+              {PERMISSION_LABELS[p]}
+            </label>
+          ))}
+        </div>
+        {v.permissions.some((p) => p.startsWith("compute:")) ? (
+          <FieldHint>
+            Cloud VPS requests act as you: they stop working if you leave this workspace or your
+            role loses Cloud VPS access. Manage servers includes read. Keys created through the API
+            cannot use Cloud VPS.
+          </FieldHint>
+        ) : null}
+      </fieldset>
       <div className="grid gap-1.5">
         <Label htmlFor="key-models">Allowed models</Label>
-        <Input id="key-models" value={v.allowedModels} onChange={(e) => set("allowedModels", e.target.value)} placeholder="Any model (leave empty) — or e.g. openai/gpt-4.1-mini, anthropic/*" />
-        <FieldHint>Comma-separated slugs. Leave empty to allow every model the project allows.</FieldHint>
+        <Input
+          id="key-models"
+          value={v.allowedModels}
+          onChange={(e) => set("allowedModels", e.target.value)}
+          placeholder="Any model (leave empty) — or e.g. openai/gpt-4.1-mini, anthropic/*"
+        />
+        <FieldHint>
+          Comma-separated slugs. Leave empty to allow every model the project allows.
+        </FieldHint>
       </div>
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="grid gap-1.5">
-          <Label htmlFor="key-limit">Spend limit (USD)</Label>
-          <Input id="key-limit" inputMode="decimal" pattern="^\d+(\.\d{1,6})?$" value={v.spendLimitUsd} onChange={(e) => set("spendLimitUsd", e.target.value)} placeholder="No limit" />
-        </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor="key-limit">Spend limit (USD)</Label>
+        <Input
+          id="key-limit"
+          inputMode="decimal"
+          pattern="^\d+(\.\d{1,6})?$"
+          value={v.spendLimitUsd}
+          onChange={(e) => set("spendLimitUsd", e.target.value)}
+          placeholder="No limit"
+          aria-describedby="key-limit-hint"
+        />
+        <FieldHint id="key-limit-hint">
+          The spend limit and allowed models apply to AI requests only. Cloud VPS is billed hourly
+          to the workspace wallet, so a key with a spend limit cannot order servers, resize them or
+          turn on backups.
+        </FieldHint>
+      </div>
+      <div className="grid grid-cols-2 gap-4">
         <div className="grid gap-1.5">
           <Label htmlFor="key-rpm">Requests / min</Label>
-          <Input id="key-rpm" type="number" min={1} max={100000} value={v.rpmLimit} onChange={(e) => set("rpmLimit", e.target.value)} placeholder="Plan default" />
+          <Input
+            id="key-rpm"
+            type="number"
+            min={1}
+            max={100000}
+            value={v.rpmLimit}
+            onChange={(e) => set("rpmLimit", e.target.value)}
+            placeholder="Plan default"
+          />
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="key-tpm">Tokens / min</Label>
-          <Input id="key-tpm" type="number" min={1} max={100000000} value={v.tpmLimit} onChange={(e) => set("tpmLimit", e.target.value)} placeholder="Plan default" />
+          <Input
+            id="key-tpm"
+            type="number"
+            min={1}
+            max={100000000}
+            value={v.tpmLimit}
+            onChange={(e) => set("tpmLimit", e.target.value)}
+            placeholder="Plan default"
+          />
         </div>
       </div>
       <div className="grid gap-1.5">
         <Label htmlFor="key-exp">Expires</Label>
-        <Input id="key-exp" type="date" value={v.expiresAt} onChange={(e) => set("expiresAt", e.target.value)} />
+        <Input
+          id="key-exp"
+          type="date"
+          value={v.expiresAt}
+          onChange={(e) => set("expiresAt", e.target.value)}
+        />
         <FieldHint>Optional. Expired keys are rejected with 401 expired_api_key.</FieldHint>
       </div>
       <DialogFooter>
-        <Button type="submit" disabled={pending || !v.name.trim() || (mode === "create" && v.permissions.length === 0)}>
+        <Button type="submit" disabled={pending || !v.name.trim() || v.permissions.length === 0}>
           {mode === "create" ? "Create key" : "Save changes"}
         </Button>
       </DialogFooter>
@@ -139,13 +247,30 @@ function KeyForm({ initial, projects, mode, pending, onSubmit }: { initial: KeyF
   );
 }
 
-export function KeysManager({ rows, projects, activeProjectId, canWrite, openCreate, apiBase }: { rows: KeyRow[]; projects: Array<{ id: string; name: string }>; activeProjectId: string; canWrite: boolean; openCreate: boolean; apiBase: string }) {
+export function KeysManager({
+  rows,
+  projects,
+  activeProjectId,
+  canWrite,
+  openCreate,
+  apiBase,
+}: {
+  rows: KeyRow[];
+  projects: Array<{ id: string; name: string }>;
+  activeProjectId: string;
+  canWrite: boolean;
+  openCreate: boolean;
+  apiBase: string;
+}) {
   const router = useRouter();
   const { pending, run } = useAction();
   const [creating, setCreating] = React.useState(openCreate && canWrite);
   const [editing, setEditing] = React.useState<KeyRow | null>(null);
   const [secret, setSecret] = React.useState<{ value: string; name: string } | null>(null);
-  const [confirm, setConfirm] = React.useState<{ kind: "revoke" | "rotate" | "delete"; key: KeyRow } | null>(null);
+  const [confirm, setConfirm] = React.useState<{
+    kind: "revoke" | "rotate" | "delete";
+    key: KeyRow;
+  } | null>(null);
   const [showRevoked, setShowRevoked] = React.useState(false);
 
   React.useEffect(() => {
@@ -154,7 +279,17 @@ export function KeysManager({ rows, projects, activeProjectId, canWrite, openCre
 
   const visible = rows.filter((r) => showRevoked || !r.revokedAt);
   const revokedCount = rows.filter((r) => r.revokedAt).length;
-  const blank: KeyFormInput = { name: "", projectId: activeProjectId, environment: "DEVELOPMENT", permissions: ["inference"], allowedModels: "", spendLimitUsd: "", rpmLimit: "", tpmLimit: "", expiresAt: "" };
+  const blank: KeyFormInput = {
+    name: "",
+    projectId: activeProjectId,
+    environment: "DEVELOPMENT",
+    permissions: ["inference"],
+    allowedModels: "",
+    spendLimitUsd: "",
+    rpmLimit: "",
+    tpmLimit: "",
+    expiresAt: "",
+  };
 
   return (
     <>
@@ -162,7 +297,11 @@ export function KeysManager({ rows, projects, activeProjectId, canWrite, openCre
         <div className="text-sm text-fg-muted">
           {rows.length - revokedCount} active key{rows.length - revokedCount === 1 ? "" : "s"}
           {revokedCount ? (
-            <button type="button" onClick={() => setShowRevoked((s) => !s)} className="ml-3 text-[13px] text-fg-subtle underline-offset-4 hover:text-fg-muted hover:underline">
+            <button
+              type="button"
+              onClick={() => setShowRevoked((s) => !s)}
+              className="ml-3 text-[13px] text-fg-subtle underline-offset-4 hover:text-fg-muted hover:underline"
+            >
               {showRevoked ? "Hide" : "Show"} {revokedCount} revoked
             </button>
           ) : null}
@@ -175,7 +314,18 @@ export function KeysManager({ rows, projects, activeProjectId, canWrite, openCre
       </div>
 
       {visible.length === 0 ? (
-        <EmptyState icon={KeyRound} title="No API keys yet" description="Create a key to authenticate requests from your app, SDK or CLI." action={canWrite ? <Button size="sm" onClick={() => setCreating(true)}><Plus /> Create key</Button> : null} />
+        <EmptyState
+          icon={KeyRound}
+          title="No API keys yet"
+          description="Create a key to authenticate requests from your app, SDK or CLI."
+          action={
+            canWrite ? (
+              <Button size="sm" onClick={() => setCreating(true)}>
+                <Plus /> Create key
+              </Button>
+            ) : null
+          }
+        />
       ) : (
         <div className="panel overflow-hidden rounded-xl">
           {/* Desktop table */}
@@ -204,14 +354,36 @@ export function KeysManager({ rows, projects, activeProjectId, canWrite, openCre
                     </TD>
                     <TD>{k.projectName}</TD>
                     <TD>
-                      <Badge variant={ENV_VARIANT[k.environment]}>{k.environment.toLowerCase()}</Badge>
+                      <Badge variant={ENV_VARIANT[k.environment]}>
+                        {k.environment.toLowerCase()}
+                      </Badge>
                     </TD>
                     <TD className="text-[12.5px]">
-                      {[k.spendLimitUsd ? `$${k.spendLimitUsd}` : null, k.rpmLimit ? `${k.rpmLimit} rpm` : null, k.allowedModels.length ? `${k.allowedModels.length} models` : null].filter(Boolean).join(" · ") || <span className="text-fg-subtle">Defaults</span>}
+                      {[
+                        k.spendLimitUsd ? `$${k.spendLimitUsd}` : null,
+                        k.rpmLimit ? `${k.rpmLimit} rpm` : null,
+                        k.allowedModels.length ? `${k.allowedModels.length} models` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || <span className="text-fg-subtle">Defaults</span>}
                     </TD>
-                    <TD className="whitespace-nowrap text-[12.5px]">{k.lastUsedAt ? formatRelative(k.lastUsedAt) : <span className="text-fg-subtle">Never</span>}</TD>
+                    <TD className="whitespace-nowrap text-[12.5px]">
+                      {k.lastUsedAt ? (
+                        formatRelative(k.lastUsedAt)
+                      ) : (
+                        <span className="text-fg-subtle">Never</span>
+                      )}
+                    </TD>
                     <TD>{status(k)}</TD>
-                    <TD>{canWrite ? <RowMenu k={k} onEdit={() => setEditing(k)} onConfirm={(kind) => setConfirm({ kind, key: k })} /> : null}</TD>
+                    <TD>
+                      {canWrite ? (
+                        <RowMenu
+                          k={k}
+                          onEdit={() => setEditing(k)}
+                          onConfirm={(kind) => setConfirm({ kind, key: k })}
+                        />
+                      ) : null}
+                    </TD>
                   </TR>
                 ))}
               </TBody>
@@ -228,13 +400,21 @@ export function KeysManager({ rows, projects, activeProjectId, canWrite, openCre
                       {k.prefix}…{k.lastFour}
                     </div>
                   </div>
-                  {canWrite ? <RowMenu k={k} onEdit={() => setEditing(k)} onConfirm={(kind) => setConfirm({ kind, key: k })} /> : null}
+                  {canWrite ? (
+                    <RowMenu
+                      k={k}
+                      onEdit={() => setEditing(k)}
+                      onConfirm={(kind) => setConfirm({ kind, key: k })}
+                    />
+                  ) : null}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-fg-subtle">
                   {status(k)}
                   <Badge variant={ENV_VARIANT[k.environment]}>{k.environment.toLowerCase()}</Badge>
                   <span>{k.projectName}</span>
-                  <span>· {k.lastUsedAt ? `used ${formatRelative(k.lastUsedAt)}` : "never used"}</span>
+                  <span>
+                    · {k.lastUsedAt ? `used ${formatRelative(k.lastUsedAt)}` : "never used"}
+                  </span>
                 </div>
               </li>
             ))}
@@ -246,7 +426,9 @@ export function KeysManager({ rows, projects, activeProjectId, canWrite, openCre
         <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>Create API key</DialogTitle>
-            <DialogDescription>Give the key only the permissions and models it needs. You can revoke it at any time.</DialogDescription>
+            <DialogDescription>
+              Give the key only the permissions and models it needs. You can revoke it at any time.
+            </DialogDescription>
           </DialogHeader>
           <KeyForm
             initial={blank}
@@ -268,17 +450,33 @@ export function KeysManager({ rows, projects, activeProjectId, canWrite, openCre
         <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>Edit key</DialogTitle>
-            <DialogDescription>Limits apply immediately. Permissions and environment are fixed — rotate or create a new key to change them.</DialogDescription>
+            <DialogDescription>
+              Changes apply immediately. The project and environment are fixed: create a new key to
+              change them. Only the person who created a key can give it Cloud VPS access.
+            </DialogDescription>
           </DialogHeader>
           {editing ? (
             <KeyForm
               key={editing.id}
-              initial={{ ...blank, name: editing.name, allowedModels: editing.allowedModels.join(", "), spendLimitUsd: editing.spendLimitUsd, rpmLimit: editing.rpmLimit ? String(editing.rpmLimit) : "", tpmLimit: editing.tpmLimit ? String(editing.tpmLimit) : "", expiresAt: editing.expiresAt?.slice(0, 10) ?? "" }}
+              initial={{
+                ...blank,
+                name: editing.name,
+                permissions: editing.permissions.filter((p): p is ApiKeyPermission =>
+                  (API_KEY_PERMISSIONS as readonly string[]).includes(p),
+                ),
+                allowedModels: editing.allowedModels.join(", "),
+                spendLimitUsd: editing.spendLimitUsd,
+                rpmLimit: editing.rpmLimit ? String(editing.rpmLimit) : "",
+                tpmLimit: editing.tpmLimit ? String(editing.tpmLimit) : "",
+                expiresAt: editing.expiresAt?.slice(0, 10) ?? "",
+              }}
               projects={projects}
               mode="edit"
               pending={pending}
               onSubmit={async (v) => {
-                const ok = await run(() => updateApiKeyAction(editing.id, v), { success: "Key updated" });
+                const ok = await run(() => updateApiKeyAction(editing.id, v), {
+                  success: "Key updated",
+                });
                 if (ok !== undefined) setEditing(null);
               }}
             />
@@ -286,10 +484,18 @@ export function KeysManager({ rows, projects, activeProjectId, canWrite, openCre
         </DialogContent>
       </Dialog>
 
-      <SecretDialog open={Boolean(secret)} onOpenChange={(o) => !o && setSecret(null)} title={`“${secret?.name ?? ""}” is ready`} description="Store this key in a secret manager or environment variable." secret={secret?.value ?? null}>
+      <SecretDialog
+        open={Boolean(secret)}
+        onOpenChange={(o) => !o && setSecret(null)}
+        title={`“${secret?.name ?? ""}” is ready`}
+        description="Store this key in a secret manager or environment variable."
+        secret={secret?.value ?? null}
+      >
         {secret ? (
           <div className="mt-4">
-            <PlainCode code={`export INRENT_API_KEY="${secret.value}"\ncurl ${apiBase}/key -H "Authorization: Bearer $INRENT_API_KEY"`} />
+            <PlainCode
+              code={`export INRENT_API_KEY="${secret.value}"\ncurl ${apiBase}/key -H "Authorization: Bearer $INRENT_API_KEY"`}
+            />
           </div>
         ) : null}
       </SecretDialog>
@@ -336,10 +542,21 @@ export function KeysManager({ rows, projects, activeProjectId, canWrite, openCre
   );
 }
 
-function RowMenu({ k, onEdit, onConfirm }: { k: KeyRow; onEdit: () => void; onConfirm: (kind: "revoke" | "rotate" | "delete") => void }) {
+function RowMenu({
+  k,
+  onEdit,
+  onConfirm,
+}: {
+  k: KeyRow;
+  onEdit: () => void;
+  onConfirm: (kind: "revoke" | "rotate" | "delete") => void;
+}) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="inline-flex size-8 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg" aria-label={`Actions for ${k.name}`}>
+      <DropdownMenuTrigger
+        className="inline-flex size-8 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg"
+        aria-label={`Actions for ${k.name}`}
+      >
         <MoreHorizontal className="size-4" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
@@ -357,10 +574,15 @@ function RowMenu({ k, onEdit, onConfirm }: { k: KeyRow; onEdit: () => void; onCo
             <DropdownMenuSeparator />
           </>
         ) : null}
-        <DropdownMenuItem onSelect={() => onConfirm("delete")} className="text-danger data-[highlighted]:text-danger">
+        <DropdownMenuItem
+          onSelect={() => onConfirm("delete")}
+          className="text-danger data-[highlighted]:text-danger"
+        >
           <Trash2 /> Delete
         </DropdownMenuItem>
-        <div className="px-2 pb-1 pt-1.5 text-[11px] text-fg-subtle">Created {formatDate(k.createdAt)}</div>
+        <div className="px-2 pb-1 pt-1.5 text-[11px] text-fg-subtle">
+          Created {formatDate(k.createdAt)}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );

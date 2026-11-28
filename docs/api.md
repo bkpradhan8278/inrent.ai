@@ -16,6 +16,8 @@ Key format: `sk-inrent-{dev|stg|prod}-` followed by 43 base62 characters. Keys a
 | `keys:read` / `keys:write` | `GET /keys`, `POST /keys`, `DELETE /keys/{id}`. A key can never mint a key with permissions it lacks |
 | `usage:read`               | `GET /usage`                                                                                         |
 | `logs:read`                | `GET /requests`, `GET /requests/{id}` (metadata only; payloads are dashboard-only)                   |
+| `compute:read`             | `GET /compute/*`: regions, images, plans, servers, metrics, firewall, snapshots, SSH keys            |
+| `compute:write`            | Everything under `/compute/*`, including create, delete and actions. Includes `compute:read`         |
 
 `GET /key` (any valid key) returns the calling key's limits, balance and spend.
 
@@ -33,9 +35,133 @@ Key format: `sk-inrent-{dev|stg|prod}-` followed by 43 base62 characters. Keys a
 | GET/POST/DELETE | `/v1/keys`, `/v1/keys/{id}`                                               | Key management                                                                                        |
 | GET             | `/v1/usage?days=30&project_id=`                                           | Usage summary                                                                                         |
 | GET             | `/v1/requests?limit=&cursor=&model=&status=`, `/v1/requests/{request_id}` | Request logs                                                                                          |
+| GET/POST/…      | `/v1/compute/*`                                                           | Cloud VPS, see [Cloud VPS](#cloud-vps) below                                                          |
 | GET             | `/health`, `/ready`, `/metrics`, `/openapi.json`                          | Operational (`/metrics` requires `METRICS_TOKEN` in production)                                       |
 
 Endpoints that are not available yet (for example audio and fine-tuning) return `501 endpoint_not_supported` with a clear message instead of failing silently.
+
+## Cloud VPS
+
+`/v1/compute/*` manages Cloud VPS servers with an API key. It covers the same things as the console: ordering, power, reinstall, rename, delete, metrics, firewall, snapshots, backups, resize and SSH keys. Servers are paid hourly from the same wallet as the AI API. Code: `apps/gateway/src/routes/compute.ts`, which calls only the exported functions of `@inrent/services/vps`.
+
+### Who a key acts as
+
+The VPS services authorise a user, not a key. So every `/v1/compute` request **acts as the person who created the key** (`ApiKey.createdById`), and both of these must hold on every request:
+
+1. The key has `compute:read` (for `GET`) or `compute:write` (for everything else; write includes read).
+2. The creator is still a member of the key's organization, and their role has the same permission (`compute:read`: every role; `compute:write`: Owner, Admin, Developer).
+
+The membership is read from the database on every request, not cached, so removing someone or lowering their role takes effect immediately. The audit log records the creator as the actor, with the user agent `INRENT API key sk-inrent-…` (the key's display prefix) plus the client's own user agent.
+
+| Refusal (403 `permission_error`) | When                                                                                                                 |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `insufficient_key_permissions`   | The key lacks `compute:read` / `compute:write`                                                                       |
+| `key_has_no_user`                | The key was created by another API key, so there is no person to act as                                              |
+| `key_creator_not_member`         | The creator left the organization or their account was deleted                                                       |
+| `key_creator_forbidden`          | The creator's role no longer has the permission (for example they were changed to Viewer and the request is a write) |
+| `key_spend_limit_not_supported`  | The key has a spend limit and the request would add charges (order, resize, backups on): see below                   |
+
+Consequences:
+
+- Create Cloud VPS keys in the console (**API Keys → Create key**, tick "Cloud VPS: read" or "Cloud VPS: manage servers"). `POST /v1/keys` refuses `compute:*` with `400 compute_permission_needs_user`.
+- Existing keys keep their permissions. Permissions cannot be edited on an existing key: create a new key to add Cloud VPS access.
+- **Rotating** a key makes the person who rotated it the new creator.
+- When someone leaves a team, their Cloud VPS keys stop working. Have a remaining member create replacements.
+- The internal dashboard playground assertion is not accepted on these routes.
+
+### Billing and key limits
+
+Servers belong to the organization, not to the key's project, and are billed hourly to the organization wallet (`packages/services/src/vps/billing.ts`). The key's spend limit, model allowlist and project budget are inference checks (`pipeline/preflight.ts`) and do not apply to Cloud VPS. So that a capped key cannot run up uncapped charges, a key **with a spend limit** (`ApiKey.spendLimitNano` set) is refused with `403 key_spend_limit_not_supported` on the three operations that add charges: `POST /servers`, `POST /servers/{id}/resize` and `PUT /servers/{id}/backups` with `enabled: true` (`refuseSpendLimitedKey` in `compute.ts`). Every other operation works with such a key, including turning backups off and deleting servers. Project budgets are not checked here: servers are not scoped to a project.
+
+### Conventions
+
+- Lists: `{"object":"list","data":[…]}`. Single objects: `{"data":{…}}` (create and reinstall add a top-level `warning`). Errors: the standard envelope above. The OpenAPI document (`packages/core/src/openapi.ts`) declares these envelopes and every returned field; `apps/gateway/test/unit/compute-routes.test.ts` checks each route's real response against it.
+- Ids are UUIDs. A malformed id, or an id from another organization, returns `404 not_found`.
+- Operations are asynchronous. `POST /servers` returns `201` with `status: "provisioning"`; actions, snapshots, backups, resize and delete return `202`. Poll `GET /servers/{id}` until `pending_action` is `null`, or poll `GET /servers/{id}/actions/{action_id}`. Only one operation runs at a time per server; a second one gets `409 conflict`.
+- Prices are strings in USD (`"4.00"`, hourly `"0.005479"`).
+- `simulated: true` marks servers and regions on the simulator driver (development and staging only): no real machine exists.
+
+### Secrets
+
+Nothing secret is returned except the **root password**, once, in the response to `POST /servers` and to a `reinstall` action. Those two responses carry `Cache-Control: no-store` and a `warning`. The password cannot be retrieved later. SSH keys are returned as fingerprints only. Job payloads, hypervisor references and node names are never returned.
+
+### Rate limits
+
+Cloud VPS requests have their own per-minute request buckets, separate from inference: 120 per key (or the key's own requests-per-minute limit when set; `GATEWAY_COMPUTE_KEY_RPM`) and 300 per organization (`GATEWAY_COMPUTE_ORG_RPM`), plus the gateway's per-IP limit. Responses carry `x-ratelimit-*` headers; a `429 rate_limit_exceeded` carries `retry-after`.
+
+### Endpoints
+
+| Method | Path                                               | Permission | Notes                                                                                     |
+| ------ | -------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------- |
+| GET    | `/v1/compute/regions`                              | read       | Enabled regions; `available_plans` is what can be ordered there now (empty = no capacity) |
+| GET    | `/v1/compute/images`                               | read       | OS images                                                                                 |
+| GET    | `/v1/compute/plans`                                | read       | Active plans; `on_sale: false` means no price yet                                         |
+| GET    | `/v1/compute/servers`                              | read       |                                                                                           |
+| POST   | `/v1/compute/servers`                              | write      | `{name, region, image, plan, ssh_keys?}`. Needs one day of use in the wallet              |
+| GET    | `/v1/compute/servers/{id}`                         | read       |                                                                                           |
+| PATCH  | `/v1/compute/servers/{id}`                         | write      | `{name}`: rename (the hostname inside the server does not change)                         |
+| DELETE | `/v1/compute/servers/{id}`                         | write      | Charges hours used, destroys the server, its disk and snapshots                           |
+| GET    | `/v1/compute/servers/{id}/actions`                 | read       | 20 most recent operations                                                                 |
+| GET    | `/v1/compute/servers/{id}/actions/{action_id}`     | read       | One operation's status                                                                    |
+| POST   | `/v1/compute/servers/{id}/actions`                 | write      | `{type: start\|stop\|reboot\|force_stop}` or `{type: "reinstall", image, ssh_keys?}`      |
+| GET    | `/v1/compute/servers/{id}/metrics?range=`          | read       | `1h` (default), `6h`, `24h`, `7d`                                                         |
+| GET    | `/v1/compute/servers/{id}/firewall`                | read       |                                                                                           |
+| PUT    | `/v1/compute/servers/{id}/firewall`                | write      | `{enabled, rules: [{protocol, port_range?, source_cidr?, note?}]}` replaces all rules     |
+| GET    | `/v1/compute/servers/{id}/snapshots`               | read       | Snapshots and backups                                                                     |
+| POST   | `/v1/compute/servers/{id}/snapshots`               | write      | `{name?}`; up to 3 snapshots per server                                                   |
+| POST   | `/v1/compute/servers/{id}/snapshots/{sid}/restore` | write      | Rolls the disk back; works for backups too                                                |
+| DELETE | `/v1/compute/servers/{id}/snapshots/{sid}`         | write      | Deletes a snapshot or backup                                                              |
+| PUT    | `/v1/compute/servers/{id}/backups`                 | write      | `{enabled}`; returns the new monthly price                                                |
+| POST   | `/v1/compute/servers/{id}/backups`                 | write      | Back up now (backups on; one manual backup per hour)                                      |
+| GET    | `/v1/compute/servers/{id}/resize`                  | read       | Plans the server can move to                                                              |
+| POST   | `/v1/compute/servers/{id}/resize`                  | write      | `{plan}`; the server must be stopped; disks only grow                                     |
+| GET    | `/v1/compute/ssh-keys`                             | read       |                                                                                           |
+| POST   | `/v1/compute/ssh-keys`                             | write      | `{name?, public_key}`                                                                     |
+| DELETE | `/v1/compute/ssh-keys/{id}`                        | write      | Servers that already have the key keep it                                                 |
+
+Service errors map onto the envelope: `400 validation_error`, `402 insufficient_credits`, `403 permission_denied`, `404 not_found`, `409 conflict` (busy, or wrong state such as resizing a running server), `503 capacity_unavailable` (no capacity or public IPv4 left in the region).
+
+### Examples
+
+```bash
+export INRENT_API_KEY=sk-inrent-prod-…        # a key with compute:write, created in the console
+API=https://api.inrent.ai/v1/compute
+
+# What can be ordered
+curl -s $API/regions -H "Authorization: Bearer $INRENT_API_KEY"
+curl -s $API/plans   -H "Authorization: Bearer $INRENT_API_KEY"
+
+# Add an SSH key, then order a server with it (by id or SHA256 fingerprint)
+curl -s $API/ssh-keys -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" \
+  -d "{\"name\":\"laptop\",\"public_key\":\"$(cat ~/.ssh/id_ed25519.pub)\"}"
+
+curl -s $API/servers -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name":"web-1","region":"REGION_SLUG","image":"ubuntu-24.04","plan":"PLAN_SLUG","ssh_keys":["SHA256:…"]}'
+# 201 {"data":{"id":"…","status":"provisioning","pending_action":"instance.provision",…,"root_password":"…"},"warning":"Store the root password now…"}
+
+# Wait until it is running
+curl -s $API/servers/SERVER_ID -H "Authorization: Bearer $INRENT_API_KEY"
+
+# Power and reinstall
+curl -s $API/servers/SERVER_ID/actions -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" -d '{"type":"reboot"}'
+curl -s $API/servers/SERVER_ID/actions -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" -d '{"type":"reinstall","image":"debian-12"}'
+
+# Firewall: allow SSH from one network, HTTPS from anywhere, and ping
+curl -s -X PUT $API/servers/SERVER_ID/firewall -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" \
+  -d '{"enabled":true,"rules":[{"protocol":"tcp","port_range":"22","source_cidr":"203.0.113.0/24"},{"protocol":"tcp","port_range":"443"},{"protocol":"icmp"}]}'
+
+# Snapshot, backups, metrics
+curl -s $API/servers/SERVER_ID/snapshots -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" -d '{"name":"before-upgrade"}'
+curl -s -X PUT $API/servers/SERVER_ID/backups -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" -d '{"enabled":true}'
+curl -s "$API/servers/SERVER_ID/metrics?range=24h" -H "Authorization: Bearer $INRENT_API_KEY"
+
+# Resize (stop first), then delete
+curl -s $API/servers/SERVER_ID/actions -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" -d '{"type":"stop"}'
+curl -s $API/servers/SERVER_ID/resize  -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" -d '{"plan":"PLAN_SLUG"}'
+curl -s -X DELETE $API/servers/SERVER_ID -H "Authorization: Bearer $INRENT_API_KEY"
+```
+
+Locally the base is `http://localhost:8080/v1/compute` (or your `GATEWAY_PORT`), and the simulated region `in-lab-1` exercises the whole flow without a hypervisor (the worker must be running to carry out jobs).
 
 ## Routing extension
 

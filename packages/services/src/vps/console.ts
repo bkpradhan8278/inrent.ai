@@ -6,7 +6,7 @@ import { getServerEnv } from "../env";
 import { ForbiddenError, NotFoundError } from "../errors";
 import { getRedis } from "../redis";
 import { ConflictError, loadInstance, type ActorMeta } from "./instances";
-import { driverFor, type SerialConsole } from "./virt";
+import { driverFor, type SerialConsole, type VncConsole } from "./virt";
 
 /**
  * Browser console for Cloud VPS.
@@ -19,10 +19,15 @@ import { driverFor, type SerialConsole } from "./virt";
  *
  * Ticket = base64url(JSON payload) "." base64url(HMAC-SHA256(payload)), keyed from
  * INTERNAL_SERVICE_SECRET with a purpose label so it can never be confused with another token.
- * It is valid for 60 seconds and once.
+ * It is valid for 60 seconds and once, and for one console mode: a ticket issued for the text
+ * (serial) console cannot open the graphical (VNC) console, and the other way round.
  */
 
 export const CONSOLE_TICKET_TTL_MS = 60_000;
+
+/** "serial": text console over the VM's serial port. "vnc": the VM's screen, keyboard and mouse. */
+export type ConsoleMode = "serial" | "vnc";
+export const CONSOLE_MODES: readonly ConsoleMode[] = ["serial", "vnc"];
 
 interface ConsoleTicketPayload {
   /** purpose */
@@ -37,6 +42,8 @@ interface ConsoleTicketPayload {
   n: string;
   /** expiry, ms since epoch */
   e: number;
+  /** console mode. Absent on tickets from before modes existed, which were serial. */
+  m?: ConsoleMode;
 }
 
 function key(): Buffer {
@@ -48,12 +55,13 @@ function key(): Buffer {
 const b64 = (b: Buffer | string) => Buffer.from(b).toString("base64url");
 
 export function signConsoleTicket(
-  payload: Omit<ConsoleTicketPayload, "p" | "n" | "e">,
+  payload: Omit<ConsoleTicketPayload, "p" | "n" | "e" | "m"> & { m?: ConsoleMode },
   now = Date.now(),
 ): string {
   const full: ConsoleTicketPayload = {
     p: "vps-console",
     ...payload,
+    m: payload.m ?? "serial",
     n: randomBytes(16).toString("hex"),
     e: now + CONSOLE_TICKET_TTL_MS,
   };
@@ -62,7 +70,10 @@ export function signConsoleTicket(
 }
 
 /** Returns the payload of a genuine, unexpired ticket, or null. Does not consume it. */
-export function verifyConsoleTicket(ticket: string, now = Date.now()): ConsoleTicketPayload | null {
+export function verifyConsoleTicket(
+  ticket: string,
+  now = Date.now(),
+): (ConsoleTicketPayload & { m: ConsoleMode }) | null {
   if (typeof ticket !== "string" || ticket.length > 1024) return null;
   const [body, sig, extra] = ticket.split(".");
   if (!body || !sig || extra !== undefined) return null;
@@ -77,7 +88,9 @@ export function verifyConsoleTicket(ticket: string, now = Date.now()): ConsoleTi
   }
   if (p.p !== "vps-console" || typeof p.e !== "number" || p.e < now || !p.i || !p.u || !p.o || !p.n)
     return null;
-  return p;
+  const m = p.m ?? "serial";
+  if (!CONSOLE_MODES.includes(m)) return null;
+  return { ...p, m };
 }
 
 // Single use. Redis when available (shared by every gateway replica); otherwise this process only.
@@ -111,7 +124,9 @@ export async function issueConsoleTicket(
   organizationId: string,
   instanceId: string,
   meta: ActorMeta = {},
+  mode: ConsoleMode = "serial",
 ) {
+  if (!CONSOLE_MODES.includes(mode)) throw new ForbiddenError("Unknown console mode.");
   await requireOrgPermission(userId, organizationId, "compute:write");
   const row = await loadInstance(instanceId, { organizationId });
   if (row.status !== "RUNNING")
@@ -119,6 +134,10 @@ export async function issueConsoleTicket(
       `The console is available while the server is running. It is ${row.status.toLowerCase()}.`,
     );
   if (!row.driverRef) throw new ConflictError("The server has no VM yet.");
+  if (mode === "vnc" && row.node?.driver === "SIMULATOR")
+    throw new ConflictError(
+      "The graphical console is not available for simulated servers: there is no real screen to show. Use the text console.",
+    );
   await recordAudit({
     organizationId,
     actorType: "USER",
@@ -126,10 +145,11 @@ export async function issueConsoleTicket(
     action: "vps.console_ticket",
     targetType: "vps_instance",
     targetId: row.id,
+    metadata: { mode },
     ...meta,
   });
   return {
-    ticket: signConsoleTicket({ i: row.id, u: userId, o: organizationId }),
+    ticket: signConsoleTicket({ i: row.id, u: userId, o: organizationId, m: mode }),
     expiresInMs: CONSOLE_TICKET_TTL_MS,
   };
 }
@@ -140,16 +160,26 @@ export interface AuthorizedConsole {
   userId: string;
   name: string;
   simulated: boolean;
+  mode: ConsoleMode;
+  /** Opens the serial console (mode "serial"). */
   open: () => Promise<SerialConsole>;
+  /** Opens the graphical console (mode "vnc"). */
+  openVnc: () => Promise<VncConsole>;
 }
 
 /**
- * Gateway side: verify and consume a ticket, then re-check that the user still has
- * `compute:write` in the organization and that the server is still theirs and running.
+ * Gateway side: verify and consume a ticket for the console mode the browser asked for, then
+ * re-check that the user still has `compute:write` in the organization and that the server is
+ * still theirs and running.
  */
-export async function authorizeConsoleTicket(ticket: string): Promise<AuthorizedConsole> {
+export async function authorizeConsoleTicket(
+  ticket: string,
+  mode: ConsoleMode = "serial",
+): Promise<AuthorizedConsole> {
   const p = verifyConsoleTicket(ticket);
   if (!p) throw new ForbiddenError("Console link is invalid or expired. Open the console again.");
+  if (p.m !== mode)
+    throw new ForbiddenError("This console link is for a different console. Open the console again.");
   if (!(await consumeNonce(p.n)))
     throw new ForbiddenError("This console link was already used. Open the console again.");
   await requireOrgPermission(p.u, p.o, "compute:write");
@@ -168,7 +198,9 @@ export async function authorizeConsoleTicket(ticket: string): Promise<Authorized
     userId: p.u,
     name: inst.name,
     simulated: node.driver === "SIMULATOR",
+    mode: p.m,
     open: () => driverFor(node).serialConsole(ref, inst.hostname),
+    openVnc: () => driverFor(node).vncConsole(ref),
   };
 }
 

@@ -25,8 +25,63 @@ description: Base URL, endpoints, request format, headers and conventions.
 | DELETE | `/keys/{id}` | Revoke a key |
 | GET | `/usage` | Usage summary |
 | GET | `/requests` | Request logs |
+| GET/POST/PUT/PATCH/DELETE | `/compute/…` | Cloud VPS servers, firewall, snapshots, backups and SSH keys ([below](#cloud-vps)) |
 
 `/audio/transcriptions`, `/audio/speech`, `/batches`, `/rerank`, `/videos` and `/agents` return `501 endpoint_not_supported` until they ship. See the [API reference](/docs/api-reference) for every parameter.
+
+## Cloud VPS
+
+Manage Cloud VPS servers with the same API key and wallet as the AI API. Every endpoint is in the [API reference](/docs/api-reference#listServers) under **Cloud VPS**.
+
+Give the key **Cloud VPS: read** (`compute:read`) or **Cloud VPS: manage servers** (`compute:write`) when you create it. Cloud VPS requests act as the person who created the key: see [Cloud VPS keys](/docs/api-keys#cloud-vps-keys).
+
+Servers belong to the whole workspace, not to the key's project, and are billed hourly to the workspace wallet. A key's spend limit, model allowlist and project budget apply only to AI requests, so a key with a spend limit cannot order servers, resize them or turn on backups (`403 key_spend_limit_not_supported`). See [Billing and limits](/docs/api-keys#billing-and-limits).
+
+### Working with servers
+
+Operations run in the background. Creating a server returns `201` with `status: "provisioning"`, and actions return `202`. Poll the server until `pending_action` is `null`. One operation runs at a time on each server; a second one returns `409`.
+
+```bash tab="Catalog"
+curl {{API_BASE_URL}}/compute/regions -H "Authorization: Bearer $INRENT_API_KEY"
+curl {{API_BASE_URL}}/compute/images  -H "Authorization: Bearer $INRENT_API_KEY"
+curl {{API_BASE_URL}}/compute/plans   -H "Authorization: Bearer $INRENT_API_KEY"
+```
+
+```bash tab="Create"
+curl {{API_BASE_URL}}/compute/servers \
+  -H "Authorization: Bearer $INRENT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"web-1","region":"REGION_SLUG","image":"ubuntu-24.04","plan":"PLAN_SLUG","ssh_keys":["SHA256:…"]}'
+```
+
+```bash tab="Status"
+curl {{API_BASE_URL}}/compute/servers/SERVER_ID -H "Authorization: Bearer $INRENT_API_KEY"
+```
+
+```bash tab="Power"
+curl {{API_BASE_URL}}/compute/servers/SERVER_ID/actions \
+  -H "Authorization: Bearer $INRENT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type":"reboot"}'
+```
+
+```bash tab="Firewall"
+curl -X PUT {{API_BASE_URL}}/compute/servers/SERVER_ID/firewall \
+  -H "Authorization: Bearer $INRENT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled":true,"rules":[{"protocol":"tcp","port_range":"22","source_cidr":"203.0.113.0/24"},{"protocol":"tcp","port_range":"443"},{"protocol":"icmp"}]}'
+```
+
+```bash tab="Delete"
+curl -X DELETE {{API_BASE_URL}}/compute/servers/SERVER_ID -H "Authorization: Bearer $INRENT_API_KEY"
+```
+
+Use the slugs from `GET /compute/regions` and `GET /compute/plans`: a region's `available_plans` lists what can be ordered there right now. An empty list means there is no capacity in that region at the moment. Creating a server needs at least one day of its price in the wallet.
+
+> [!WARNING]
+> The root password is returned once, in the response to creating a server and to a `reinstall` action. Store it then: it cannot be retrieved later. No other secret is returned by the Cloud VPS API.
+
+Cloud VPS requests have their own rate limit, separate from model requests: 120 requests per minute per key (or the key's own requests-per-minute limit) and 300 per workspace.
 
 ## Model identifiers
 

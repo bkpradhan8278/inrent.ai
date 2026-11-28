@@ -1,0 +1,546 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRateLimitStore } from "@inrent/core";
+import { OPENAPI_SPEC } from "@inrent/core/openapi";
+
+/**
+ * /v1/compute/* routes with the VPS services, the database and key authentication mocked:
+ * permissions, acting-as-creator checks, error envelopes, secret handling and rate limits.
+ */
+
+const db = vi.hoisted(() => ({
+  apiKey: { findUnique: vi.fn() },
+  membership: { findUnique: vi.fn() },
+}));
+vi.mock("@inrent/db", async (orig) => ({ ...(await orig<object>()), prisma: db }));
+
+const vps = vi.hoisted(() => ({
+  addSshKey: vi.fn(),
+  backupNow: vi.fn(),
+  createInstance: vi.fn(),
+  createSnapshot: vi.fn(),
+  deleteInstance: vi.fn(),
+  deleteSnapshot: vi.fn(),
+  deleteSshKey: vi.fn(),
+  getFirewall: vi.fn(),
+  getInstanceJob: vi.fn(),
+  instanceActivity: vi.fn(),
+  instanceMetrics: vi.fn(),
+  listInstances: vi.fn(),
+  listSnapshots: vi.fn(),
+  listSshKeys: vi.fn(),
+  loadInstance: vi.fn(),
+  orderCatalog: vi.fn(),
+  powerAction: vi.fn(),
+  reinstallInstance: vi.fn(),
+  renameInstance: vi.fn(),
+  resizeInstance: vi.fn(),
+  resizeOptions: vi.fn(),
+  restoreSnapshot: vi.fn(),
+  serializeInstance: vi.fn((row: unknown) => row),
+  setBackups: vi.fn(),
+  setFirewall: vi.fn(),
+}));
+vi.mock("@inrent/services/vps", () => vps);
+
+const authMock = vi.hoisted(() => ({ authenticate: vi.fn() }));
+vi.mock("../../src/auth", async (orig) => ({ ...(await orig<object>()), authenticate: authMock.authenticate }));
+
+const { ServiceError } = await import("@inrent/services");
+const { createApp } = await import("../../src/app");
+
+const ORG = "11111111-1111-4111-8111-111111111111";
+const SERVER = "22222222-2222-4222-8222-222222222222";
+const SSH = "33333333-3333-4333-8333-333333333333";
+const CREATOR = "user-creator";
+
+const server = {
+  id: SERVER,
+  name: "web-1",
+  hostname: "web-1",
+  status: "RUNNING",
+  pendingJob: null,
+  category: "SHARED",
+  vcpu: 1,
+  ramMb: 1024,
+  diskGb: 20,
+  bandwidthGb: 1000,
+  ipv4: "203.0.113.10",
+  region: { slug: "in-lab-1", name: "Lab", city: "Simulator" },
+  image: { slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", defaultUser: "root" },
+  plan: { slug: "nano", name: "Nano" },
+  firewallEnabled: true,
+  priceMonthlyCents: 400,
+  backupsEnabled: false,
+  effectiveMonthlyCents: 400,
+  hourlyNano: "5479453",
+  suspendedReason: null,
+  lastError: null,
+  simulated: true,
+  createdAt: "2026-11-01T00:00:00.000Z",
+  billedThrough: "2026-11-01T00:00:00.000Z",
+};
+
+function auth(permissions: string[], extra: Record<string, unknown> = {}) {
+  return { kind: "api_key", keyId: "key-1", organizationId: ORG, projectId: "p", userId: null, permissions, keyRpm: null, planRpm: 20, planTpm: 1000, ...extra };
+}
+
+const reporter = { captureException: vi.fn() };
+
+function gateway() {
+  const deps = {
+    env: { IP_HASH_SALT: "test-salt-123", runtime: "test" },
+    logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+    reporter,
+    metrics: { rateLimited: { inc: vi.fn() }, authFailures: { inc: vi.fn() } },
+    rateLimitStore: new MemoryRateLimitStore(),
+    now: Date.now,
+    trustProxy: false,
+  } as never;
+  return createApp(deps).app;
+}
+
+const H = { authorization: "Bearer test", "content-type": "application/json" };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vps.serializeInstance.mockImplementation((row: unknown) => row);
+  db.apiKey.findUnique.mockResolvedValue({ createdById: CREATOR, displayPrefix: "sk-inrent-dev-abcd" });
+  db.membership.findUnique.mockResolvedValue({ role: "DEVELOPER", user: { deletedAt: null } });
+  vps.listInstances.mockResolvedValue([server]);
+  vps.loadInstance.mockResolvedValue(server);
+});
+
+describe("key permissions", () => {
+  it("refuses keys without a compute permission", async () => {
+    authMock.authenticate.mockResolvedValue(auth(["inference"]));
+    const res = await gateway().request("/v1/compute/servers", { headers: H });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toMatchObject({ type: "permission_error", code: "insufficient_key_permissions" });
+    expect(vps.listInstances).not.toHaveBeenCalled();
+  });
+
+  it("lets compute:read list but not change servers", async () => {
+    authMock.authenticate.mockResolvedValue(auth(["compute:read"]));
+    const app = gateway();
+    expect((await app.request("/v1/compute/servers", { headers: H })).status).toBe(200);
+    const del = await app.request(`/v1/compute/servers/${SERVER}`, { method: "DELETE", headers: H });
+    expect(del.status).toBe(403);
+    expect(vps.deleteInstance).not.toHaveBeenCalled();
+  });
+
+  it("treats compute:write as including compute:read", async () => {
+    authMock.authenticate.mockResolvedValue(auth(["compute:write"]));
+    const res = await gateway().request("/v1/compute/servers", { headers: H });
+    expect(res.status).toBe(200);
+  });
+
+  it("rejects the dashboard playground assertion", async () => {
+    authMock.authenticate.mockResolvedValue(auth(["inference"], { kind: "internal", keyId: null, userId: "u" }));
+    const res = await gateway().request("/v1/compute/servers", { headers: H });
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("acting as the key's creator", () => {
+  beforeEach(() => authMock.authenticate.mockResolvedValue(auth(["compute:read", "compute:write"])));
+
+  it("passes the creator's user id to the services", async () => {
+    vps.renameInstance.mockResolvedValue(undefined);
+    const res = await gateway().request(`/v1/compute/servers/${SERVER}`, { method: "PATCH", headers: { ...H, "user-agent": "ci/1" }, body: JSON.stringify({ name: "web-2" }) });
+    expect(res.status).toBe(200);
+    expect(vps.renameInstance).toHaveBeenCalledWith(CREATOR, ORG, SERVER, "web-2", expect.objectContaining({ userAgent: expect.stringContaining("sk-inrent-dev-abcd") }));
+  });
+
+  it("refuses keys minted by another key (no user to act as)", async () => {
+    db.apiKey.findUnique.mockResolvedValue({ createdById: null, displayPrefix: "x" });
+    const res = await gateway().request("/v1/compute/servers", { headers: H });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("key_has_no_user");
+  });
+
+  it("refuses when the creator left the organization or was deleted", async () => {
+    db.membership.findUnique.mockResolvedValue(null);
+    const app = gateway();
+    const res = await app.request("/v1/compute/servers", { headers: H });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("key_creator_not_member");
+
+    db.membership.findUnique.mockResolvedValue({ role: "OWNER", user: { deletedAt: new Date() } });
+    expect((await (await app.request("/v1/compute/servers", { headers: H })).json()).error.code).toBe("key_creator_not_member");
+  });
+
+  it("refuses writes when the creator's role lost compute:write, but still allows reads", async () => {
+    db.membership.findUnique.mockResolvedValue({ role: "VIEWER", user: { deletedAt: null } });
+    const app = gateway();
+    expect((await app.request("/v1/compute/servers", { headers: H })).status).toBe(200);
+    const res = await app.request(`/v1/compute/servers/${SERVER}/actions`, { method: "POST", headers: H, body: JSON.stringify({ type: "reboot" }) });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("key_creator_forbidden");
+    expect(vps.powerAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("servers", () => {
+  beforeEach(() => authMock.authenticate.mockResolvedValue(auth(["compute:read", "compute:write"])));
+
+  it("serializes servers in snake_case without internal fields", async () => {
+    vps.listInstances.mockResolvedValue([{ ...server, driverRef: "pve/100", node: "pve-01" }]);
+    const body = await (await gateway().request("/v1/compute/servers", { headers: H })).json();
+    expect(body.object).toBe("list");
+    expect(body.data[0]).toMatchObject({ id: SERVER, status: "running", memory_mb: 1024, price: { monthly_usd: "4.00", hourly_usd: "0.005479" }, simulated: true });
+    expect(body.data[0]).not.toHaveProperty("driverRef");
+    expect(body.data[0]).not.toHaveProperty("node");
+    expect(body.data[0]).not.toHaveProperty("driver_ref");
+  });
+
+  it("creates a server, resolving SSH keys by fingerprint, and returns the root password once", async () => {
+    vps.listSshKeys.mockResolvedValue([{ id: SSH, name: "laptop", fingerprint: "SHA256:abc", type: "ssh-ed25519", servers: 0, createdAt: "" }]);
+    vps.createInstance.mockResolvedValue({ instance: { ...server, status: "PROVISIONING" }, rootPassword: "pw-123" });
+    const res = await gateway().request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "web-1", region: "in-lab-1", image: "ubuntu-24.04", plan: "nano", ssh_keys: ["SHA256:abc"] }) });
+    expect(res.status).toBe(201);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = await res.json();
+    expect(body.data).toMatchObject({ status: "provisioning", root_password: "pw-123" });
+    expect(vps.createInstance).toHaveBeenCalledWith(CREATOR, ORG, { name: "web-1", region: "in-lab-1", image: "ubuntu-24.04", plan: "nano", sshKeyIds: [SSH] }, expect.any(Object));
+  });
+
+  it("rejects unknown SSH keys and malformed bodies before calling the services", async () => {
+    vps.listSshKeys.mockResolvedValue([]);
+    const app = gateway();
+    const unknown = await app.request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "a", region: "r", image: "i", plan: "p", ssh_keys: ["nope"] }) });
+    expect(unknown.status).toBe(400);
+    expect((await unknown.json()).error.param).toBe("ssh_keys");
+    const missing = await app.request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "a" }) });
+    expect(missing.status).toBe(400);
+    const bad = await app.request("/v1/compute/servers", { method: "POST", headers: H, body: "{nope" });
+    expect((await bad.json()).error.code).toBe("invalid_json");
+    expect(vps.createInstance).not.toHaveBeenCalled();
+  });
+
+  it("maps service errors to the gateway's error envelope", async () => {
+    const app = gateway();
+    const create = () => app.request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "a", region: "r", image: "i", plan: "p" }) });
+    const cases: Array<[InstanceType<typeof ServiceError>, number, string, string]> = [
+      [new ServiceError("insufficient_credits", "Add credits first", 402), 402, "insufficient_credits_error", "insufficient_credits"],
+      [new ServiceError("conflict", "Already exists", 409), 409, "conflict_error", "conflict"],
+      [new ServiceError("unavailable", "No capacity", 503), 503, "api_error", "capacity_unavailable"],
+      [new ServiceError("forbidden", "Nope", 403), 403, "permission_error", "permission_denied"],
+      [new ServiceError("validation_error", "Bad name", 400), 400, "invalid_request_error", "validation_error"],
+      [new ServiceError("not_found", "Server not found.", 404), 404, "not_found_error", "not_found"],
+    ];
+    for (const [err, status, type, code] of cases) {
+      vps.createInstance.mockRejectedValueOnce(err);
+      const res = await create();
+      expect(res.status).toBe(status);
+      expect((await res.json()).error).toMatchObject({ type, code, message: err.message });
+    }
+    // Running out of capacity is an expected answer, not a fault: it is not reported.
+    expect(reporter.captureException).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 for malformed ids without touching the database", async () => {
+    const res = await gateway().request("/v1/compute/servers/not-a-uuid", { headers: H });
+    expect(res.status).toBe(404);
+    expect((await res.json()).error.type).toBe("not_found_error");
+    expect(vps.loadInstance).not.toHaveBeenCalled();
+  });
+
+  it("queues power actions and returns the reinstall password once", async () => {
+    vps.powerAction.mockResolvedValue(undefined);
+    vps.reinstallInstance.mockResolvedValue({ rootPassword: "new-pw" });
+    const app = gateway();
+    const power = await app.request(`/v1/compute/servers/${SERVER}/actions`, { method: "POST", headers: H, body: JSON.stringify({ type: "force_stop" }) });
+    expect(power.status).toBe(202);
+    expect(vps.powerAction).toHaveBeenCalledWith(CREATOR, ORG, SERVER, "force_stop", expect.any(Object));
+    expect(JSON.stringify(await power.json())).not.toContain("root_password");
+
+    const re = await app.request(`/v1/compute/servers/${SERVER}/actions`, { method: "POST", headers: H, body: JSON.stringify({ type: "reinstall", image: "debian-12" }) });
+    expect(re.status).toBe(202);
+    expect(re.headers.get("cache-control")).toBe("no-store");
+    expect((await re.json()).data.root_password).toBe("new-pw");
+
+    const noImage = await app.request(`/v1/compute/servers/${SERVER}/actions`, { method: "POST", headers: H, body: JSON.stringify({ type: "reinstall" }) });
+    expect(noImage.status).toBe(400);
+  });
+
+  it("validates the metrics range and checks the server belongs to the organization", async () => {
+    vps.instanceMetrics.mockResolvedValue({ range: "6h", simulated: false, points: [{ t: "x", cpu: 1, ram: 2, disk: 3, netIn: 4, netOut: 5 }] });
+    const app = gateway();
+    expect((await app.request(`/v1/compute/servers/${SERVER}/metrics?range=2d`, { headers: H })).status).toBe(400);
+    const ok = await app.request(`/v1/compute/servers/${SERVER}/metrics?range=6h`, { headers: H });
+    expect((await ok.json()).data.points[0]).toEqual({ t: "x", cpu: 1, memory: 2, disk: 3, network_in: 4, network_out: 5 });
+    expect(vps.loadInstance).toHaveBeenCalledWith(SERVER, { organizationId: ORG });
+
+    vps.loadInstance.mockRejectedValueOnce(new ServiceError("not_found", "Server not found.", 404));
+    expect((await app.request(`/v1/compute/servers/${SERVER}/metrics`, { headers: H })).status).toBe(404);
+  });
+
+  it("maps firewall rules between snake_case and the service", async () => {
+    vps.setFirewall.mockResolvedValue(undefined);
+    vps.getFirewall.mockResolvedValue({ enabled: true, rules: [{ id: "r1", protocol: "tcp", portRange: "22", sourceCidr: "203.0.113.0/24", note: "" }] });
+    const res = await gateway().request(`/v1/compute/servers/${SERVER}/firewall`, {
+      method: "PUT",
+      headers: H,
+      body: JSON.stringify({ enabled: true, rules: [{ protocol: "tcp", port_range: "22", source_cidr: "203.0.113.0/24" }] }),
+    });
+    expect(res.status).toBe(200);
+    expect(vps.setFirewall).toHaveBeenCalledWith(CREATOR, ORG, SERVER, { enabled: true, rules: [{ protocol: "tcp", portRange: "22", sourceCidr: "203.0.113.0/24", note: undefined }] }, expect.any(Object));
+    expect((await res.json()).data.rules[0]).toEqual({ id: "r1", protocol: "tcp", port_range: "22", source_cidr: "203.0.113.0/24", note: null });
+  });
+});
+
+describe("actions, snapshots and keys", () => {
+  beforeEach(() => authMock.authenticate.mockResolvedValue(auth(["compute:read", "compute:write", "keys:write"])));
+
+  it("reports one action's status without its payload", async () => {
+    const JOB = "44444444-4444-4444-8444-444444444444";
+    vps.getInstanceJob.mockResolvedValue({ id: JOB, kind: "instance.power", status: "RUNNING", error: null, attempts: 1, maxAttempts: 3 });
+    const res = await gateway().request(`/v1/compute/servers/${SERVER}/actions/${JOB}`, { headers: H });
+    expect(res.status).toBe(200);
+    expect((await res.json()).data).toEqual({ id: JOB, kind: "instance.power", status: "running", attempts: 1, max_attempts: 3, error: null });
+    expect(vps.getInstanceJob).toHaveBeenCalledWith(ORG, SERVER, JOB);
+  });
+
+  it("creates, restores and deletes snapshots as the key's creator", async () => {
+    const SNAP = "55555555-5555-4555-8555-555555555555";
+    vps.createSnapshot.mockResolvedValue({ id: SNAP });
+    vps.restoreSnapshot.mockResolvedValue(undefined);
+    vps.deleteSnapshot.mockResolvedValue(undefined);
+    const app = gateway();
+    const made = await app.request(`/v1/compute/servers/${SERVER}/snapshots`, { method: "POST", headers: H, body: JSON.stringify({ name: "before-upgrade" }) });
+    expect(made.status).toBe(202);
+    expect((await made.json()).data).toEqual({ id: SNAP, kind: "snapshot", status: "creating" });
+    expect(vps.createSnapshot).toHaveBeenCalledWith(CREATOR, ORG, SERVER, "before-upgrade", expect.any(Object));
+    expect((await app.request(`/v1/compute/servers/${SERVER}/snapshots/${SNAP}/restore`, { method: "POST", headers: H })).status).toBe(202);
+    expect(vps.restoreSnapshot).toHaveBeenCalledWith(CREATOR, ORG, SERVER, SNAP, expect.any(Object));
+    expect((await app.request(`/v1/compute/servers/${SERVER}/snapshots/${SNAP}`, { method: "DELETE", headers: H })).status).toBe(202);
+    expect(vps.deleteSnapshot).toHaveBeenCalledWith(CREATOR, ORG, SERVER, SNAP, expect.any(Object));
+  });
+
+  it("toggles backups and resizes", async () => {
+    vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 480 });
+    vps.resizeInstance.mockResolvedValue(undefined);
+    const app = gateway();
+    const on = await app.request(`/v1/compute/servers/${SERVER}/backups`, { method: "PUT", headers: H, body: JSON.stringify({ enabled: true }) });
+    expect((await on.json()).data).toEqual({ enabled: true, price: { currency: "USD", monthly_usd: "4.80" } });
+    expect((await app.request(`/v1/compute/servers/${SERVER}/backups`, { method: "PUT", headers: H, body: JSON.stringify({ enabled: "yes" }) })).status).toBe(400);
+    const resized = await app.request(`/v1/compute/servers/${SERVER}/resize`, { method: "POST", headers: H, body: JSON.stringify({ plan: "micro" }) });
+    expect(resized.status).toBe(202);
+    expect(vps.resizeInstance).toHaveBeenCalledWith(CREATOR, ORG, SERVER, "micro", expect.any(Object));
+  });
+
+  it("manages SSH keys and never returns the public key material it does not need", async () => {
+    vps.listSshKeys.mockResolvedValue([{ id: SSH, name: "laptop", fingerprint: "SHA256:abc", type: "ssh-ed25519", servers: 2, createdAt: "2026-11-01T00:00:00.000Z" }]);
+    vps.addSshKey.mockResolvedValue({ id: SSH, name: "laptop", fingerprint: "SHA256:abc" });
+    vps.deleteSshKey.mockResolvedValue(undefined);
+    const app = gateway();
+    const list = await (await app.request("/v1/compute/ssh-keys", { headers: H })).json();
+    expect(list.data[0]).toEqual({ id: SSH, name: "laptop", fingerprint: "SHA256:abc", type: "ssh-ed25519", servers: 2, created_at: "2026-11-01T00:00:00.000Z" });
+    const add = await app.request("/v1/compute/ssh-keys", { method: "POST", headers: H, body: JSON.stringify({ name: "laptop", public_key: "ssh-ed25519 AAAA laptop" }) });
+    expect(add.status).toBe(201);
+    expect(vps.addSshKey).toHaveBeenCalledWith(CREATOR, ORG, { name: "laptop", publicKey: "ssh-ed25519 AAAA laptop" }, expect.any(Object));
+    expect((await app.request(`/v1/compute/ssh-keys/${SSH}`, { method: "DELETE", headers: H })).status).toBe(200);
+  });
+
+  it("refuses to mint compute keys through POST /v1/keys (no person to act as)", async () => {
+    const res = await gateway().request("/v1/keys", { method: "POST", headers: H, body: JSON.stringify({ name: "ci", permissions: ["compute:read"] }) });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: "compute_permission_needs_user", param: "permissions" });
+  });
+});
+
+describe("rate limits", () => {
+  it("limits Cloud VPS requests per key with standard headers", async () => {
+    authMock.authenticate.mockResolvedValue(auth(["compute:read"], { keyRpm: 2 }));
+    const app = gateway();
+    const first = await app.request("/v1/compute/servers", { headers: H });
+    expect(first.headers.get("x-ratelimit-limit-requests")).toBe("2");
+    expect((await app.request("/v1/compute/servers", { headers: H })).status).toBe(200);
+    const third = await app.request("/v1/compute/servers", { headers: H });
+    expect(third.status).toBe(429);
+    expect(third.headers.get("retry-after")).toBeTruthy();
+    expect((await third.json()).error.code).toBe("rate_limit_exceeded");
+  });
+});
+
+describe("keys with a spend limit", () => {
+  // A key's spend limit bounds AI requests only; servers are billed to the organization wallet.
+  beforeEach(() => authMock.authenticate.mockResolvedValue(auth(["compute:write"], { keySpendLimitNano: 1_000_000n })));
+
+  it("cannot take on new Cloud VPS charges: order, resize or turn backups on", async () => {
+    const app = gateway();
+    const order = await app.request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "web-1", region: "in-lab-1", image: "ubuntu-24.04", plan: "xl" }) });
+    expect(order.status).toBe(403);
+    const err = (await order.json()).error;
+    expect(err).toMatchObject({ type: "permission_error", code: "key_spend_limit_not_supported" });
+    expect(err.message).toContain("AI requests only");
+    const resize = await app.request(`/v1/compute/servers/${SERVER}/resize`, { method: "POST", headers: H, body: JSON.stringify({ plan: "xl" }) });
+    expect(resize.status).toBe(403);
+    const backupsOn = await app.request(`/v1/compute/servers/${SERVER}/backups`, { method: "PUT", headers: H, body: JSON.stringify({ enabled: true }) });
+    expect(backupsOn.status).toBe(403);
+    expect(vps.createInstance).not.toHaveBeenCalled();
+    expect(vps.resizeInstance).not.toHaveBeenCalled();
+    expect(vps.setBackups).not.toHaveBeenCalled();
+  });
+
+  it("can still read, power-cycle, turn backups off and delete", async () => {
+    vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 400 });
+    const app = gateway();
+    expect((await app.request("/v1/compute/servers", { headers: H })).status).toBe(200);
+    expect((await app.request(`/v1/compute/servers/${SERVER}/actions`, { method: "POST", headers: H, body: JSON.stringify({ type: "reboot" }) })).status).toBe(202);
+    expect((await app.request(`/v1/compute/servers/${SERVER}/backups`, { method: "PUT", headers: H, body: JSON.stringify({ enabled: false }) })).status).toBe(200);
+    expect((await app.request(`/v1/compute/servers/${SERVER}`, { method: "DELETE", headers: H })).status).toBe(202);
+  });
+
+  it("does not affect keys without a spend limit", async () => {
+    authMock.authenticate.mockResolvedValue(auth(["compute:write"], { keySpendLimitNano: null, projectBudgetNano: null }));
+    vps.createInstance.mockResolvedValue({ instance: server, rootPassword: "pw" });
+    const res = await gateway().request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "web-1", region: "in-lab-1", image: "ubuntu-24.04", plan: "nano" }) });
+    expect(res.status).toBe(201);
+  });
+});
+
+// ── The published OpenAPI document describes what the routes really return ──
+
+type Schema = Record<string, unknown>;
+const componentSchemas = OPENAPI_SPEC.components.schemas as unknown as Record<string, Schema>;
+
+function resolveRef(s: Schema): Schema {
+  let out = s;
+  while (typeof out.$ref === "string") out = componentSchemas[out.$ref.split("/").pop()!]!;
+  return out;
+}
+
+function jsonType(v: unknown): string {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  if (typeof v === "number") return Number.isInteger(v) ? "integer" : "number";
+  return typeof v;
+}
+
+/** A small JSON Schema check covering what the spec uses: $ref, type, const, enum, required, properties, additionalProperties, items. */
+function violations(value: unknown, schema: Schema, at = "$", out: string[] = []): string[] {
+  const s = resolveRef(schema);
+  if ("const" in s) {
+    if (value !== s.const) out.push(`${at}: expected ${JSON.stringify(s.const)}, got ${JSON.stringify(value)}`);
+    return out;
+  }
+  if (s.type !== undefined) {
+    const allowed = (Array.isArray(s.type) ? s.type : [s.type]) as string[];
+    const actual = jsonType(value);
+    if (!allowed.includes(actual) && !(actual === "integer" && allowed.includes("number"))) {
+      out.push(`${at}: ${actual} is not ${allowed.join(" | ")}`);
+      return out;
+    }
+  }
+  if (value === null) return out;
+  if (Array.isArray(s.enum) && !s.enum.includes(value)) out.push(`${at}: ${JSON.stringify(value)} is not one of ${s.enum.join(", ")}`);
+  if (Array.isArray(value) && s.items) value.forEach((v, i) => violations(v, s.items as Schema, `${at}[${i}]`, out));
+  if (jsonType(value) === "object" && s.properties) {
+    const props = s.properties as Record<string, Schema>;
+    const obj = value as Record<string, unknown>;
+    for (const k of (s.required as string[] | undefined) ?? []) if (!(k in obj)) out.push(`${at}.${k}: missing`);
+    for (const [k, v] of Object.entries(obj)) {
+      if (props[k]) violations(v, props[k], `${at}.${k}`, out);
+      else if (s.additionalProperties === false) out.push(`${at}.${k}: returned but not in the schema`);
+    }
+  }
+  return out;
+}
+
+type SpecOp = { operationId: string; responses: Record<string, { content?: Record<string, { schema: Schema }> }> };
+const computeOps = Object.entries(OPENAPI_SPEC.paths)
+  .filter(([path]) => path.startsWith("/compute/"))
+  .flatMap(([, item]) => Object.entries(item as Record<string, SpecOp>).map(([method, op]) => ({ method, op })));
+
+describe("OpenAPI response schemas match the Cloud VPS routes", () => {
+  const JOB = "44444444-4444-4444-8444-444444444444";
+  const SNAP = "55555555-5555-4555-8555-555555555555";
+  const RULE = "66666666-6666-4666-8666-666666666666";
+  const T = "2026-11-01T00:00:00.000Z";
+
+  beforeEach(() => {
+    authMock.authenticate.mockResolvedValue(auth(["compute:write"], { keySpendLimitNano: null }));
+    vps.orderCatalog.mockResolvedValue({
+      regions: [{ slug: "in-lab-1", name: "Lab", city: "Simulator", country: "IN", simulated: true, freeIps: 3, availablePlans: ["nano"], images: ["ubuntu-24.04"] }],
+      images: [{ slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", version: "24.04", minDiskGb: 10, defaultUser: "root" }],
+      plans: [
+        { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramMb: 1024, diskGb: 20, bandwidthGb: 1000, tagline: "Small sites", priceMonthlyCents: 400, hourlyNano: "5479453" },
+        { slug: "xl", name: "XL", category: "DEDICATED", vcpu: 8, ramMb: 32768, diskGb: 320, bandwidthGb: 8000, tagline: "", priceMonthlyCents: null, hourlyNano: null },
+      ],
+    });
+    vps.createInstance.mockResolvedValue({ instance: { ...server, status: "PROVISIONING", ipv4: null, plan: null }, rootPassword: "pw-123" });
+    vps.instanceActivity.mockResolvedValue([
+      { id: JOB, kind: "instance.power", action: "reboot", status: "DONE", attempts: 1, error: null, createdAt: T, finishedAt: T },
+      { id: JOB, kind: "instance.provision", action: null, status: "FAILED", attempts: 3, error: "boom", createdAt: T, finishedAt: null },
+    ]);
+    vps.getInstanceJob.mockResolvedValue({ id: JOB, kind: "instance.power", status: "QUEUED", error: null, attempts: 0, maxAttempts: 3 });
+    vps.reinstallInstance.mockResolvedValue({ rootPassword: "pw-456" });
+    vps.instanceMetrics.mockResolvedValue({ range: "1h", simulated: false, points: [{ t: T, cpu: 1.5, ram: 20, disk: 30, netIn: 0, netOut: 2.25 }] });
+    vps.getFirewall.mockResolvedValue({
+      enabled: true,
+      rules: [
+        { id: RULE, protocol: "tcp", portRange: "22", sourceCidr: "0.0.0.0/0", note: "ssh" },
+        { id: RULE, protocol: "icmp", portRange: "", sourceCidr: "10.0.0.0/8", note: "" },
+      ],
+    });
+    vps.listSnapshots.mockResolvedValue([{ id: SNAP, kind: "BACKUP", name: "nightly", status: "READY", sizeGb: 2.5, automatic: true, createdAt: T }]);
+    vps.createSnapshot.mockResolvedValue({ id: SNAP });
+    vps.backupNow.mockResolvedValue({ id: SNAP });
+    vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 480 });
+    vps.resizeOptions.mockResolvedValue([{ slug: "micro", name: "Micro", vcpu: 2, ramMb: 2048, diskGb: 40, bandwidthGb: 2000, priceMonthlyCents: 800, hourlyNano: "10958904" }]);
+    vps.listSshKeys.mockResolvedValue([{ id: SSH, name: "laptop", fingerprint: "SHA256:abc", type: "ssh-ed25519", servers: 2, createdAt: T }]);
+    vps.addSshKey.mockResolvedValue({ id: SSH, name: "laptop", fingerprint: "SHA256:abc" });
+  });
+
+  const S = `/v1/compute/servers/${SERVER}`;
+  const calls: Record<string, { method?: string; url: string; body?: unknown; status: number }> = {
+    listComputeRegions: { url: "/v1/compute/regions", status: 200 },
+    listComputeImages: { url: "/v1/compute/images", status: 200 },
+    listComputePlans: { url: "/v1/compute/plans", status: 200 },
+    listServers: { url: "/v1/compute/servers", status: 200 },
+    createServer: { method: "POST", url: "/v1/compute/servers", body: { name: "web-1", region: "in-lab-1", image: "ubuntu-24.04", plan: "nano" }, status: 201 },
+    getServer: { url: S, status: 200 },
+    renameServer: { method: "PATCH", url: S, body: { name: "web-2" }, status: 200 },
+    deleteServer: { method: "DELETE", url: S, status: 202 },
+    listServerActions: { url: `${S}/actions`, status: 200 },
+    serverAction: { method: "POST", url: `${S}/actions`, body: { type: "reinstall", image: "ubuntu-24.04" }, status: 202 },
+    getServerAction: { url: `${S}/actions/${JOB}`, status: 200 },
+    getServerMetrics: { url: `${S}/metrics?range=1h`, status: 200 },
+    getServerFirewall: { url: `${S}/firewall`, status: 200 },
+    setServerFirewall: { method: "PUT", url: `${S}/firewall`, body: { enabled: true, rules: [{ protocol: "tcp", port_range: "22" }] }, status: 200 },
+    listServerSnapshots: { url: `${S}/snapshots`, status: 200 },
+    createServerSnapshot: { method: "POST", url: `${S}/snapshots`, body: {}, status: 202 },
+    restoreServerSnapshot: { method: "POST", url: `${S}/snapshots/${SNAP}/restore`, status: 202 },
+    deleteServerSnapshot: { method: "DELETE", url: `${S}/snapshots/${SNAP}`, status: 202 },
+    setServerBackups: { method: "PUT", url: `${S}/backups`, body: { enabled: true }, status: 200 },
+    backupServerNow: { method: "POST", url: `${S}/backups`, status: 202 },
+    listServerResizeOptions: { url: `${S}/resize`, status: 200 },
+    resizeServer: { method: "POST", url: `${S}/resize`, body: { plan: "micro" }, status: 202 },
+    listSshKeys: { url: "/v1/compute/ssh-keys", status: 200 },
+    addSshKey: { method: "POST", url: "/v1/compute/ssh-keys", body: { name: "laptop", public_key: "ssh-ed25519 AAAA laptop" }, status: 201 },
+    deleteSshKey: { method: "DELETE", url: `/v1/compute/ssh-keys/${SSH}`, status: 200 },
+  };
+
+  it("exercises every documented Cloud VPS operation", () => {
+    expect(Object.keys(calls).sort()).toEqual(computeOps.map((o) => o.op.operationId).sort());
+  });
+
+  for (const { method, op } of computeOps) {
+    it(`${method.toUpperCase()} ${op.operationId} returns the declared shape`, async () => {
+      const call = calls[op.operationId]!;
+      const res = await gateway().request(call.url, { method: call.method ?? "GET", headers: H, body: call.body === undefined ? undefined : JSON.stringify(call.body) });
+      expect(res.status).toBe(call.status);
+      const schema = op.responses[String(call.status)]?.content?.["application/json"]?.schema;
+      expect(schema, `${op.operationId} ${call.status} declares a JSON schema`).toBeDefined();
+      expect(violations(await res.json(), schema!)).toEqual([]);
+    });
+  }
+
+  it("catches a response that leaves out the envelope", () => {
+    const op = computeOps.find((o) => o.op.operationId === "getServer")!.op;
+    const schema = op.responses["200"]!.content!["application/json"]!.schema;
+    expect(violations({ id: SERVER, name: "web-1" }, schema)).toContain("$.data: missing");
+    expect(violations({ data: { ...server } }, schema).length).toBeGreaterThan(0);
+  });
+});

@@ -9,8 +9,9 @@ INRENT sells KVM virtual servers on its own hardware, in the same account and fr
 | Ordering, placement, IP assignment, job queue, hourly billing from the wallet, suspension on an empty wallet, console pages, admin pages | **Working.** Exercised end to end in the browser against the simulator. |
 | Proxmox VE driver (`packages/services/src/vps/virt/proxmox.ts`) | **Working on real hardware** (Lenovo SR650, Proxmox VE 9.2.2, 27 Nov 2026): node registration through a limited API token, provisioning from a cloud-init template, reinstall, console. Also covered by protocol-level tests (`vpsProxmox.test.ts`) and a real-TLS pinning test (`vpsProxmoxTls.test.ts`). Snapshots, backups and firewall enforcement still need the acceptance checklist below. |
 | Simulator driver | **Not real.** It creates no machines and returns synthetic metrics, so the platform can be developed without hardware. Everything on it is labelled *Simulated*, and it refuses to run in production unless `ALLOW_VPS_SIMULATOR=true` (staging only). |
-| Browser console | **Working.** Serial console in the browser (xterm.js) through the console gateway (`apps/console`); tested end to end on a real VM, including a root login. |
-| Snapshots, backups, firewall editing, resize in the console | Driver supports them; customer pages come next. |
+| Browser console | **Working.** Text (serial, xterm.js) and Screen (graphical, noVNC) consoles through the console gateway (`apps/console`); both tested end to end on real VMs, including a root login. |
+| Reset root password | **Working** on images that run the QEMU guest agent: tested on a real VM (reset, then root login with the new password through the Screen console). On an image without the agent it fails with a clear message and changes nothing, after retrying for about 45 seconds in case the server is still booting (also tested on a real VM). |
+| Firewall editing, snapshots, daily backups, resize, rename | **Built** in the console (server page tabs) and the public API (`/v1/compute`). Proxmox firewall rules are enforced only once the datacenter firewall is on (step 4.8); snapshot, backup and resize still need the acceptance checklist below on the first production node. |
 
 ## How it fits together
 
@@ -57,14 +58,17 @@ One template per image you sell. Ubuntu 24.04 as template 9000:
 ```bash
 cd /var/lib/vz/template/iso
 wget https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+# The guest agent is needed for "Reset root password" and for disk usage; cloud images lack it.
+apt install -y libguestfs-tools
+virt-customize -a noble-server-cloudimg-amd64.img --install qemu-guest-agent
 qm create 9000 --name tpl-ubuntu-2404 --memory 1024 --cores 1 --net0 virtio,bridge=vmbr0 \
-  --scsihw virtio-scsi-pci --agent enabled=1 --serial0 socket --vga serial0
+  --scsihw virtio-scsi-pci --agent enabled=1 --serial0 socket
 qm importdisk 9000 noble-server-cloudimg-amd64.img local-zfs
 qm set 9000 --scsi0 local-zfs:vm-9000-disk-0 --ide2 local-zfs:cloudinit --boot order=scsi0
 qm template 9000
 ```
 
-Repeat for Ubuntu 22.04, Debian 12/13 (`genericcloud`), AlmaLinux 9 and Rocky 9 (`GenericCloud` qcow2) as 9001, 9002… Install `qemu-guest-agent` in each template so disk usage is reported.
+Repeat for Ubuntu 22.04, Debian 12/13 (`genericcloud`), AlmaLinux 9 and Rocky 9 (`GenericCloud` qcow2) as 9001, 9002… Install `qemu-guest-agent` in each template (as above): without it a server cannot have its root password reset and its disk usage is not reported. Keep the default display (do not set `--vga serial0`), or the Screen console has nothing to show; `--serial0 socket` gives the Text console.
 
 ## 3. Create an API token for INRENT
 
@@ -72,12 +76,12 @@ Never give INRENT `root@pam`:
 
 ```bash
 pveum user add inrent@pve --comment "INRENT control plane"
-pveum role add INRENTControl --privs "VM.Allocate VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.Monitor VM.Audit VM.PowerMgmt VM.Snapshot VM.Snapshot.Rollback VM.Backup VM.Console Datastore.AllocateSpace Datastore.Audit Sys.Audit SDN.Use"
+pveum role add INRENTControl --privs "VM.Allocate VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.Monitor VM.Audit VM.PowerMgmt VM.Snapshot VM.Snapshot.Rollback VM.Backup VM.Console VM.GuestAgent.Unrestricted Datastore.AllocateSpace Datastore.Audit Sys.Audit SDN.Use"
 pveum acl modify / --users inrent@pve --roles INRENTControl
 pveum user token add inrent@pve control --privsep 0
 ```
 
-The token is printed once; the credential is `inrent@pve!control=<secret>`. Pin the self-signed certificate:
+`VM.GuestAgent.Unrestricted` lets INRENT set a password through the guest agent (Proxmox VE 9 has separate guest-agent privileges; on an existing role add it with `pveum role modify INRENTControl --append 1 --privs VM.GuestAgent.Unrestricted`). The token is printed once; the credential is `inrent@pve!control=<secret>`. Pin the self-signed certificate:
 
 ```bash
 openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
@@ -105,6 +109,8 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 - [ ] Ports 22/80/443 and ping reach the server; another port does not.
 - [ ] Shut down, power on, restart and force off all work and the status follows.
 - [ ] Reinstall wipes the disk; the new password and keys work.
+- [ ] Reset root password: the new password works for root (Screen or Text console, or SSH if password login is on); on an image without the guest agent the reset fails with a clear message.
+- [ ] Console: Text shows a login prompt; Screen shows the display and takes keyboard and mouse input.
 - [ ] Delete removes the VM in Proxmox; the IP goes to quarantine; the wallet shows the charge for the hours used.
 - [ ] Usage charts show real numbers (disk once the guest agent runs).
 - [ ] Stop the Proxmox API: the node turns **offline** in admin and new orders for that region are refused; restore it and it returns.
@@ -116,17 +122,29 @@ Failures show with their error in **Admin → Cloud VPS → Jobs**.
 
 ```
 browser (xterm.js)  ──wss console.inrent.ai/v1/serial?t=<ticket>──►  apps/console  ──wss (API token, pinned TLS)──►  Proxmox termproxy  ──►  VM serial0
+browser (noVNC)     ──wss console.inrent.ai/v1/vnc?t=<ticket>─────►  apps/console  ──wss (API token, pinned TLS)──►  Proxmox vncproxy   ──►  VM display
 ```
 
-- The server page's **Console** button opens `app.inrent.ai/vps/<id>/console`. The page asks the web app for a **ticket** (server action, needs `compute:write` because a console is root access). A ticket is HMAC-signed, names the user, organization and server, lives **60 seconds** and works **once** (nonce stored in Redis).
-- The gateway accepts websockets only from INRENT origins, verifies and consumes the ticket, re-checks the permission and that the server is running, then opens Proxmox's `termproxy` on `serial0` with INRENT's own API token and relays bytes. The browser never sees the token or the hypervisor.
-- Only keystrokes, resize and keep-alive messages are passed on. Sessions close after 30 minutes without typing or 4 hours in total. Every session is in the audit log (`vps.console_ticket`, `vps.console_opened`, `vps.console_closed`).
-- Servers on simulator nodes get a pretend terminal so the flow can be tried without hardware.
-- It is a serial console: templates need `serial0: socket` (the template recipe above has it). Customers log in as root with the password shown at creation or after a reinstall.
+The console page has a **Text | Screen** switch (`/vps/<id>/console` and `/vps/<id>/console?view=screen`). Text is the serial console: fast, copy and paste work. Screen is the server's display, keyboard and mouse, for boot problems and images without a serial login.
+
+- The server page's **Console** button opens `app.inrent.ai/vps/<id>/console`. The page asks the web app for a **ticket** (server action, needs `compute:write` because a console is root access). A ticket is HMAC-signed, names the user, organization, server and console mode (`serial` or `vnc`), lives **60 seconds** and works **once** (nonce stored in Redis). A ticket for one mode is refused by the other route.
+- The gateway accepts websockets only from INRENT origins, verifies and consumes the ticket, re-checks the permission and that the server is running, then opens Proxmox with INRENT's own API token (TLS pinned to the node's fingerprint, no session resumption) and relays. The browser never sees the token or the hypervisor.
+- Text: only keystrokes, resize and keep-alive messages are passed on.
+- Screen: Proxmox protects each display session with a one-time VNC password (`vncproxy generate-password`). **The gateway answers that password challenge itself** and then offers the browser a session without a password (RFB security type "None": the single-use ticket already authenticated it). After both handshakes it relays the binary VNC stream unchanged, with size limits (128 KiB per browser message, 16 MiB per display message) and back-pressure. The VNC password is therefore never in a page, a server-action response, a URL or a websocket frame the browser receives. (The alternative, handing the password to the page so noVNC can answer, would put a reusable display credential in the browser for the life of the session; it gains nothing, because the gateway must hold the API token anyway.)
+- The Screen page has **Type text** (types a password or command as key presses, US layout) and **Ctrl+Alt+Del**.
+- Sessions close after 30 minutes without input or 4 hours in total. Input means keystrokes on Text; on Screen it means key presses, mouse movement and clicks, and paste. The viewer's own messages (screen-update requests, encodings, pixel format) do not count, so an abandoned Screen tab closes on time. Every session is in the audit log (`vps.console_ticket`, `vps.console_opened`, `vps.console_closed`, each with the mode).
+- Servers on simulator nodes get a pretend terminal in Text; Screen says it is not available for simulated servers.
+- Text needs `serial0: socket` in the template; Screen needs a display (the default VGA). Customers log in as root with the password shown at creation, after a reinstall or after a password reset.
 
 **Running it.** Development: `pnpm --filter @inrent/console dev` (port 8380; `pnpm dev` at the root starts it too). Production: run `apps/console` (`pnpm --filter @inrent/console build && node apps/console/dist/index.js`) next to the web app, route `console.inrent.ai` to it (already in `infrastructure/cloudflared/config.yml`; add the DNS route with `cloudflared tunnel route dns inrent-laptop console.inrent.ai`). It needs the same `.env` (database, Redis, `INTERNAL_SERVICE_SECRET`, `INRENT_ENCRYPTION_KEYS`, `NEXT_PUBLIC_ROOT_DOMAIN`).
 
-A graphical (VNC) console for images without a serial getty is a later addition; the driver already has `console()` for Proxmox `vncproxy`.
+### Reset root password
+
+**Danger zone → Reset root password** on the server page (server running, nothing else in progress, `compute:write`). INRENT generates a new password like the one at creation, queues an `instance.password` job carrying it encrypted for that server (`aad.vpsRootPassword`), and the worker sets it inside the VM through the QEMU guest agent (`POST /nodes/<node>/qemu/<vmid>/agent/set-user-password`). The password is wiped from the job as soon as it has been used or the job has failed. The page waits for the job and shows the password once, after it works; if the job fails, it says so and the old password keeps working. Audit: `vps.password_reset`.
+
+If the guest agent does not answer (`QEMU guest agent is not running`, or a timeout), the job is retried after 15 and 30 seconds: right after a start or restart the agent only answers once the system has booted. If it still does not answer, the job fails with a message saying so: wait a minute and try again if the server has just started; otherwise the image may not include the agent, and the password can be changed with `passwd` after logging in. A VM with no agent device in its configuration (`No QEMU guest agent configured`) fails at once, without retries. Either way nothing changes on the server, and the old password keeps working. Servers created before the agent was added to a template get it on reinstall.
+
+If the customer closes the dialog while the password is being set, the page does not throw the password away: it shows it straight away with a note that it applies as soon as the server answers.
 
 ## 7. More nodes
 

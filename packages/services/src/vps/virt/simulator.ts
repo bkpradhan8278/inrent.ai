@@ -3,7 +3,6 @@ import { prisma } from "@inrent/db";
 import {
   round1 as round,
   type SerialConsole,
-  type ConsoleAccess,
   type FirewallRule,
   type NodeInfo,
   type NodeRecord,
@@ -12,6 +11,7 @@ import {
   type VmSize,
   type VmSpec,
   type VmUsage,
+  type VncConsole,
 } from "./types";
 
 /**
@@ -159,25 +159,16 @@ export class SimulatorDriver implements VirtDriver {
     await delay(500 / speed());
   }
 
-  async console(ref: string): Promise<ConsoleAccess> {
-    return {
-      kind: "simulated",
-      lines: [
-        `[    0.000000] Linux version 6.8.0 (simulated guest ${ref})`,
-        "[    0.412815] KVM: paravirtualised clock detected",
-        "[    1.203441] virtio_net virtio0 ens18: renamed from eth0",
-        "[    2.118902] cloud-init[512]: Cloud-init v. 24.1 running init-local",
-        "[    4.730115] cloud-init[640]: Generating SSH host keys",
-        "[  OK  ] Started OpenBSD Secure Shell server.",
-        "[  OK  ] Reached target Multi-User System.",
-        "",
-        "This is a simulated console: the server runs on a node that uses the simulator driver,",
-        "so there is no real machine to attach to. On a Proxmox node this opens the VM display.",
-      ],
-    };
+  async vncConsole(): Promise<VncConsole> {
+    // There is no display to show; the console page explains that instead.
+    return { kind: "simulated" };
   }
 
   async serialConsole(_ref: string, hostname: string): Promise<SerialConsole> {
     return { kind: "simulated", hostname };
+  }
+
+  async setPassword(_ref: string, _user: string, _password: string): Promise<void> {
+    await delay(1500 / speed());
   }
 }

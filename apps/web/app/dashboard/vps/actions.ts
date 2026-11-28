@@ -10,7 +10,9 @@ import {
   createInstance,
   createSnapshot,
   deleteSnapshot,
+  getInstanceJob,
   renameInstance,
+  resetRootPassword,
   resizeInstance,
   restoreSnapshot,
   setBackups,
@@ -24,6 +26,7 @@ import {
   powerAction,
   reinstallInstance,
   serializeInstance,
+  type ConsoleMode,
   type CreateInstanceInput,
   type MetricsRange,
   type PowerAction,
@@ -84,15 +87,30 @@ export async function deleteSshKeyAction(id: string) {
   return run(({ userId, orgId, meta }) => deleteSshKey(userId, orgId, id, meta), ["/dashboard/vps/ssh-keys"]);
 }
 
-/** A 60-second, single-use websocket URL for the server's browser console (root access: compute:write). */
-export async function openConsoleAction(id: string) {
+const server = (id: string) => ["/dashboard/vps", `/dashboard/vps/${id}`];
+
+/**
+ * A 60-second, single-use websocket URL for the server's browser console (root access:
+ * compute:write). "serial" is the text console; "vnc" is the screen. The URL carries only the
+ * ticket: the gateway answers the hypervisor's VNC password itself, so no password reaches the page.
+ */
+export async function openConsoleAction(id: string, mode: ConsoleMode = "serial") {
   return run(async ({ userId, orgId, meta }) => {
-    const { ticket } = await issueConsoleTicket(userId, orgId, id, meta);
-    return { url: `${consoleGatewayUrl()}/v1/serial?t=${encodeURIComponent(ticket)}` };
+    const m: ConsoleMode = mode === "vnc" ? "vnc" : "serial";
+    const { ticket } = await issueConsoleTicket(userId, orgId, id, meta, m);
+    return { url: `${consoleGatewayUrl()}/v1/${m}?t=${encodeURIComponent(ticket)}` };
   }, []);
 }
 
-const server = (id: string) => ["/dashboard/vps", `/dashboard/vps/${id}`];
+/** Sets a new root password inside the running server. The password is returned once, here. */
+export async function resetPasswordAction(id: string) {
+  return run(({ userId, orgId, meta }) => resetRootPassword(userId, orgId, id, meta), server(id));
+}
+
+/** Polled while a job runs; read-only. */
+export async function jobStatusAction(id: string, jobId: string) {
+  return run(({ orgId }) => getInstanceJob(orgId, id, jobId), []);
+}
 
 export async function renameServerAction(id: string, name: string) {
   return run(({ userId, orgId, meta }) => renameInstance(userId, orgId, id, name, meta), server(id));

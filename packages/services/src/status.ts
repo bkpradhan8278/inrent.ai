@@ -15,9 +15,11 @@ export interface StatusComponent {
  * incidents). When there is no signal the status is "unknown" — never assumed operational.
  */
 export async function getPlatformStatus(signals: { gateway: { ok: boolean; latencyMs: number } | null; database: boolean }) {
-  const [providers, incidents] = await Promise.all([
+  const [providers, incidents, vpsNodes] = await Promise.all([
     prisma.provider.findMany({ where: { enabled: true }, select: { slug: true, name: true, healthStatus: true, lastHealthCheckAt: true } }),
     prisma.incident.findMany({ where: { OR: [{ resolvedAt: null }, { resolvedAt: { gte: new Date(Date.now() - 14 * 86_400_000) } }] }, orderBy: { startedAt: "desc" }, take: 20 }),
+    // Nodes in maintenance are excluded on purpose: planned work is not an outage.
+    prisma.vpsNode.findMany({ where: { status: { not: "MAINTENANCE" } }, select: { status: true } }).catch(() => null),
   ]);
 
   const open = incidents.filter((i) => !i.resolvedAt);
@@ -41,6 +43,17 @@ export async function getPlatformStatus(signals: { gateway: { ok: boolean; laten
     modelsDetail = "No providers enabled yet.";
   }
 
+  // Cloud VPS: derived from the hypervisor nodes' last reported state, never assumed.
+  let vpsStatus: ComponentStatus = "unknown";
+  let vpsDetail = "No hypervisor nodes reporting.";
+  if (vpsNodes === null) {
+    vpsDetail = "Node status unavailable.";
+  } else if (vpsNodes.length) {
+    const online = vpsNodes.filter((n) => n.status === "ONLINE").length;
+    vpsStatus = online === vpsNodes.length ? "operational" : online === 0 ? "major_outage" : "partial_outage";
+    vpsDetail = `${online}/${vpsNodes.length} hypervisor nodes online.`;
+  }
+
   const gatewayStatus: ComponentStatus = signals.gateway === null ? "unknown" : signals.gateway.ok ? "operational" : "major_outage";
   const components: StatusComponent[] = [
     { id: "api", name: "API", status: incidentStatus("api") ?? gatewayStatus, detail: signals.gateway ? `Health check ${signals.gateway.ok ? "passed" : "failed"} in ${signals.gateway.latencyMs} ms.` : "Gateway health endpoint not reachable from the status checker." },
@@ -48,6 +61,7 @@ export async function getPlatformStatus(signals: { gateway: { ok: boolean; laten
     { id: "models", name: "Model providers", status: incidentStatus("models") ?? modelsStatus, detail: modelsDetail },
     { id: "billing", name: "Billing", status: incidentStatus("billing") ?? (signals.database ? (configuredPaymentProviders().length ? "operational" : "unknown") : "major_outage"), detail: configuredPaymentProviders().length ? `Payments via ${configuredPaymentProviders().join(", ")}.` : "No payment provider configured in this environment." },
     { id: "dashboard", name: "Dashboard", status: incidentStatus("dashboard") ?? (signals.database ? "operational" : "major_outage"), detail: signals.database ? "Database reachable." : "Database unreachable." },
+    { id: "vps", name: "Cloud VPS", status: incidentStatus("vps") ?? vpsStatus, detail: vpsDetail },
     { id: "docs", name: "Documentation", status: incidentStatus("docs") ?? "operational", detail: "Served statically with the web app." },
     { id: "mcp", name: "MCP", status: "preview", detail: "Server registry in preview; tool execution not yet launched." },
     { id: "gpu", name: "GPU Cloud", status: "not_launched", detail: "Not launched. Join the waitlist." },

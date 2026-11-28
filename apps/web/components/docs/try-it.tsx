@@ -1,7 +1,7 @@
 "use client";
 
 import { Loader2, Play } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { useStoredValue } from "@/lib/hooks";
@@ -20,6 +20,8 @@ export function TryIt({ method, path, apiBase, exampleBody, needsAuth }: { metho
   const [pathValue, setPathValue] = useState(path);
   const [result, setResult] = useState<{ status: number; ms: number; headers: string; body: string } | null>(null);
   const [loading, setLoading] = useState(false);
+  // GET and POST on one path render side by side, so ids cannot be derived from the path alone.
+  const uid = useId();
 
   const run = async () => {
     setLoading(true);
@@ -52,9 +54,9 @@ export function TryIt({ method, path, apiBase, exampleBody, needsAuth }: { metho
       <div className="grid gap-3">
         {needsAuth ? (
           <div className="grid gap-1.5">
-            <Label htmlFor={`key-${path}`}>API key</Label>
+            <Label htmlFor={`key-${uid}`}>API key</Label>
             <Input
-              id={`key-${path}`}
+              id={`key-${uid}`}
               type="password"
               autoComplete="off"
               placeholder="sk-inrent-…"
@@ -72,14 +74,14 @@ export function TryIt({ method, path, apiBase, exampleBody, needsAuth }: { metho
         ) : null}
         {path.includes("{") ? (
           <div className="grid gap-1.5">
-            <Label htmlFor={`path-${path}`}>Path</Label>
-            <Input id={`path-${path}`} value={pathValue} onChange={(e) => setPathValue(e.target.value)} className="font-mono" />
+            <Label htmlFor={`path-${uid}`}>Path</Label>
+            <Input id={`path-${uid}`} value={pathValue} onChange={(e) => setPathValue(e.target.value)} className="font-mono" />
           </div>
         ) : null}
         {exampleBody !== undefined ? (
           <div className="grid gap-1.5">
-            <Label htmlFor={`body-${path}`}>Body</Label>
-            <Textarea id={`body-${path}`} value={body} onChange={(e) => setBody(e.target.value)} className="min-h-36 font-mono text-[12px]" spellCheck={false} />
+            <Label htmlFor={`body-${uid}`}>Body</Label>
+            <Textarea id={`body-${uid}`} value={body} onChange={(e) => setBody(e.target.value)} className="min-h-36 font-mono text-[12px]" spellCheck={false} />
           </div>
         ) : null}
         <Button onClick={run} disabled={loading || (needsAuth && !key)} size="sm" className="w-fit">

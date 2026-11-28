@@ -17,15 +17,28 @@ import { ProductsShowcase } from "@/components/marketing/products-showcase";
 import { LogoMark } from "@/components/brand/logo";
 import { Terminal } from "@/components/marketing/terminal";
 import { Reveal } from "@/components/motion";
+import { safeVpsCatalog } from "@/components/marketing/vps-catalog";
 import { safePublicModels } from "@/lib/catalog";
 import { site } from "@/lib/site";
 import { chatSnippets } from "@/lib/snippets";
 
 export const revalidate = 300;
 
+/** What a Cloud VPS includes today (see packages/services/src/vps and docs/cloud-vps.md). */
+const VPS_POINTS = [
+  "KVM virtualisation with full root access",
+  "Browser console, even when SSH is down",
+  "Cloud firewall with an inbound allow-list",
+  "Snapshots before a risky change",
+  "Daily backups, the last seven kept",
+  "Resize CPU, memory and disk",
+  "Your SSH keys added at first boot",
+  "Hourly billing from your wallet, capped at the monthly price",
+];
 
 export default async function HomePage() {
-  const models = await safePublicModels();
+  const [models, vps] = await Promise.all([safePublicModels(), safeVpsCatalog()]);
+  const vpsOrderable = vps?.orderable ?? false;
   const featured = [...models.filter((m) => m.featured && !m.isDevOnly), ...models.filter((m) => !m.featured && !m.isDevOnly)].slice(0, 8);
   const providerCount = new Set(models.flatMap((m) => m.providers.map((p) => p.slug))).size;
 
@@ -40,8 +53,8 @@ export default async function HomePage() {
           <div className="flex min-w-0 flex-col gap-7">
             <div className="rise">
               <Link href="/vps" className="group inline-flex w-fit max-w-full items-center gap-2.5 rounded-full border border-ink/[.09] bg-surface/70 py-1 pl-1 pr-3.5 text-[13px] text-fg-muted backdrop-blur transition-colors hover:border-border-strong hover:text-fg">
-                <span className="rounded-full bg-amber/[.14] px-2.5 py-[3px] font-mono text-[11px] text-amber">Soon</span>
-                <span className="truncate">Cloud VPS and GPU Cloud are coming to INRENT</span>
+                <span className="rounded-full bg-accent/[.14] px-2.5 py-[3px] font-mono text-[11px] text-accent">New</span>
+                <span className="truncate">Cloud VPS: Linux servers on the same wallet</span>
                 <ArrowRight className="size-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
               </Link>
             </div>
@@ -51,7 +64,7 @@ export default async function HomePage() {
               <span className="bg-[linear-gradient(100deg,var(--color-grad-a)_0%,var(--color-grad-b)_36%,var(--color-accent)_62%,var(--color-iris)_100%)] bg-clip-text text-transparent">Built for AI.</span>
             </h1>
             <p className="max-w-[540px] text-[17px] leading-relaxed text-fg-muted sm:text-[18px]">
-              Call every leading AI model through one OpenAI-compatible API today. Cloud servers and GPUs are coming to the same account — one login, one wallet, one bill.
+              Call every leading AI model through one OpenAI-compatible API, and run Linux servers on the same account — one login, one wallet, one bill.
             </p>
             <div className="rise flex flex-wrap items-center gap-3" style={{ animationDelay: "150ms" }}>
               <Button asChild size="lg" className="h-[50px] rounded-xl px-[22px] text-[16px] font-semibold shadow-[0_0_0_1px_color-mix(in_oklab,var(--color-accent)_35%,transparent),0_18px_44px_-16px_color-mix(in_oklab,var(--color-accent)_75%,transparent)] light:shadow-[0_0_0_1px_color-mix(in_oklab,var(--color-accent)_35%,transparent),0_14px_32px_-16px_color-mix(in_oklab,var(--color-accent)_55%,transparent)]">
@@ -101,7 +114,7 @@ export default async function HomePage() {
               <span className="text-gradient">One account.</span>
             </>
           }
-          description="Start with the AI API today. Cloud VPS and GPU Cloud join the same console, team and wallet as they launch — no second signup, no second bill."
+          description="The AI API and Cloud VPS share one console, team and wallet today. GPU Cloud joins the same account when it launches — no second signup, no second bill."
         />
         <div className="mt-12">
           <ProductsShowcase />
@@ -270,32 +283,50 @@ export default async function HomePage() {
         </div>
       </section>
 
-      {/* ── Compute (VPS + GPU) teaser ───────────────────────────────────── */}
+      {/* ── Compute: Cloud VPS (live) + GPU Cloud (waitlist) ─────────────── */}
       <section className="container-page py-24">
-        <div className="panel relative grid gap-10 overflow-hidden rounded-3xl p-8 sm:p-12 lg:grid-cols-[1.1fr_1fr] lg:items-center">
-          <div className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--color-amber)_16%,transparent),transparent)]" aria-hidden />
-          <div className="relative flex flex-col gap-5">
-            <div className="inline-flex w-fit items-center gap-2 rounded-full border border-amber/35 bg-amber-soft px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-amber">Cloud VPS · GPU Cloud · coming soon</div>
-            <h2 className="text-display text-4xl text-fg sm:text-5xl">
-              <span className="text-gradient-amber">Compute is coming.</span>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          <div className="panel relative flex flex-col gap-6 overflow-hidden rounded-3xl p-7 sm:p-10">
+            <div className="pointer-events-none absolute -right-28 -top-28 size-96 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--color-accent)_14%,transparent),transparent)]" aria-hidden />
+            <div className="relative inline-flex w-fit items-center gap-2 rounded-full border border-accent/35 bg-accent-soft px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-accent">
+              <span className="size-1.5 rounded-full bg-accent" aria-hidden />
+              {vpsOrderable ? "Cloud VPS · available now" : "Cloud VPS · ordering opens as capacity comes online"}
+            </div>
+            <h2 className="text-display relative text-4xl text-fg sm:text-5xl">
+              Servers, <span className="text-gradient">next to your AI.</span>
             </h2>
-            <p className="max-w-lg text-[15px] leading-relaxed text-fg-muted">Linux servers and GPUs on the same platform as your AI API — the same keys, wallet and monitoring. Neither is live yet.</p>
-            <ul className="grid gap-3 sm:grid-cols-3">
-              {[
-                ["0", "months of lock-in"],
-                ["1×", "price at renewal"],
-                ["3", "ways to automate"],
-              ].map(([n, label]) => (
-                <li key={label} className="rounded-xl border border-border bg-bg-elevated/70 px-4 py-3">
-                  <div className="font-display text-2xl font-semibold tracking-tight text-fg">{n}</div>
-                  <div className="mt-0.5 text-[12px] text-fg-subtle">{label}</div>
+            <p className="relative max-w-xl text-[15px] leading-relaxed text-fg-muted">
+              KVM Linux servers with root access and a public IPv4 address, in the same console, team and wallet as the AI API. Billed by the hour, never more than the monthly price.
+            </p>
+            <ul className="relative grid gap-x-6 gap-y-2.5 text-[14px] text-fg-muted sm:grid-cols-2">
+              {VPS_POINTS.map((t) => (
+                <li key={t} className="flex items-start gap-2.5">
+                  <Check className="mt-0.5 size-[15px] shrink-0 text-accent" strokeWidth={2.4} aria-hidden />
+                  {t}
                 </li>
               ))}
             </ul>
-            <div className="flex flex-wrap gap-3">
+            <div className="relative mt-auto flex flex-wrap gap-3 pt-2">
               <Button asChild>
-                <Link href="/vps">Cloud VPS</Link>
+                <Link href="/sign-up">
+                  {vpsOrderable ? "Create a server" : "Create an account"} <ArrowRight />
+                </Link>
               </Button>
+              <Button asChild variant="secondary">
+                <Link href="/vps">Cloud VPS details</Link>
+              </Button>
+            </div>
+          </div>
+
+          <div className="panel relative flex flex-col gap-5 overflow-hidden rounded-3xl p-7 sm:p-10">
+            <div className="pointer-events-none absolute -right-24 -top-24 size-80 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--color-amber)_14%,transparent),transparent)]" aria-hidden />
+            <div className="relative inline-flex w-fit items-center gap-2 rounded-full border border-amber/35 bg-amber-soft px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-amber">GPU Cloud · coming soon</div>
+            <h3 className="text-display relative text-3xl text-fg">
+              <span className="text-gradient-amber">GPUs are next.</span>
+            </h3>
+            <p className="relative text-[14.5px] leading-relaxed text-fg-muted">Rent GPUs and deploy open models from the same account. GPU Cloud is not live yet and nothing can be rented today — join the waitlist to hear first.</p>
+            <GpuGrid className="relative max-w-[360px]" />
+            <div className="relative mt-auto flex flex-wrap gap-3 pt-2">
               <Button asChild variant="secondary">
                 <Link href="/gpu#waitlist">Join GPU waitlist</Link>
               </Button>
@@ -304,14 +335,13 @@ export default async function HomePage() {
               </Button>
             </div>
           </div>
-          <GpuGrid className="relative" />
         </div>
       </section>
 
       {/* ── Roadmap ──────────────────────────────────────────────────────── */}
       <section className="border-t border-border bg-bg-elevated/40">
         <div className="container-page py-24">
-          <SectionHeading eyebrow="Roadmap" title="AI APIs today. AI compute next." description="We are building INRENT in phases, shipping each layer properly before the next. Here is where we are." />
+          <SectionHeading eyebrow="Roadmap" title="AI and servers today. GPUs next." description="We are building INRENT in phases, shipping each layer properly before the next. Here is where we are." />
           <div className="mt-12">
             <RoadmapTimeline compact />
           </div>
@@ -324,7 +354,7 @@ export default async function HomePage() {
         <div className="container-page relative flex flex-col items-center gap-6 py-24 text-center">
           <LogoMark className="size-12 drop-shadow-[0_18px_40px_color-mix(in_oklab,var(--color-accent)_45%,transparent)] light:drop-shadow-[0_14px_28px_color-mix(in_oklab,var(--color-accent)_30%,transparent)]" title="" />
           <h2 className="text-display max-w-3xl text-4xl tracking-[-0.04em] text-fg sm:text-[clamp(40px,5vw,64px)]">AI infrastructure, <span className="text-gradient">without the infrastructure.</span></h2>
-          <p className="max-w-lg text-fg-muted">Create an account, generate a key and make your first request in under five minutes.</p>
+          <p className="max-w-lg text-fg-muted">Create an account, then make your first API request or start a Linux server — paid from the same wallet.</p>
           <div className="flex flex-wrap justify-center gap-3">
             <Button asChild size="lg">
               <Link href="/sign-up">

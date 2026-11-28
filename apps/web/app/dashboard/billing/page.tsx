@@ -1,39 +1,107 @@
-import { CheckCircle2, Receipt, XCircle } from "lucide-react";
+import { ArrowRight, CheckCircle2, Receipt, Server, Sparkles, XCircle, type LucideIcon } from "lucide-react";
 import type { Metadata } from "next";
+import { formatUsd } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { currentPeriod } from "@inrent/services";
 import { configuredPaymentProviders, CREDIT_PRESETS_USD } from "@inrent/services/payments";
+import { vpsSpendSummary } from "@inrent/services/vps";
 import { ExportMenu } from "@/components/dashboard/export-menu";
 import { EmptyState, PageHeader, Section, StatusPill } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
+import Link from "@/components/ui/link";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { usd } from "@/lib/dashboard";
-import { formatDate, formatDateTime } from "@/lib/format";
+import { formatCents } from "@/components/vps/format";
+import { ACTIVITY_FILTERS, monthLabelUtc, monthStartUtc, PRODUCT_BADGE, PRODUCT_LABEL, usd, walletActivitySql, type ActivityFilter, type LedgerProduct } from "@/lib/dashboard";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { requireOrgPermission } from "@/lib/session";
+import { cn } from "@/lib/utils";
 import { BuyCredits, SpendControlsForm } from "./billing-client";
 
 export const metadata: Metadata = { title: "Billing" };
 
 const TX_LABEL: Record<string, string> = { PURCHASE: "Purchase", USAGE: "Usage", REFUND: "Refund", ADJUSTMENT: "Adjustment", PROMO: "Promotional", AUTO_RECHARGE: "Auto-recharge" };
 
-export default async function BillingPage({ searchParams }: { searchParams: Promise<{ payment?: string }> }) {
-  const { payment } = await searchParams;
+const ACTIVITY_DAYS = 90;
+const PAGE = 25;
+/** The page shows at most this many entries; the credit ledger export has the rest. */
+const MAX_ROWS = 500;
+
+interface ActivityRow {
+  id: string;
+  at: Date;
+  type: string;
+  description: string | null;
+  amount: bigint;
+  count: number;
+  product: string;
+  instanceId: string | null;
+}
+
+/**
+ * The wallet ledger for the last 90 days, labelled by product. AI API usage is written per request,
+ * so it is rolled up into one row per UTC day (per-request detail lives in Logs); Cloud VPS charges
+ * (a few hours each) and wallet entries are listed one by one.
+ */
+function walletActivity(organizationId: string, filter: ActivityFilter, limit: number): Promise<ActivityRow[]> {
+  return prisma.$queryRaw<ActivityRow[]>(walletActivitySql(organizationId, filter, new Date(Date.now() - ACTIVITY_DAYS * 86_400_000), limit + 1));
+}
+
+function signedUsd(nano: bigint) {
+  return `${nano >= 0n ? "+" : "−"}${formatUsd(nano < 0n ? -nano : nano)}`;
+}
+
+export default async function BillingPage({ searchParams }: { searchParams: Promise<{ payment?: string; activity?: string; n?: string }> }) {
+  const sp = await searchParams;
+  const { payment } = sp;
+  const filter: ActivityFilter = ACTIVITY_FILTERS.some((f) => f.id === sp.activity) ? (sp.activity as ActivityFilter) : "all";
+  const limit = Math.min(Math.max(Number(sp.n) || PAGE, PAGE), MAX_ROWS);
   const ws = await requireOrgPermission("billing:read");
   const org = ws.org;
-  const [txns, payments, invoices, monthSpend, usageToday] = await Promise.all([
-    prisma.creditTransaction.findMany({ where: { organizationId: org.id, type: { not: "USAGE" } }, orderBy: { createdAt: "desc" }, take: 25 }),
+  const monthStart = monthStartUtc();
+  const [activity, payments, invoices, aiMonth, aiRequests, vps, usageToday] = await Promise.all([
+    walletActivity(org.id, filter, limit),
     prisma.payment.findMany({ where: { organizationId: org.id, NOT: { providerPaymentId: { startsWith: "pending:" } } }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.invoice.findMany({ where: { organizationId: org.id }, orderBy: { createdAt: "desc" }, take: 24 }),
+    // AI API spend this month: the organization's spend counter, the same number the monthly cap uses.
     prisma.spendCounter.findFirst({ where: { scope: "org", scopeId: org.id, period: currentPeriod() } }),
+    prisma.request.count({ where: { organizationId: org.id, createdAt: { gte: monthStart } } }),
+    vpsSpendSummary(org.id),
     prisma.creditTransaction.aggregate({ where: { organizationId: org.id, type: "USAGE", createdAt: { gte: new Date(new Date().setUTCHours(0, 0, 0, 0)) } }, _sum: { amountNano: true } }),
   ]);
+  const hasMore = activity.length > limit;
+  const rows = activity.slice(0, limit);
+  const liveServers = new Set(
+    (
+      await prisma.vpsInstance.findMany({
+        where: { organizationId: org.id, deletedAt: null, id: { in: [...new Set(rows.map((r) => r.instanceId).filter((x): x is string => !!x && /^[0-9a-f-]{36}$/i.test(x)))] } },
+        select: { id: true },
+      })
+    ).map((s) => s.id),
+  );
+
   const balance = org.creditBalance?.balanceNano ?? 0n;
   const providers = configuredPaymentProviders();
   const canManage = ws.can("billing:manage");
+  const aiNano = aiMonth?.spentNano ?? 0n;
+  const vpsNano = vps.monthToDateNano;
+  const totalNano = aiNano + vpsNano;
+  const share = (n: bigint) => (totalNano > 0n ? Number((n * 10000n) / totalNano) / 100 : 0);
+  const shareLabel = (n: bigint) => (n > 0n && share(n) < 1 ? "<1%" : `${Math.round(share(n))}%`);
+  const activityHref = (f: ActivityFilter, n?: number) => {
+    const q = new URLSearchParams();
+    if (f !== "all") q.set("activity", f);
+    if (n) q.set("n", String(n));
+    const s = q.toString();
+    return `/dashboard/billing${s ? `?${s}` : ""}#activity`;
+  };
 
   return (
     <>
-      <PageHeader title="Billing" description="Prepaid credits in USD. Usage is charged per request at the listed model price; nothing is billed after the fact." actions={<ExportMenu kinds={[{ kind: "billing", label: "Credit ledger" }, { kind: "invoices", label: "Invoices" }]} />} />
+      <PageHeader
+        title="Billing"
+        description="One prepaid wallet in USD for every INRENT product. AI API usage is charged per request at the listed model price; Cloud VPS servers are charged by the hour, never more than their monthly price."
+        actions={<ExportMenu kinds={[{ kind: "billing", label: "Credit ledger" }, { kind: "invoices", label: "Invoices" }]} />}
+      />
 
       {payment === "success" ? (
         <div role="status" className="mb-6 flex items-start gap-3 rounded-xl border border-success/30 bg-success-soft p-4 text-sm">
@@ -58,7 +126,9 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
           <dl className="mt-5 grid grid-cols-2 gap-4 text-[13px]">
             <div>
               <dt className="text-fg-subtle">This month</dt>
-              <dd className="mt-0.5 font-mono text-fg">${usd(monthSpend?.spentNano ?? 0n)}</dd>
+              <dd className="mt-0.5 font-mono text-fg" title="AI API and Cloud VPS together">
+                ${usd(totalNano)}
+              </dd>
             </div>
             <div>
               <dt className="text-fg-subtle">Today</dt>
@@ -81,6 +151,149 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
         </Section>
       </div>
 
+      <Section title="Spending by product" description={`${monthLabelUtc()} so far (UTC), paid from this wallet.`} className="mt-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+          <div>
+            <span className="font-display text-2xl font-semibold tabular-nums tracking-tight text-fg">{formatUsd(totalNano)}</span>
+            <span className="ml-2 text-[13px] text-fg-subtle">spent this month</span>
+          </div>
+          {totalNano > 0n ? (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-fg-muted">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2 rounded-full bg-iris" aria-hidden /> AI API {shareLabel(aiNano)}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2 rounded-full bg-accent" aria-hidden /> Cloud VPS {shareLabel(vpsNano)}
+              </span>
+            </div>
+          ) : null}
+        </div>
+        <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-surface-3" role="img" aria-label={`AI API ${formatUsd(aiNano)}, Cloud VPS ${formatUsd(vpsNano)}`}>
+          {aiNano > 0n ? <div className="h-full bg-iris" style={{ width: `${Math.max(share(aiNano), 1)}%` }} /> : null}
+          {vpsNano > 0n ? <div className="h-full bg-accent" style={{ width: `${Math.max(share(vpsNano), 1)}%` }} /> : null}
+        </div>
+
+        <div className="mt-5 grid gap-3 md:grid-cols-2">
+          <ProductTile
+            icon={Sparkles}
+            tone="iris"
+            name="AI API"
+            amount={formatUsd(aiNano)}
+            detail={aiRequests ? `${formatNumber(aiRequests)} ${aiRequests === 1 ? "request" : "requests"} this month · charged per request` : "No requests this month"}
+            href="/dashboard/usage"
+            cta="View usage"
+          />
+          <ProductTile
+            icon={Server}
+            tone="accent"
+            name="Cloud VPS"
+            amount={formatUsd(vpsNano)}
+            detail={
+              vps.servers
+                ? `${vps.servers} ${vps.servers === 1 ? "server" : "servers"} · run-rate ${formatCents(vps.monthlyRunRateCents)}/mo · charged hourly`
+                : "No servers · charged hourly, capped at the monthly price"
+            }
+            href="/dashboard/vps"
+            cta={vps.servers ? "Manage servers" : "Open Cloud VPS"}
+          />
+        </div>
+      </Section>
+
+      <div id="activity" className="scroll-mt-4" aria-hidden />
+      <Section
+        title="Wallet activity"
+        description={`Every charge and credit in the last ${ACTIVITY_DAYS} days, by product. AI API usage is grouped by day; per-request detail is in Logs.`}
+        className="mt-6"
+        contentClassName="p-0"
+        actions={
+          <nav aria-label="Filter wallet activity" className="inline-flex h-8 items-center rounded-md border border-border bg-surface p-0.5 text-[12px]">
+            {ACTIVITY_FILTERS.map((f) => (
+              <Link
+                key={f.id}
+                href={activityHref(f.id)}
+                aria-current={filter === f.id ? "true" : undefined}
+                className={cn("whitespace-nowrap rounded px-2.5 py-1", filter === f.id ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg-muted")}
+              >
+                {f.label}
+              </Link>
+            ))}
+          </nav>
+        }
+      >
+        {rows.length ? (
+          <>
+            <Table>
+              <THead>
+                <TR>
+                  <TH>Date</TH>
+                  <TH>Product</TH>
+                  <TH className="hidden sm:table-cell">Type</TH>
+                  <TH className="hidden sm:table-cell">Description</TH>
+                  <TH className="text-right">Amount</TH>
+                </TR>
+              </THead>
+              <TBody>
+                {rows.map((r) => {
+                  const product = (r.product in PRODUCT_LABEL ? r.product : null) as LedgerProduct | null;
+                  // Cloud VPS charges read "Cloud VPS · <server> · <hours>"; the product badge already says which product.
+                  const text = product === "vps" ? r.description?.replace(/^Cloud VPS · /, "") : r.description;
+                  const description = r.id.startsWith("ai-") ? (
+                    <>
+                      {formatNumber(r.count)} {r.count === 1 ? "request" : "requests"} ·{" "}
+                      <Link href="/dashboard/logs" className="text-accent hover:underline">
+                        Logs
+                      </Link>
+                    </>
+                  ) : r.instanceId && liveServers.has(r.instanceId) ? (
+                    <Link href={`/dashboard/vps/${r.instanceId}`} className="hover:text-fg hover:underline" title={r.description ?? undefined}>
+                      {text}
+                    </Link>
+                  ) : (
+                    <span title={r.description ?? undefined}>{text}</span>
+                  );
+                  return (
+                    <TR key={r.id}>
+                      <TD className="whitespace-nowrap text-[12.5px]" title={r.id.startsWith("ai-") ? "UTC day" : formatDateTime(r.at)}>
+                        {r.id.startsWith("ai-") ? formatDate(`${r.id.slice(3)}T12:00:00Z`, { dateStyle: "medium", timeZone: "UTC" }) : formatDate(r.at)}
+                      </TD>
+                      <TD>
+                        <Badge variant={product ? PRODUCT_BADGE[product] : "outline"}>{product ? PRODUCT_LABEL[product] : r.product}</Badge>
+                        {/* On phones the description column is hidden; show it under the product instead. */}
+                        <div className="mt-1 max-w-28 truncate text-[12px] sm:hidden">{description}</div>
+                      </TD>
+                      <TD className="hidden whitespace-nowrap text-[12.5px] sm:table-cell">{TX_LABEL[r.type] ?? r.type}</TD>
+                      <TD className="hidden max-w-72 truncate text-[12.5px] sm:table-cell">{description}</TD>
+                      <TD className={cn("whitespace-nowrap text-right font-mono tabular-nums", r.amount >= 0n ? "text-accent" : "text-fg")}>{signedUsd(r.amount)}</TD>
+                    </TR>
+                  );
+                })}
+              </TBody>
+            </Table>
+            {hasMore ? (
+              <div className="border-t border-border px-5 py-3 text-center">
+                {limit < MAX_ROWS ? (
+                  <Link href={activityHref(filter, Math.min(limit + 50, MAX_ROWS))} scroll={false} className="text-[13px] text-accent hover:underline">
+                    Show more
+                  </Link>
+                ) : (
+                  <p className="text-[12.5px] text-fg-subtle">
+                    Showing the latest {formatNumber(MAX_ROWS)} entries. For older ones, use Export → Credit ledger at the top of this page.
+                  </p>
+                )}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <p className="px-5 py-8 text-center text-sm text-fg-subtle">
+            {filter === "all"
+              ? `No wallet activity in the last ${ACTIVITY_DAYS} days.`
+              : filter === "payments"
+                ? `No purchases, refunds or credits in the last ${ACTIVITY_DAYS} days.`
+                : `No ${filter === "ai" ? "AI API" : "Cloud VPS"} charges in the last ${ACTIVITY_DAYS} days.`}
+          </p>
+        )}
+      </Section>
+
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
         <Section title="Spend controls" description="Caps, alerts and automatic top-ups.">
           <SpendControlsForm
@@ -95,109 +308,96 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
             }}
           />
         </Section>
-        <Section title="Credit activity" description="Purchases, refunds, promotions and adjustments. Per-request usage is in Logs." contentClassName="p-0">
-          {txns.length ? (
-            <Table>
-              <THead>
-                <TR>
-                  <TH>Date</TH>
-                  <TH>Type</TH>
-                  <TH>Description</TH>
-                  <TH className="text-right">Amount</TH>
-                </TR>
-              </THead>
-              <TBody>
-                {txns.map((t) => (
-                  <TR key={t.id}>
-                    <TD className="whitespace-nowrap text-[12.5px]" title={formatDateTime(t.createdAt)}>
-                      {formatDate(t.createdAt)}
-                    </TD>
-                    <TD>
-                      <Badge variant={t.amountNano >= 0n ? "accent" : "neutral"}>{TX_LABEL[t.type] ?? t.type}</Badge>
-                    </TD>
-                    <TD className="max-w-64 truncate text-[12.5px]">{t.description}</TD>
-                    <TD className={`text-right font-mono tabular-nums ${t.amountNano >= 0n ? "text-accent" : "text-fg"}`}>
-                      {t.amountNano >= 0n ? "+" : "−"}${usd(t.amountNano < 0n ? -t.amountNano : t.amountNano)}
-                    </TD>
+        <div className="grid content-start gap-6">
+          <Section title="Payments" contentClassName="p-0">
+            {payments.length ? (
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Date</TH>
+                    <TH>Provider</TH>
+                    <TH className="text-right">Charged</TH>
+                    <TH className="text-right">Credits</TH>
+                    <TH>Status</TH>
                   </TR>
-                ))}
-              </TBody>
-            </Table>
-          ) : (
-            <p className="px-5 py-8 text-center text-sm text-fg-subtle">No credit activity yet.</p>
-          )}
-        </Section>
-      </div>
-
-      <div className="mt-6 grid gap-6 xl:grid-cols-2">
-        <Section title="Payments" contentClassName="p-0">
-          {payments.length ? (
-            <Table>
-              <THead>
-                <TR>
-                  <TH>Date</TH>
-                  <TH>Provider</TH>
-                  <TH className="text-right">Charged</TH>
-                  <TH className="text-right">Credits</TH>
-                  <TH>Status</TH>
-                </TR>
-              </THead>
-              <TBody>
-                {payments.map((p) => (
-                  <TR key={p.id}>
-                    <TD className="whitespace-nowrap text-[12.5px]">{formatDate(p.createdAt)}</TD>
-                    <TD className="text-[12.5px]">
-                      {p.provider === "STRIPE" ? "Stripe" : "Razorpay"}
-                      {p.isAutoRecharge ? <Badge variant="outline" className="ml-1.5">auto</Badge> : null}
-                    </TD>
-                    <TD className="text-right font-mono tabular-nums">
-                      {(p.amountCents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} {p.currency.toUpperCase()}
-                    </TD>
-                    <TD className="text-right font-mono tabular-nums text-fg">${usd(p.creditsNano)}</TD>
-                    <TD title={p.failureReason ?? undefined}>
-                      <StatusPill status={p.status} />
-                    </TD>
+                </THead>
+                <TBody>
+                  {payments.map((p) => (
+                    <TR key={p.id}>
+                      <TD className="whitespace-nowrap text-[12.5px]">{formatDate(p.createdAt)}</TD>
+                      <TD className="text-[12.5px]">
+                        {p.provider === "STRIPE" ? "Stripe" : "Razorpay"}
+                        {p.isAutoRecharge ? <Badge variant="outline" className="ml-1.5">auto</Badge> : null}
+                      </TD>
+                      <TD className="text-right font-mono tabular-nums">
+                        {(p.amountCents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} {p.currency.toUpperCase()}
+                      </TD>
+                      <TD className="text-right font-mono tabular-nums text-fg">${usd(p.creditsNano)}</TD>
+                      <TD title={p.failureReason ?? undefined}>
+                        <StatusPill status={p.status} />
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            ) : (
+              <p className="px-5 py-8 text-center text-sm text-fg-subtle">No payments yet.</p>
+            )}
+          </Section>
+          <Section title="Invoices" contentClassName={invoices.length ? "p-0" : undefined}>
+            {invoices.length ? (
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Number</TH>
+                    <TH>Period</TH>
+                    <TH className="text-right">Amount</TH>
+                    <TH>Status</TH>
                   </TR>
-                ))}
-              </TBody>
-            </Table>
-          ) : (
-            <p className="px-5 py-8 text-center text-sm text-fg-subtle">No payments yet.</p>
-          )}
-        </Section>
-        <Section title="Invoices" contentClassName={invoices.length ? "p-0" : undefined}>
-          {invoices.length ? (
-            <Table>
-              <THead>
-                <TR>
-                  <TH>Number</TH>
-                  <TH>Period</TH>
-                  <TH className="text-right">Amount</TH>
-                  <TH>Status</TH>
-                </TR>
-              </THead>
-              <TBody>
-                {invoices.map((i) => (
-                  <TR key={i.id}>
-                    <TD className="font-mono text-[12.5px] text-fg">{i.externalUrl ? <a href={i.externalUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">{i.number}</a> : i.number}</TD>
-                    <TD className="whitespace-nowrap text-[12.5px]">
-                      {formatDate(i.periodStart)} – {formatDate(i.periodEnd)}
-                    </TD>
-                    <TD className="text-right font-mono tabular-nums">
-                      {(i.amountCents / 100).toFixed(2)} {i.currency.toUpperCase()}
-                    </TD>
-                    <TD>
-                      <StatusPill status={i.status} />
-                    </TD>
-                  </TR>
-                ))}
-              </TBody>
-            </Table>
-          ) : (
-            <EmptyState icon={Receipt} title="No invoices yet" description="Payment receipts are emailed by the payment provider. Monthly invoices for enterprise contracts appear here." className="border-0 py-6" />
-          )}
-        </Section>
+                </THead>
+                <TBody>
+                  {invoices.map((i) => (
+                    <TR key={i.id}>
+                      <TD className="font-mono text-[12.5px] text-fg">{i.externalUrl ? <a href={i.externalUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">{i.number}</a> : i.number}</TD>
+                      <TD className="whitespace-nowrap text-[12.5px]">
+                        {formatDate(i.periodStart)} – {formatDate(i.periodEnd)}
+                      </TD>
+                      <TD className="text-right font-mono tabular-nums">
+                        {(i.amountCents / 100).toFixed(2)} {i.currency.toUpperCase()}
+                      </TD>
+                      <TD>
+                        <StatusPill status={i.status} />
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            ) : (
+              <EmptyState icon={Receipt} title="No invoices yet" description="Payment receipts are emailed by the payment provider. Monthly invoices for enterprise contracts appear here." className="border-0 py-6" />
+            )}
+          </Section>
+        </div>
       </div>
     </>
+  );
+}
+
+function ProductTile({ icon: Icon, tone, name, amount, detail, href, cta }: { icon: LucideIcon; tone: "iris" | "accent"; name: string; amount: string; detail: string; href: string; cta: string }) {
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-4">
+      <div className="flex items-center gap-2.5">
+        <span className={cn("flex size-8 items-center justify-center rounded-md border", tone === "iris" ? "border-iris/30 bg-iris-soft text-iris" : "border-accent/30 bg-accent-soft text-accent")}>
+          <Icon className="size-4" />
+        </span>
+        <span className="text-[13.5px] font-medium text-fg">{name}</span>
+        <span className="ml-auto font-mono text-[15px] tabular-nums text-fg">{amount}</span>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <p className="text-[12.5px] text-fg-muted">{detail}</p>
+        <Link href={href} className="inline-flex items-center gap-1 text-[12.5px] text-accent hover:underline">
+          {cta} <ArrowRight className="size-3.5" />
+        </Link>
+      </div>
+    </div>
   );
 }

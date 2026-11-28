@@ -1,6 +1,8 @@
-import { Check } from "lucide-react";
+import { ArrowRight, Check, Server } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "@/components/ui/link";
+import { cheapestPricedPlan, safeVpsCatalog } from "@/components/marketing/vps-catalog";
+import { formatCents } from "@/components/vps/format";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Eyebrow, SectionHeading } from "@/components/ui/misc";
@@ -14,7 +16,7 @@ export const revalidate = 300;
 
 export const metadata: Metadata = {
   title: "Pricing",
-  description: "Pay-as-you-go AI API pricing with prepaid credits. Plans for developers, teams and enterprises.",
+  description: "Pay-as-you-go AI API pricing with prepaid credits, and Cloud VPS servers billed by the hour from the same wallet. Plans for developers, teams and enterprises.",
   alternates: { canonical: "/pricing" },
 };
 
@@ -22,13 +24,15 @@ const FAQ = [
   { q: "How is usage billed?", a: "Each request is charged from your prepaid credit balance using the model's published per-token price, calculated on the server from the tokens the provider reports. Every request shows its cost in the response headers and request logs." },
   { q: "What is the platform fee?", a: "Published model prices already include the INRENT platform fee. There are no hidden per-request fees for platform-funded usage." },
   { q: "What about bring-your-own-key requests?", a: "When a request runs on your own provider key, the provider bills you directly. INRENT records usage for analytics; any BYOK fee is shown in your billing settings before it applies." },
+  { q: "How are Cloud VPS servers billed?", a: "From the same credits, by the hour: the server's monthly price ÷ 730 per hour, never more than the monthly price in a calendar month. Billing starts when the server first runs and stops when you delete it. Each size's price is shown on the Cloud VPS page and in the console before you order." },
   { q: "Do credits expire?", a: "Credit terms, including any expiry, are set out in the Terms of Service. You can see every credit and charge in Billing → Transactions." },
   { q: "Can I set spending limits?", a: "Yes — monthly organization caps, project budgets and per-key spend limits. Requests that would exceed a limit are rejected with a clear error instead of being charged." },
   { q: "Is auto-recharge on by default?", a: "No. Auto-recharge only runs if you explicitly enable it and set a threshold and amount." },
 ];
 
 export default async function PricingPage() {
-  const [plans, models] = await Promise.all([safePlans(), safePublicModels()]);
+  const [plans, models, vps] = await Promise.all([safePlans(), safePublicModels(), safeVpsCatalog()]);
+  const vpsFrom = cheapestPricedPlan(vps);
   const priced = models.filter((m) => m.pricing && (m.pricing.input || m.pricing.output));
   return (
     <div className="relative">
@@ -147,6 +151,40 @@ export default async function PricingPage() {
                 .
               </p>
             )}
+          </div>
+        </section>
+
+        <section className="mt-24">
+          <div className="panel relative grid gap-8 overflow-hidden rounded-2xl p-6 sm:p-8 md:grid-cols-[1.3fr_1fr] md:items-center">
+            <div className="pointer-events-none absolute -right-20 -top-20 size-72 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--color-accent)_12%,transparent),transparent)]" aria-hidden />
+            <div className="relative flex flex-col gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex size-9 items-center justify-center rounded-lg border border-accent/30 bg-accent-soft text-accent">
+                  <Server className="size-4" />
+                </span>
+                <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-fg-subtle">Cloud VPS</span>
+              </div>
+              <h2 className="text-display text-3xl text-fg">Servers on the same credits.</h2>
+              <p className="max-w-xl text-[14.5px] leading-relaxed text-fg-muted">KVM Linux servers with root access, billed by the hour from your wallet and never more than the monthly price in a calendar month. Firewall, snapshots and the browser console are included; daily backups are optional.</p>
+            </div>
+            <div className="relative flex flex-col gap-4 md:items-end md:text-right">
+              {vpsFrom && vps?.orderable ? (
+                <div>
+                  <div className="text-[12px] text-fg-subtle">Sizes from</div>
+                  <div className="tabular-nums text-fg">
+                    <span className="font-display text-4xl font-semibold tracking-tight">{formatCents(vpsFrom.priceMonthlyCents)}</span>
+                    <span className="text-sm text-fg-subtle"> / month</span>
+                  </div>
+                </div>
+              ) : (
+                <p className="max-w-xs text-sm text-fg-subtle">Ordering opens as capacity comes online. Sizes and prices are published on the Cloud VPS page.</p>
+              )}
+              <Button asChild variant="secondary">
+                <Link href="/vps#sizes">
+                  {vpsFrom && vps?.orderable ? "See all sizes" : "Cloud VPS details"} <ArrowRight />
+                </Link>
+              </Button>
+            </div>
           </div>
         </section>
 

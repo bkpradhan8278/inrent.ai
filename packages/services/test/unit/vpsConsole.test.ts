@@ -1,4 +1,6 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { getServerEnv } from "../../src/env";
 import {
   CONSOLE_TICKET_TTL_MS,
   isAllowedConsoleMessage,
@@ -35,6 +37,36 @@ describe("console tickets", () => {
   it("rejects junk and over-long input", () => {
     for (const bad of ["", "a", "a.b", "a.b.c", `${"x".repeat(2000)}.y`])
       expect(verifyConsoleTicket(bad)).toBeNull();
+  });
+
+  it("is for the serial console unless issued for the graphical one", () => {
+    expect(verifyConsoleTicket(signConsoleTicket(ids))!.m).toBe("serial");
+    expect(verifyConsoleTicket(signConsoleTicket({ ...ids, m: "vnc" }))!.m).toBe("vnc");
+  });
+
+  it("treats a ticket signed before console modes existed as a serial ticket", () => {
+    const key = createHmac("sha256", getServerEnv().INTERNAL_SERVICE_SECRET)
+      .update("inrent:vps-console-ticket:v1")
+      .digest();
+    const body = Buffer.from(
+      JSON.stringify({ p: "vps-console", ...ids, n: "0123abcd", e: 2_000_000 }),
+    ).toString("base64url");
+    const legacy = `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
+    expect(verifyConsoleTicket(legacy, 1_000_000)).toMatchObject({ ...ids, m: "serial" });
+  });
+
+  it("cannot be switched to another console mode without breaking the signature", () => {
+    const t = signConsoleTicket({ ...ids, m: "serial" }, 1_000_000);
+    const [body, sig] = t.split(".");
+    const p = JSON.parse(Buffer.from(body!, "base64url").toString());
+    p.m = "vnc";
+    const forged = `${Buffer.from(JSON.stringify(p)).toString("base64url")}.${sig}`;
+    expect(verifyConsoleTicket(forged, 1_000_000)).toBeNull();
+  });
+
+  it("rejects a signed ticket with an unknown mode", () => {
+    const t = signConsoleTicket({ ...ids, m: "rdp" as never }, 1_000_000);
+    expect(verifyConsoleTicket(t, 1_000_000)).toBeNull();
   });
 
   it("gives every ticket a different nonce", () => {

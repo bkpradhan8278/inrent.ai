@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { describeZodError, Errors, nanoToUsdString, usdToNano, type ApiKeyPermission } from "@inrent/core";
+import { API_KEY_PERMISSIONS, describeZodError, Errors, nanoToUsdString, usdToNano, type ApiKeyPermission } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import {
   createApiKey,
@@ -21,7 +21,7 @@ const createKeySchema = z.object({
   name: z.string().min(1).max(64),
   environment: z.enum(["development", "staging", "production"]).default("development"),
   project_id: z.string().uuid().optional(),
-  permissions: z.array(z.enum(["inference", "keys:read", "keys:write", "usage:read", "logs:read"])).max(5).optional(),
+  permissions: z.array(z.enum(API_KEY_PERMISSIONS)).max(API_KEY_PERMISSIONS.length).optional(),
   allowed_models: z.array(z.string().max(128)).max(100).optional(),
   spend_limit_usd: z.string().regex(/^\d+(\.\d{1,6})?$/).optional(),
   rpm_limit: z.number().int().min(1).optional(),
@@ -118,6 +118,15 @@ export function registerManagementRoutes(app: Hono<GatewayEnv>, deps: GatewayDep
     // A key can never mint a key with more power than it has itself.
     const escalation = permissions.filter((p) => !auth.permissions.includes(p));
     if (escalation.length) throw Errors.permissionDenied(`Cannot grant permissions this key does not have: ${escalation.join(", ")}.`, "permission_escalation");
+    // Cloud VPS calls act as the person who created the key; a key minted by a key has no person.
+    const computePerms = permissions.filter((p) => p.startsWith("compute:"));
+    if (computePerms.length) {
+      throw Errors.invalidRequest(
+        `Keys created through the API cannot use Cloud VPS (${computePerms.join(", ")}): Cloud VPS requests act on behalf of the person who created the key. Create the key in the console under API Keys.`,
+        "permissions",
+        "compute_permission_needs_user",
+      );
+    }
     try {
       const projectId = body.project_id ?? auth.projectId;
       await requireProjectInOrg(projectId, auth.organizationId);

@@ -326,7 +326,7 @@ export interface CreateInstanceInput {
 }
 
 /** A password that is easy to copy and has no ambiguous or shell-hostile characters. */
-function generatePassword(): string {
+export function generatePassword(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
   return Array.from(randomBytes(20), (b) => alphabet[b % alphabet.length]).join("");
 }

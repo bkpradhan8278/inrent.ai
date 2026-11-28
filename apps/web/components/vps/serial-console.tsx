@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import Link from "@/components/ui/link";
 import { cn } from "@/lib/utils";
+import { ConsoleModeSwitch } from "./console-mode-switch";
 
 type State = "connecting" | "connected" | "closed" | "error";
 
@@ -163,7 +164,7 @@ export function SerialConsole({ id, name, ipv4, running, simulated }: { id: stri
   return (
     <div className="flex h-[calc(100dvh-8.5rem)] min-h-[420px] flex-col">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
           <Link href={`/dashboard/vps/${id}`} className="inline-flex items-center gap-1.5 text-[13px] text-fg-subtle hover:text-fg">
             <ArrowLeft className="size-3.5" /> {name}
           </Link>
@@ -171,6 +172,7 @@ export function SerialConsole({ id, name, ipv4, running, simulated }: { id: stri
           <h1 className="inline-flex items-center gap-2 text-[15px] font-semibold text-fg">
             <TerminalSquare className="size-4 text-accent" /> Console
           </h1>
+          <ConsoleModeSwitch id={id} view="text" />
           <Badge variant={state === "connected" ? "success" : state === "connecting" ? "amber" : state === "error" ? "danger" : "neutral"}>
             {state === "connecting" ? <Loader2 className="animate-spin" /> : <span className={cn("size-1.5 rounded-full", state === "connected" ? "bg-success" : state === "error" ? "bg-danger" : "bg-fg-subtle")} />}
             {state === "connected" ? "Connected" : state === "connecting" ? "Connecting…" : state === "error" ? "Error" : "Disconnected"}
@@ -207,7 +209,7 @@ export function SerialConsole({ id, name, ipv4, running, simulated }: { id: stri
 
       <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-fg-subtle">
         <span className="inline-flex items-center gap-1.5">
-          <KeyRound className="size-3.5" /> Log in as <code className="font-mono text-fg-muted">root</code> with the password shown when the server was created (reinstall to get a new one).
+          <KeyRound className="size-3.5" /> Log in as <code className="font-mono text-fg-muted">root</code> with the server&apos;s root password (lost it? reset it on the server page).
         </span>
         {ipv4 ? (
           <span>

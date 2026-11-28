@@ -154,10 +154,11 @@ export async function createApiKeyAction(input: KeyFormInput): Promise<ActionRes
   }, ["/dashboard/keys", "/dashboard"]);
 }
 
-export async function updateApiKeyAction(keyId: string, input: Omit<KeyFormInput, "projectId" | "environment" | "permissions">): Promise<ActionResult> {
+export async function updateApiKeyAction(keyId: string, input: Omit<KeyFormInput, "projectId" | "environment">): Promise<ActionResult> {
   const ws = await getWorkspace();
+  const meta = await actorMeta();
   return run(async () => {
-    await updateApiKeyLimits({ type: "USER", id: ws.user.id }, ws.org.id, keyId, parseKeyForm({ ...input, projectId: "", environment: "DEVELOPMENT", permissions: [] }));
+    await updateApiKeyLimits({ type: "USER", id: ws.user.id, ...meta }, ws.org.id, keyId, { ...parseKeyForm({ ...input, projectId: "", environment: "DEVELOPMENT" }), permissions: input.permissions });
   }, "/dashboard/keys");
 }
 

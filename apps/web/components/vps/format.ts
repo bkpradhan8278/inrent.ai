@@ -50,6 +50,11 @@ export const JOB_LABEL: Record<string, string> = {
   "instance.unsuspend": "Resume",
   "instance.delete": "Delete",
   "instance.resize": "Resize",
+  "instance.password": "Reset root password",
+  "snapshot.create": "Take snapshot",
+  "snapshot.restore": "Restore snapshot",
+  "snapshot.delete": "Delete snapshot",
+  "backup.restore": "Restore backup",
   "firewall.apply": "Apply firewall",
 };
 
