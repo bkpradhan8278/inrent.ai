@@ -1,9 +1,16 @@
+import { scheduledDeletionAt } from "@inrent/core";
 import type { Prisma } from "@inrent/db";
 import { prisma, type VpsInstanceStatus } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { notify } from "../notifications";
 import { aad, decrypt } from "../secrets";
 import { BILLABLE, settleInstance } from "./billing";
+import { emitCopyEvent, emitServerEvent, serverEventServer } from "./events";
+import {
+  enforceSuspendedServerLifecycle,
+  getSuspendedDeleteDays,
+  purgeBackupsTurnedOff,
+} from "./lifecycle";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
 import { driverFor, DriverError, type FirewallRule, type VirtDriver, type VmSpec } from "./virt";
 
@@ -211,24 +218,49 @@ async function scrub(job: VpsJobRow) {
 
 /**
  * Moves a server to a new status and keeps the billing cursor honest: leaving the billable states
- * settles the hours used; entering them starts the clock now.
+ * settles the hours used; entering them starts the clock now. Entering SUSPENDED starts the
+ * suspension clock (the lifecycle policy deletes servers left suspended for billing); leaving it
+ * clears the clock. Returns whether the row moved (`onlyIf` may have kept it as it was).
  */
 async function setStatus(
   inst: { id: string; status: VpsInstanceStatus },
   next: VpsInstanceStatus,
   extra: Prisma.VpsInstanceUpdateInput = {},
   onlyIf?: VpsInstanceStatus[],
-) {
+): Promise<boolean> {
   const was = BILLABLE.includes(inst.status);
   const will = BILLABLE.includes(next);
   if (was && !will) await settleInstance(inst.id, { final: true });
-  await prisma.vpsInstance.updateMany({
+  const moved = await prisma.vpsInstance.updateMany({
     where: { id: inst.id, ...(onlyIf ? { status: { in: onlyIf } } : {}) },
     data: {
+      ...(next === "SUSPENDED"
+        ? inst.status === "SUSPENDED"
+          ? {}
+          : { suspendedAt: new Date() }
+        : { suspendedAt: null }),
       ...(extra as Prisma.VpsInstanceUpdateManyMutationInput),
       status: next,
       ...(!was && will ? { billedThrough: new Date() } : {}),
     },
+  });
+  return moved.count > 0;
+}
+
+/** The server.suspended event, with the deletion date when the suspension is the wallet's. */
+async function emitSuspended(
+  inst: { id: string; organizationId: string },
+  reason: string,
+): Promise<void> {
+  const row = await prisma.vpsInstance.findUnique({
+    where: { id: inst.id },
+    select: { status: true, suspendedReason: true, suspendedAt: true },
+  });
+  if (row?.status !== "SUSPENDED") return;
+  const deleteAt = scheduledDeletionAt(row, await getSuspendedDeleteDays());
+  await emitServerEvent("server.suspended", inst.organizationId, inst.id, {
+    reason: row.suspendedReason ?? reason,
+    scheduled_deletion_at: deleteAt?.toISOString() ?? null,
   });
 }
 
@@ -251,15 +283,18 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     const spec = await buildSpec(inst, takePassword(job));
     const ref = await buildVm(job, inst, driver, spec, { start: !held });
     if (held) {
-      if (inst.status === "PROVISIONING")
-        await setStatus(inst, "SUSPENDED", { suspendedReason: "org", lastError: null }, [
+      if (inst.status === "PROVISIONING") {
+        const moved = await setStatus(inst, "SUSPENDED", { suspendedReason: "org", lastError: null }, [
           "PROVISIONING",
         ]);
+        if (moved) await emitSuspended(inst, "org");
+      }
       await scrub(job);
       return { ref, held: true, simulated: driver.simulated };
     }
-    await setStatus(inst, "RUNNING", { lastError: null }, ["PROVISIONING"]);
+    const ready = await setStatus(inst, "RUNNING", { lastError: null }, ["PROVISIONING"]);
     await scrub(job);
+    if (ready) await emitServerEvent("server.ready", inst.organizationId, inst.id);
     // The organization may have been suspended while this build ran; its hold queued a suspend
     // for this server, which runs next and powers it off again.
     await notify({
@@ -314,12 +349,13 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       // Suspended before the wipe: keep the disk as it is and drop the reinstall.
       if (inst.status === "REINSTALLING") {
         await stopIfAny(driver, inst.driverRef);
-        await setStatus(
+        const moved = await setStatus(
           inst,
           "SUSPENDED",
           { suspendedReason: "org", lastError: "The reinstall was cancelled because the server was suspended." },
           ["REINSTALLING"],
         );
+        if (moved) await emitSuspended(inst, "org");
       } else {
         await prisma.vpsInstance.update({
           where: { id: inst.id },
@@ -354,10 +390,12 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       start: !held,
     });
     if (held) {
-      if (inst.status === "REINSTALLING")
-        await setStatus(inst, "SUSPENDED", { suspendedReason: "org", lastError: null }, [
+      if (inst.status === "REINSTALLING") {
+        const moved = await setStatus(inst, "SUSPENDED", { suspendedReason: "org", lastError: null }, [
           "REINSTALLING",
         ]);
+        if (moved) await emitSuspended(inst, "org");
+      }
       await scrub(job);
       return { ref, held: true };
     }
@@ -406,12 +444,13 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // next balance check starts it again when the wallet covers it.
     const finalReason =
       reason === "org" && !(await organizationSuspended(inst.organizationId)) ? "billing" : reason;
-    await setStatus(inst, "SUSPENDED", { suspendedReason: finalReason }, [
+    const moved = await setStatus(inst, "SUSPENDED", { suspendedReason: finalReason }, [
       "RUNNING",
       "STOPPED",
       "PROVISIONING",
       "REINSTALLING",
     ]);
+    if (moved) await emitSuspended(inst, finalReason);
     // Billing and organization suspensions send one notice for the whole workspace instead.
     if (reason === "admin") {
       await notify({
@@ -445,6 +484,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         suspendedReason: null,
         lastError: "This server has no virtual machine. Delete it and create a new one.",
       });
+      await emitServerEvent("server.failed", inst.organizationId, inst.id, { operation: "resume" });
       return { status: "ERROR" };
     }
     // Never start a VM whose build did not finish (a bare template clone has no password, keys or
@@ -457,12 +497,14 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         lastError:
           "This server's setup did not finish before it was suspended. Reinstall it, or delete it and create a new one.",
       });
+      await emitServerEvent("server.failed", inst.organizationId, inst.id, { operation: "resume" });
       return { status: "ERROR" };
     }
     // The suspension may have interrupted a build before its firewall was pushed: push it first.
     await pushFirewall(driver, inst.driverRef, inst);
     await driver.startVm(inst.driverRef);
-    await setStatus(inst, "RUNNING", { suspendedReason: null }, ["SUSPENDED"]);
+    const resumed = await setStatus(inst, "RUNNING", { suspendedReason: null }, ["SUSPENDED"]);
+    if (resumed) await emitServerEvent("server.resumed", inst.organizationId, inst.id);
     await notify({
       organizationId: inst.organizationId,
       type: "vps.resumed",
@@ -497,6 +539,8 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       for (const b of backups) await driver.deleteBackup(ref, b.driverRef!).catch(() => {});
       await driver.deleteVm(ref, inst.id);
     }
+    // The event names the address the server had: it is released below.
+    const before = await serverEventServer(inst.id).catch(() => null);
     await prisma.$transaction([
       // A job that was running when the delete was requested, and was queued again for a retry
       // after it, must not run: the VM id is free and the next clone on the node may get it.
@@ -522,15 +566,27 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         data: { status: "DELETED", deletedAt: new Date(), driverRef: null },
       }),
     ]);
+    const reason = job.payload.reason;
+    const expired = reason === "suspended_expired";
+    const days = Number(job.payload.suspendedDays) || null;
     await notify({
       organizationId: inst.organizationId,
       type: "vps.deleted",
       title: `${inst.name} was deleted`,
-      body: "The server, its disk, snapshots and backups were removed and billing for it has stopped. Its IP address is released.",
+      body: expired
+        ? `The server had been suspended${days ? ` for ${days} days` : ""} because the wallet ran out, so it was deleted as announced, together with its disk, snapshots and backups. Its IP address is released and nothing more is charged for it.`
+        : "The server, its disk, snapshots and backups were removed and billing for it has stopped. Its IP address is released.",
       link: "/dashboard/vps",
       dedupeKey: `vps-deleted:${inst.id}`,
-      email: { audience: "admins", actionLabel: "View servers" },
+      email: { audience: expired ? "billing" : "admins", actionLabel: "View servers" },
     });
+    await emitServerEvent(
+      "server.deleted",
+      inst.organizationId,
+      inst.id,
+      { reason: expired ? "suspended_expired" : reason === "staff" ? "staff" : "requested" },
+      before ? { ...before, status: "deleted" } : null,
+    );
     return { deleted: true };
   },
 
@@ -557,6 +613,20 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
           priceHourlyCents: to.priceHourlyCents,
           lastError: null,
         },
+      });
+      const from = (job.payload as Partial<ResizePayload>).from;
+      const previous = from?.planId
+        ? await prisma.vpsPlan.findUnique({ where: { id: from.planId }, select: { slug: true } })
+        : null;
+      await emitServerEvent("server.resized", inst.organizationId, inst.id, {
+        previous: from
+          ? {
+              plan: previous?.slug ?? null,
+              vcpu: from.vcpu,
+              memory_mb: from.ramMb,
+              disk_gb: from.diskGb,
+            }
+          : null,
       });
     }
     return { vcpu: inst.vcpu, ramMb: inst.ramMb, diskGb: inst.diskGb };
@@ -596,6 +666,12 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         await prisma.vpsSnapshot.delete({ where: { id: o.id } });
       }
     }
+    await emitCopyEvent(
+      snap.kind === "BACKUP" ? "backup.completed" : "snapshot.completed",
+      inst.organizationId,
+      inst.id,
+      { ...snap, sizeGb: result.sizeGb },
+    );
     return { ref: result.ref, sizeGb: result.sizeGb };
   },
 
@@ -724,6 +800,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       dedupeKey: `vps-failed:${inst.id}`,
       email: { audience: "admins", actionLabel: "Open server" },
     });
+    await emitServerEvent("server.failed", inst.organizationId, inst.id, { operation: "provision" });
     return;
   }
   if (job.kind.startsWith("snapshot.") || job.kind === "backup.restore") {
@@ -739,6 +816,8 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       });
     }
     await prisma.vpsInstance.update({ where: { id: inst.id }, data: { lastError: message } });
+    if (job.kind === "snapshot.create" && snap?.kind === "BACKUP")
+      await emitCopyEvent("backup.failed", inst.organizationId, inst.id, snap);
     return;
   }
   if (job.kind === "instance.resize") {
@@ -819,6 +898,9 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
   if (job.kind === "instance.reinstall" || job.kind === "instance.delete") {
     await setStatus(inst, "ERROR", {
       lastError: job.kind === "instance.delete" ? `Delete failed: ${message}` : message,
+    });
+    await emitServerEvent("server.failed", inst.organizationId, inst.id, {
+      operation: job.kind === "instance.delete" ? "delete" : "reinstall",
     });
     return;
   }
@@ -1042,8 +1124,11 @@ export async function recoverStaleVpsJobs(
   return { requeued, failed };
 }
 
-/** Hourly clean-up: old metrics and the IP quarantine. */
-export async function vpsJanitor(): Promise<void> {
+/**
+ * Hourly clean-up: old metrics, the IP quarantine, stale jobs, the anti-spoofing backfill and the
+ * lifecycle policy (servers left suspended for billing, backups kept after backups were turned off).
+ */
+export async function vpsJanitor(): Promise<{ reminded: number; deleted: number; backupsPurged: number }> {
   const now = Date.now();
   await prisma.vpsInstanceMetric.deleteMany({
     where: { ts: { lt: new Date(now - 8 * 86_400_000) } },
@@ -1055,6 +1140,9 @@ export async function vpsJanitor(): Promise<void> {
   });
   await recoverStaleVpsJobs(new Date(now));
   await reconcileAntiSpoofing();
+  const lifecycle = await enforceSuspendedServerLifecycle(new Date(now));
+  const backupsPurged = await purgeBackupsTurnedOff(new Date(now));
+  return { ...lifecycle, backupsPurged };
 }
 
 /** The data migration that queued the first anti-spoofing push for servers built before it. */

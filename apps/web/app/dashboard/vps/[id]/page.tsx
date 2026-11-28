@@ -4,6 +4,7 @@ import { NotFoundError } from "@inrent/services";
 import {
   BACKUP_SURCHARGE_PCT,
   getFirewall,
+  getSuspendedDeleteDays,
   instanceActivity,
   instanceMetrics,
   listSnapshots,
@@ -26,7 +27,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
     if (e instanceof NotFoundError) notFound();
     throw e;
   });
-  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes] = await Promise.all([
+  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes, deleteDays] = await Promise.all([
     instanceMetrics(id, "1h"),
     instanceActivity(ws.org.id, id),
     listSshKeys(ws.org.id),
@@ -43,6 +44,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
     getFirewall(ws.org.id, id),
     listSnapshots(ws.org.id, id),
     resizeOptions(ws.org.id, id),
+    getSuspendedDeleteDays(),
   ]);
   const server = serializeInstance(row);
   return (
@@ -65,6 +67,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
       copies={copies.map((c) => ({ ...c, kind: c.kind as "SNAPSHOT" | "BACKUP" }))}
       resizeOptions={sizes}
       surchargePct={BACKUP_SURCHARGE_PCT}
+      suspendedDeleteDays={deleteDays}
     />
   );
 }

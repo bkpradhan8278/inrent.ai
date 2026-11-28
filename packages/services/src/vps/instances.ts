@@ -7,6 +7,7 @@ import { requireOrgPermission } from "../authz";
 import { getBalance } from "../billing";
 import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
+import { emitServerEvent } from "./events";
 import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
 import { settleInstance } from "./billing";
 
@@ -78,10 +79,14 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     /** Plan price fixed at order time, without the backup surcharge. */
     priceMonthlyCents: row.priceMonthlyCents,
     backupsEnabled: row.backupsEnabled,
+    /** When backups were turned off: automatic backups still kept are deleted 7 days later. */
+    backupsDisabledAt: row.backupsDisabledAt?.toISOString() ?? null,
     /** What the server costs per month now, including backups. */
     effectiveMonthlyCents: effectiveMonthlyCents(row),
     hourlyNano: hourlyNano(effectivePrice(row)).toString(),
     suspendedReason: row.suspendedReason,
+    /** When the current suspension started (null when not suspended). */
+    suspendedAt: row.suspendedAt?.toISOString() ?? null,
     lastError: row.lastError,
     /** True when the server lives on a simulator node: no real machine exists for it. */
     simulated: row.node?.driver === "SIMULATOR",
@@ -505,6 +510,7 @@ export async function createInstance(
     return inst.id;
   });
 
+  await emitServerEvent("server.created", organizationId, id);
   return {
     instance: serializeInstance(await loadInstance(id, { organizationId })),
     /** Shown once. It is not stored in readable form after provisioning completes. */

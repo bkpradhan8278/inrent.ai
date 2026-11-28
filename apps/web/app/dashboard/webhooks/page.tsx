@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { WEBHOOK_EVENTS } from "@inrent/core";
+import { WEBHOOK_EVENT_GROUPS, WEBHOOK_EVENTS } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { listWebhooks } from "@inrent/services";
 import { PageHeader, Section } from "@/components/dashboard/ui";
@@ -44,10 +44,10 @@ export default async function WebhooksPage() {
     : [];
   return (
     <>
-      <PageHeader title="Webhooks" description="Receive signed HTTPS callbacks for requests, billing and provider events. Failed deliveries retry with exponential backoff — 7 attempts over roughly 9 hours." />
+      <PageHeader title="Webhooks" description="Receive signed HTTPS callbacks for requests, billing, provider and Cloud VPS server events. Failed deliveries retry with exponential backoff — 7 attempts over roughly 9 hours." />
       <WebhooksManager
         canWrite={ws.can("webhooks:write")}
-        events={Object.entries(WEBHOOK_EVENTS).map(([type, description]) => ({ type, description }))}
+        groups={WEBHOOK_EVENT_GROUPS.map((g) => ({ label: g.label, events: g.events.map((type) => ({ type, description: WEBHOOK_EVENTS[type] })) }))}
         hooks={hooks.map((h) => ({ id: h.id, url: h.url, description: h.description ?? "", events: h.events, enabled: h.enabled, secretHint: h.secretHint, failureCount: h.failureCount, disabledReason: h.disabledReason, createdAt: h.createdAt.toISOString() }))}
         deliveries={deliveries.map((d) => ({ ...d, createdAt: d.createdAt.toISOString() }))}
       />

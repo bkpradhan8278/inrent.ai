@@ -7,6 +7,8 @@ export * from "./admin";
 export * from "./jobs";
 export * from "./console";
 export * from "./manage";
+export * from "./lifecycle";
+export * from "./events";
 export {
   DRIVERS,
   driverFor,

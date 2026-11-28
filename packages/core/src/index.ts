@@ -10,6 +10,7 @@ export * from "./flags";
 export * from "./rbac";
 export * from "./catalog";
 export * from "./webhookEvents";
+export * from "./vpsLifecycle";
 export * from "./openai";
 export * from "./phone";
 export * from "./schemas/requests";

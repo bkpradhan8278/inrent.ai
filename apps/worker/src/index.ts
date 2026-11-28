@@ -69,9 +69,11 @@ const workers = [
         if (billed.charged || balances.suspended || balances.resumed || balances.warned) logger.info({ ...balances, charged: billed.charged, totalNano: billed.totalNano.toString() }, "vps billing");
         break;
       }
-      case "vps-janitor":
-        await vpsJanitor();
+      case "vps-janitor": {
+        const lifecycle = await vpsJanitor();
+        if (lifecycle.reminded || lifecycle.deleted || lifecycle.backupsPurged) logger.info(lifecycle, "vps lifecycle");
         break;
+      }
       case "vps-recover": {
         const recovered = await recoverStaleVpsJobs();
         if (recovered.requeued || recovered.failed) logger.warn(recovered, "vps jobs recovered from a stopped worker");

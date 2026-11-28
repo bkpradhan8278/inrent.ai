@@ -68,6 +68,7 @@ The **Backups & snapshots** tab has two kinds of copies:
 | Kept | Up to 3 per server | The newest 7 |
 | Stored | On the same machine as the server | On separate backup storage |
 | Price | Free | A surcharge on the server price, shown before you turn them on |
+| After you turn backups off | — | Automatic backups are deleted 7 days later, unless you turn backups back on. Manual backups are kept until you delete them |
 
 Restoring a snapshot rolls the disk back and restarts the server. Restoring a backup powers the server off and replaces its disk. In both cases everything written since the copy is lost.
 
@@ -87,6 +88,8 @@ The **Resize** tab moves a server to another size of the same CPU type. Shut the
 - Cloud VPS charges appear next to AI usage on the **Billing** page.
 
 If your balance falls below zero by more than about one day of server charges, your servers are suspended: they are powered off and their disks are kept. Add credits and they start again automatically, usually within ten minutes. See [Billing & credits](/docs/billing).
+
+A server that stays suspended for an empty wallet is deleted after 14 days, with its disk, snapshots and backups, and its IP address is released. Before that, the workspace's owners, admins and billing members get email reminders 1, 3 and 7 days into the suspension and the day before deletion, and the server page shows the date. A server is never deleted less than a day after the last reminder. Add credits at any time before then to keep it. Servers suspended for any other reason are not deleted this way.
 
 ## Your responsibilities
 

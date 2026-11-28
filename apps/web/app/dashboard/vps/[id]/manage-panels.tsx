@@ -17,6 +17,7 @@ import {
   Trash2,
 } from "lucide-react";
 import * as React from "react";
+import { formatLifecycleDate } from "@inrent/core";
 import { ConfirmDialog, useAction } from "@/components/dashboard/client-kit";
 import { EmptyState, Section } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
@@ -290,6 +291,7 @@ export function BackupsPanel({
   id,
   copies,
   backupsEnabled,
+  purgeAt,
   priceMonthlyCents,
   surchargePct,
   canWrite,
@@ -299,6 +301,8 @@ export function BackupsPanel({
   id: string;
   copies: Copy[];
   backupsEnabled: boolean;
+  /** Backups are off: when the automatic backups still kept are deleted (ISO), or null. */
+  purgeAt: string | null;
   priceMonthlyCents: number;
   surchargePct: number;
   canWrite: boolean;
@@ -310,8 +314,18 @@ export function BackupsPanel({
   const [confirm, setConfirm] = React.useState<{ copy: Copy; action: "restore" | "delete" } | null>(
     null,
   );
+  const [confirmOff, setConfirmOff] = React.useState(false);
   const snapshots = copies.filter((c) => c.kind === "SNAPSHOT");
   const backups = copies.filter((c) => c.kind === "BACKUP");
+  /** Automatic backups that are deleted once backups have been off for a week. */
+  const expiring = backups.filter(
+    (c) => c.automatic && (c.status === "READY" || c.status === "ERROR"),
+  );
+  const several = expiring.length === 1 ? "automatic backup" : `${expiring.length} automatic backups`;
+  const toggleBackups = (v: boolean) =>
+    run(() => setBackupsAction(id, v), {
+      success: v ? "Daily backups on" : "Daily backups off",
+    });
   const surcharge = Math.round((priceMonthlyCents * surchargePct) / 100);
 
   const list = (items: Copy[], empty: string) =>
@@ -326,12 +340,16 @@ export function BackupsPanel({
             ) : (
               <Camera className="size-4 text-fg-subtle" />
             )}
-            <div className="min-w-0 flex-1">
+            {/* At least 11rem wide, so on a phone the status and buttons wrap under the name. */}
+            <div className="min-w-[11rem] flex-1">
               <div className="truncate text-[13.5px] font-medium text-fg">{c.name}</div>
               <div className="text-[12px] text-fg-subtle" title={formatDateTime(c.createdAt)}>
                 {formatRelative(c.createdAt)}
                 {c.sizeGb ? ` · ${c.sizeGb} GB` : ""}
                 {c.automatic ? " · automatic" : ""}
+                {purgeAt && c.automatic && c.status !== "DELETING" ? (
+                  <span className="text-amber"> · deleted {formatLifecycleDate(purgeAt)}</span>
+                ) : null}
               </div>
             </div>
             <Badge
@@ -380,11 +398,11 @@ export function BackupsPanel({
               <Switch
                 checked={backupsEnabled}
                 disabled={pending}
-                onCheckedChange={(v) =>
-                  run(() => setBackupsAction(id, v), {
-                    success: v ? "Daily backups on" : "Daily backups off",
-                  })
-                }
+                onCheckedChange={(v) => {
+                  // Turning backups off starts the clock on the automatic backups kept now.
+                  if (!v && expiring.length) setConfirmOff(true);
+                  else void toggleBackups(v);
+                }}
                 aria-label="Daily backups"
               />
               {backupsEnabled ? "Daily backups on" : "Off"}
@@ -392,6 +410,19 @@ export function BackupsPanel({
           ) : null
         }
       >
+        {purgeAt && expiring.length ? (
+          <div
+            role="status"
+            className="mb-3 flex items-start gap-2 rounded-lg border border-amber/30 bg-amber-soft px-3 py-2.5 text-[13px] text-amber"
+          >
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <span>
+              Backups are off. The {several} below {expiring.length === 1 ? "is" : "are"} deleted
+              on <strong className="font-semibold" title="India time (IST)">{formatLifecycleDate(purgeAt)}</strong> unless you turn
+              backups back on. Manual backups are kept until you delete them.
+            </span>
+          </div>
+        ) : null}
         {list(
           backups,
           backupsEnabled
@@ -446,6 +477,18 @@ export function BackupsPanel({
         ) : null}
       </Section>
 
+      <ConfirmDialog
+        open={confirmOff}
+        onOpenChange={setConfirmOff}
+        title="Turn off daily backups?"
+        description={`No new backups are taken and the backup surcharge stops now. The ${several} kept now ${expiring.length === 1 ? "is" : "are"} deleted in 7 days unless you turn backups back on before then. Manual backups are kept.`}
+        confirmLabel="Turn off backups"
+        pending={pending}
+        onConfirm={async () => {
+          const ok = await toggleBackups(false);
+          if (ok !== undefined) setConfirmOff(false);
+        }}
+      />
       <ConfirmDialog
         open={Boolean(confirm)}
         onOpenChange={(o) => !o && setConfirm(null)}

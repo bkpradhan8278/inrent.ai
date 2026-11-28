@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, Plus, RefreshCw, Send, Trash2, Webhook } from "lucide-react";
+import { ChevronDown, ListChecks, Plus, RefreshCw, Send, Trash2, Webhook } from "lucide-react";
 import * as React from "react";
 import { ConfirmDialog, SecretDialog, useAction } from "@/components/dashboard/client-kit";
 import { EmptyState, StatusPill } from "@/components/dashboard/ui";
@@ -37,9 +37,47 @@ interface Delivery {
   createdAt: string;
 }
 
-export function WebhooksManager({ canWrite, events, hooks, deliveries }: { canWrite: boolean; events: Array<{ type: string; description: string }>; hooks: Hook[]; deliveries: Delivery[] }) {
+interface EventGroup {
+  label: string;
+  events: Array<{ type: string; description: string }>;
+}
+
+/** The event catalog as checkboxes, one fieldset per group, with a toggle for the whole group. */
+function EventPicker({ groups, value, onChange }: { groups: EventGroup[]; value: string[]; onChange: (events: string[]) => void }) {
+  return (
+    <div className="grid gap-4">
+      {groups.map((g) => {
+        const types = g.events.map((e) => e.type);
+        const all = types.every((t) => value.includes(t));
+        return (
+          <fieldset key={g.label} className="grid gap-1.5">
+            {/* The legend must be the fieldset's first child to name the group for screen readers. */}
+            <legend className="sr-only">{g.label}</legend>
+            <div className="flex items-center justify-between gap-2">
+              <span aria-hidden="true" className="text-[12px] font-medium uppercase tracking-[0.08em] text-fg-subtle">{g.label}</span>
+              <button type="button" aria-label={`${all ? "Clear" : "Select all"} ${g.label} events`} className="rounded text-[12px] text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => onChange(all ? value.filter((t) => !types.includes(t)) : [...new Set([...value, ...types])])}>
+                {all ? "Clear" : "Select all"}
+              </button>
+            </div>
+            {g.events.map((ev) => (
+              <label key={ev.type} className="flex items-start gap-2 text-[13px]">
+                <input type="checkbox" className="mt-0.5 size-3.5 shrink-0 accent-accent" checked={value.includes(ev.type)} onChange={(e) => onChange(e.target.checked ? [...value, ev.type] : value.filter((x) => x !== ev.type))} />
+                <span className="min-w-0">
+                  <span className="font-mono text-fg">{ev.type}</span> <span className="text-fg-subtle">— {ev.description}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        );
+      })}
+    </div>
+  );
+}
+
+export function WebhooksManager({ canWrite, groups, hooks, deliveries }: { canWrite: boolean; groups: EventGroup[]; hooks: Hook[]; deliveries: Delivery[] }) {
   const { pending, run } = useAction();
   const [creating, setCreating] = React.useState(false);
+  const [editing, setEditing] = React.useState<{ hook: Hook; events: string[] } | null>(null);
   const [form, setForm] = React.useState({ url: "", description: "", events: ["request.failed", "credit.low", "payment.success"] as string[] });
   const [secret, setSecret] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState<Hook | null>(null);
@@ -56,7 +94,7 @@ export function WebhooksManager({ canWrite, events, hooks, deliveries }: { canWr
         ) : null}
       </div>
       {hooks.length === 0 ? (
-        <EmptyState icon={Webhook} title="No webhook endpoints" description="Add an HTTPS endpoint to get notified about failed requests, low balance, payments and provider incidents." />
+        <EmptyState icon={Webhook} title="No webhook endpoints" description="Add an HTTPS endpoint to get notified about failed requests, low balance, payments, provider incidents and changes to your servers and backups." />
       ) : (
         <ul className="grid gap-3">
           {hooks.map((h) => {
@@ -91,6 +129,9 @@ export function WebhooksManager({ canWrite, events, hooks, deliveries }: { canWr
                     <>
                       <Button size="sm" variant="ghost" disabled={pending || !h.enabled} onClick={() => run(() => testWebhookAction(h.id), { success: "Test event queued" })}>
                         <Send /> Send test
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setEditing({ hook: h, events: h.events })}>
+                        <ListChecks /> Edit events
                       </Button>
                       <Button size="sm" variant="ghost" onClick={() => setRotating(h)}>
                         <RefreshCw /> Rotate secret
@@ -155,23 +196,43 @@ export function WebhooksManager({ canWrite, events, hooks, deliveries }: { canWr
               <Label htmlFor="wh-desc">Description</Label>
               <Input id="wh-desc" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} maxLength={200} placeholder="Optional" />
             </div>
-            <fieldset className="grid gap-2">
-              <legend className="mb-1 text-[13px] font-medium text-fg">Events</legend>
-              <div className="grid gap-1.5">
-                {events.map((ev) => (
-                  <label key={ev.type} className="flex items-start gap-2 text-[13px]">
-                    <input type="checkbox" className="mt-0.5 size-3.5 accent-accent" checked={form.events.includes(ev.type)} onChange={(e) => setForm({ ...form, events: e.target.checked ? [...form.events, ev.type] : form.events.filter((x) => x !== ev.type) })} />
-                    <span>
-                      <span className="font-mono text-fg">{ev.type}</span> <span className="text-fg-subtle">— {ev.description}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
+            <div className="grid gap-2">
+              <div className="text-[13px] font-medium text-fg">Events</div>
+              <EventPicker groups={groups} value={form.events} onChange={(events) => setForm({ ...form, events })} />
               <FieldHint>request.completed fires on every successful request — use it only if you need per-request callbacks.</FieldHint>
-            </fieldset>
+            </div>
             <DialogFooter>
               <Button type="submit" disabled={pending || form.events.length === 0}>
                 Add endpoint
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(editing)} onOpenChange={(o) => !o && setEditing(null)}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Edit events</DialogTitle>
+            <DialogDescription className="break-all">{editing?.hook.url}</DialogDescription>
+          </DialogHeader>
+          <form
+            className="grid gap-4"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!editing) return;
+              // The action returns no data: map success to true so a failure keeps the dialog open.
+              const saved = await run(async () => {
+                const r = await updateWebhookAction(editing.hook.id, { events: editing.events });
+                return r.ok ? { ok: true as const, data: true } : r;
+              }, { success: "Events updated" });
+              if (saved) setEditing(null);
+            }}
+          >
+            {editing ? <EventPicker groups={groups} value={editing.events} onChange={(events) => setEditing({ ...editing, events })} /> : null}
+            <DialogFooter>
+              <Button type="submit" disabled={pending || !editing?.events.length}>
+                Save events
               </Button>
             </DialogFooter>
           </form>

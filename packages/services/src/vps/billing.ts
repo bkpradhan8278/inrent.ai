@@ -1,7 +1,8 @@
 import { formatMoney } from "@inrent/core";
-import { prisma, type VpsInstanceStatus } from "@inrent/db";
+import { prisma, type TransactionClient, type VpsInstanceStatus } from "@inrent/db";
 import { applyLedgerEntry, notifyLowBalance } from "../billing";
 import { notify } from "../notifications";
+import { getSuspendedDeleteDays } from "./lifecycle";
 import { accrue, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pricing";
 
 /**
@@ -15,7 +16,8 @@ import { accrue, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pri
  * - The monthly cap is tracked per server per calendar month in SpendCounter (scope "vps").
  * - A wallet that runs more than about one day of server use into debt gets its servers
  *   suspended (powered off, disks kept), after a warning. Adding credits that cover a day of the
- *   servers brings them back automatically (enforceVpsBalances).
+ *   servers brings them back automatically (enforceVpsBalances). Servers left suspended for
+ *   "vps.suspended_delete_days" days are deleted, after reminders (lifecycle.ts).
  */
 
 export const BILLABLE: VpsInstanceStatus[] = ["RUNNING", "STOPPED", "REINSTALLING"];
@@ -232,11 +234,15 @@ export async function enforceVpsBalances(): Promise<{
         // adding what the notice says must be enough to start the servers again.
         const fresh = (await balancesOf([organizationId])).get(organizationId) ?? 0n;
         const topUp = (await vpsResumeThresholdNano(organizationId)) - fresh;
+        const deleteDays = await getSuspendedDeleteDays();
+        const kept = deleteDays
+          ? `their disks are kept for ${deleteDays} days, after which the servers are deleted`
+          : "their disks are kept";
         await notify({
           organizationId,
           type: "vps.suspended",
           title: "Servers suspended: wallet is empty",
-          body: `Your balance is ${formatMoney(fresh)}. Your Cloud VPS servers were powered off; their disks are kept. Add ${formatMoney(topUp)} or more (one day of their cost above zero) and they start again automatically within ten minutes.`,
+          body: `Your balance is ${formatMoney(fresh)}. Your Cloud VPS servers were powered off; ${kept}. Add ${formatMoney(topUp)} or more (one day of their cost above zero) and they start again automatically within ten minutes.`,
           link: "/dashboard/billing",
           dedupeKey: `vps-suspended:${organizationId}:${today()}`,
           email: {
@@ -332,8 +338,11 @@ export async function resumeFundedVpsServers(organizationId?: string): Promise<n
  * are suspended for billing: one day of every paid server it has running, stopped or parked.
  * Servers whose suspension is queued but has not run yet still count, as running ones.
  */
-export async function vpsResumeThresholdNano(organizationId: string): Promise<bigint> {
-  const servers = await prisma.vpsInstance.findMany({
+export async function vpsResumeThresholdNano(
+  organizationId: string,
+  db: TransactionClient = prisma,
+): Promise<bigint> {
+  const servers = await db.vpsInstance.findMany({
     where: {
       organizationId,
       deletedAt: null,
@@ -439,9 +448,11 @@ export async function releaseOrganizationServers(organizationId: string): Promis
     },
     data: { status: "FAILED", error: "Cancelled: organization restored", finishedAt: new Date() },
   });
+  // Back under the wallet's rules, the suspension clock starts now: the time spent held for the
+  // organization does not count towards deleting a server left suspended for billing.
   const moved = await prisma.vpsInstance.updateMany({
     where: { organizationId, deletedAt: null, status: "SUSPENDED", suspendedReason: "org" },
-    data: { suspendedReason: "billing" },
+    data: { suspendedReason: "billing", suspendedAt: new Date() },
   });
   if (moved.count) await resumeFundedVpsServers(organizationId);
   return moved.count;

@@ -10,6 +10,7 @@ import {
   createVpsPlan,
   createVpsRegion,
   removeFreeVpsIps,
+  setSuspendedDeleteDays,
   setVpsImageEnabled,
   setVpsNodeTemplate,
   setVpsRegionEnabled,
@@ -109,6 +110,13 @@ export async function serverAction(id: string, action: "suspend" | "unsuspend" |
   return run(true, async (a) => {
     if (action === "delete") await requireRecentAuth();
     return adminVpsInstanceAction(a, id, action);
+  });
+}
+/** Lowering the period can delete servers sooner, so it needs a recent re-authentication too. */
+export async function setSuspendedDeleteDaysAction(days: number) {
+  return run(true, async (a) => {
+    await requireRecentAuth();
+    return setSuspendedDeleteDays(a, days);
   });
 }
 export async function createTestServerAction(input: {

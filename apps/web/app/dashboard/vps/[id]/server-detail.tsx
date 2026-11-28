@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
+import { backupsPurgeAt, formatLifecycleDate, scheduledDeletionAt } from "@inrent/core";
 import type { MetricsRange, SerializedInstance } from "@inrent/services/vps";
 import {
   ConfirmDialog,
@@ -96,6 +97,7 @@ export function ServerDetail({
   copies,
   resizeOptions,
   surchargePct,
+  suspendedDeleteDays,
 }: {
   initial: State;
   activity: Activity[];
@@ -107,6 +109,8 @@ export function ServerDetail({
   copies: React.ComponentProps<typeof BackupsPanel>["copies"];
   resizeOptions: React.ComponentProps<typeof ResizePanel>["options"];
   surchargePct: number;
+  /** Days after which a server suspended for billing is deleted (0 = never). */
+  suspendedDeleteDays: number;
 }) {
   const router = useRouter();
   const { pending, run } = useAction();
@@ -121,6 +125,7 @@ export function ServerDetail({
   const [password, setPassword] = React.useState<string | null>(null);
   const [confirmReset, setConfirmReset] = React.useState(false);
   const s = state.server;
+  const deletionAt = scheduledDeletionAt(s, suspendedDeleteDays);
   const busy =
     Boolean(s.pendingJob) ||
     s.status === "PROVISIONING" ||
@@ -268,7 +273,17 @@ export function ServerDetail({
         >
           {s.suspendedReason === "billing" ? (
             <>
-              Suspended because the wallet ran out. The disk is kept.{" "}
+              Suspended because the wallet ran out.{" "}
+              {deletionAt ? (
+                <>
+                  The disk is kept until{" "}
+                  <strong className="font-semibold" title="India time (IST)">{formatLifecycleDate(deletionAt)}</strong>: if the wallet
+                  does not cover it by then, the server is deleted with its disk, snapshots and backups,
+                  and this cannot be undone.{" "}
+                </>
+              ) : (
+                "The disk is kept. "
+              )}
               <Link href="/dashboard/billing" className="font-medium underline underline-offset-2">
                 Add credits
               </Link>{" "}
@@ -351,6 +366,7 @@ export function ServerDetail({
             id={s.id}
             copies={copies}
             backupsEnabled={s.backupsEnabled}
+            purgeAt={backupsPurgeAt(s)?.toISOString() ?? null}
             priceMonthlyCents={s.priceMonthlyCents}
             surchargePct={surchargePct}
             canWrite={canWrite}

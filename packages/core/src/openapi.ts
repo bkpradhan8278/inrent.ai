@@ -170,7 +170,7 @@ const computePaths = {
       tags: VPS,
       operationId: "setServerBackups",
       summary: "Turn daily backups on or off (compute:write)",
-      description: "Backups add a surcharge to the server price from now on. The response shows the new monthly price. Keys with a spend limit cannot turn backups on (403 key_spend_limit_not_supported); they can turn them off.",
+      description: "Backups add a surcharge to the server price from now on. The response shows the new monthly price. Turning backups off stops new backups; the automatic backups already kept are deleted 7 days later unless backups are turned on again (manual backups are kept). Keys with a spend limit cannot turn backups on (403 key_spend_limit_not_supported); they can turn them off.",
       parameters: [serverId],
       requestBody: jsonBody({ type: "object", required: ["enabled"], properties: { enabled: { type: "boolean" } } }),
       responses: { "200": one("Saved", "BackupsResponse"), ...vpsErr("400"), ...chargeable403, ...vpsErr("404", "429") },
@@ -400,6 +400,99 @@ const computeSchemas = {
   },
 } as const;
 
+// ── Webhooks (Cloud VPS events) ──────────────────────────────────────────────
+//
+// Deliveries are POSTed to the customer's endpoint (see /docs/webhooks), signed with Inrent-Signature.
+// The server object is built by packages/services/src/vps/events.ts: never passwords, node names or
+// hypervisor ids.
+
+const SERVER_EVENTS = ["server.created", "server.ready", "server.failed", "server.suspended", "server.resumed", "server.deleted", "server.resized"] as const;
+const COPY_EVENTS = ["backup.completed", "backup.failed", "snapshot.completed"] as const;
+const copyFields = { id: uuid, name: str, size_gb: { type: "number", description: "0 for a backup that failed" }, created_at: dateTime } as const;
+const eventEnvelope = (types: readonly string[], data: Record<string, unknown>) => ({
+  type: "object",
+  required: ["id", "type", "created", "organization_id", "data"],
+  additionalProperties: false,
+  properties: {
+    id: { type: "string", description: "Event id (evt_…), also sent as Inrent-Event-Id. Use it to deduplicate." },
+    type: { type: "string", enum: types },
+    created: { type: "integer", description: "Unix time in seconds" },
+    organization_id: uuid,
+    data,
+  },
+});
+
+const webhookSchemas = {
+  WebhookServer: obj({
+    id: uuid,
+    name: str,
+    hostname: str,
+    status: serverFields.status,
+    region: { type: "string", description: "Region slug" },
+    plan: { type: ["string", "null"], description: "Plan slug" },
+    image: { type: "string", description: "Image slug" },
+    ipv4: nullableStr,
+    vcpu: int,
+    memory_mb: int,
+    disk_gb: int,
+    backups_enabled: bool,
+  }),
+  ServerWebhookEvent: eventEnvelope(SERVER_EVENTS, {
+    type: "object",
+    required: ["server"],
+    additionalProperties: false,
+    properties: {
+      server: ref("WebhookServer"),
+      reason: {
+        type: "string",
+        enum: ["billing", "org", "admin", "requested", "staff", "suspended_expired"],
+        description: "server.suspended: billing (wallet empty), org (workspace suspended) or admin (INRENT staff). server.deleted: requested (by you), staff, or suspended_expired (left suspended for an empty wallet until its deletion date).",
+      },
+      scheduled_deletion_at: { type: ["string", "null"], format: "date-time", description: "server.suspended only: when the server is deleted if the wallet does not cover it again; null when it is not scheduled for deletion." },
+      operation: { type: "string", enum: ["provision", "reinstall", "delete", "resume"], description: "server.failed only: what could not be done." },
+      previous: {
+        type: ["object", "null"],
+        description: "server.resized only: the size before the resize (server holds the new one).",
+        properties: { plan: nullableStr, vcpu: int, memory_mb: int, disk_gb: int },
+      },
+    },
+  }),
+  BackupWebhookEvent: eventEnvelope(COPY_EVENTS, {
+    type: "object",
+    required: ["server"],
+    additionalProperties: false,
+    properties: {
+      server: ref("WebhookServer"),
+      backup: { ...obj({ ...copyFields, automatic: bool }), description: "backup.completed and backup.failed" },
+      snapshot: { ...obj(copyFields), description: "snapshot.completed" },
+    },
+  }),
+} as const;
+
+const webhookOperation = (event: string, summary: string, schema: string) => ({
+  post: {
+    tags: ["Webhooks"],
+    operationId: `webhook_${event.replace(".", "_")}`,
+    summary,
+    description: "Sent to your webhook endpoint when subscribed. Respond with any 2xx within 10 seconds.",
+    requestBody: { required: true, content: { "application/json": { schema: ref(schema) } } },
+    responses: { "200": { description: "Received" } },
+  },
+});
+
+const webhooks = {
+  "server.created": webhookOperation("server.created", "A server was ordered and is being built", "ServerWebhookEvent"),
+  "server.ready": webhookOperation("server.ready", "A server finished building and is running", "ServerWebhookEvent"),
+  "server.failed": webhookOperation("server.failed", "A server could not be built, rebuilt, resumed or deleted, and is in the error state", "ServerWebhookEvent"),
+  "server.suspended": webhookOperation("server.suspended", "A server was powered off by a suspension", "ServerWebhookEvent"),
+  "server.resumed": webhookOperation("server.resumed", "A suspended server was started again", "ServerWebhookEvent"),
+  "server.deleted": webhookOperation("server.deleted", "A server was deleted with its disk, snapshots and backups", "ServerWebhookEvent"),
+  "server.resized": webhookOperation("server.resized", "A server moved to another plan", "ServerWebhookEvent"),
+  "backup.completed": webhookOperation("backup.completed", "A backup finished", "BackupWebhookEvent"),
+  "backup.failed": webhookOperation("backup.failed", "A backup failed", "BackupWebhookEvent"),
+  "snapshot.completed": webhookOperation("snapshot.completed", "A snapshot finished", "BackupWebhookEvent"),
+} as const;
+
 export const OPENAPI_SPEC = {
   openapi: "3.1.0",
   info: {
@@ -540,10 +633,12 @@ export const OPENAPI_SPEC = {
     },
     ...computePaths,
   },
+  webhooks,
   components: {
     securitySchemes: { bearerAuth: { type: "http", scheme: "bearer", description: "INRENT API key: sk-inrent-<env>-…" } },
     schemas: {
       ...computeSchemas,
+      ...webhookSchemas,
       Error: {
         type: "object",
         required: ["error"],

@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
+import { scheduledDeletionAt } from "@inrent/core";
 import { secretHint } from "@inrent/core/server";
 import { prisma, Prisma, type VpsCategory, type VpsDriver } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireAdminPermission } from "../authz";
 import { NotFoundError, ValidationError } from "../errors";
+import { notify } from "../notifications";
 import { aad, encrypt } from "../secrets";
 import { settleInstance } from "./billing";
+import { emitServerEvent } from "./events";
 import {
   ConflictError,
   createInstance,
@@ -14,6 +17,7 @@ import {
   nodeCapacity,
   serializeInstance,
 } from "./instances";
+import { getSuspendedDeleteDays } from "./lifecycle";
 import { driverFor, DriverError, simulatorAllowed } from "./virt";
 
 /**
@@ -44,7 +48,7 @@ async function audit(
 
 export async function vpsAdminOverview(adminId: string) {
   await requireAdminPermission(adminId, "compute:read");
-  const [regions, nodes, capacity, images, plans, ipCounts, mappings, instances, jobs] =
+  const [regions, nodes, capacity, images, plans, ipCounts, mappings, instances, jobs, deleteDays] =
     await Promise.all([
       prisma.vpsRegion.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
       prisma.vpsNode.findMany({
@@ -70,9 +74,12 @@ export async function vpsAdminOverview(adminId: string) {
         take: 30,
         include: { instance: { select: { name: true } } },
       }),
+      getSuspendedDeleteDays(),
     ]);
   return {
     simulatorAllowed: simulatorAllowed(),
+    /** Days after which servers suspended for billing are deleted (0 = never). */
+    suspendedDeleteDays: deleteDays,
     regions: regions.map((r) => {
       const counts = ipCounts.filter((c) => c.regionId === r.id);
       const by = (s: string) => counts.find((c) => c.status === s)?._count ?? 0;
@@ -146,6 +153,7 @@ export async function vpsAdminOverview(adminId: string) {
     instances: instances.map((i) => ({
       ...serializeInstance(i, { staff: true }),
       organization: i.organization,
+      scheduledDeletionAt: scheduledDeletionAt(i, deleteDays)?.toISOString() ?? null,
     })),
     jobs: jobs.map((j) => ({
       id: j.id,
@@ -747,8 +755,33 @@ export async function adminVpsInstanceAction(
   if (!inst) throw new NotFoundError("Server");
   if (action !== "delete" && inst.jobs.length)
     throw new ConflictError("Another operation is running on this server.");
-  if (action === "suspend" && inst.status === "SUSPENDED")
-    throw new ConflictError("Already suspended.");
+  if (action === "suspend" && inst.status === "SUSPENDED") {
+    if (inst.suspendedReason !== "billing") throw new ConflictError("Already suspended.");
+    // A staff hold on a server the wallet suspended: it stays off, a top-up no longer starts it,
+    // and the lifecycle policy no longer deletes it. Staff resume it themselves.
+    const held = await prisma.vpsInstance.updateMany({
+      where: { id: inst.id, status: "SUSPENDED", suspendedReason: "billing" },
+      data: { suspendedReason: "admin" },
+    });
+    if (held.count === 0) throw new ConflictError("Already suspended.");
+    await audit(adminId, "vps.admin_hold", "vps_instance", inst.id, { name: inst.name }, inst.organizationId);
+    // The customer was told a top-up starts it again and when it would be deleted: neither holds
+    // any more. Tell them (the billing contacts who got those emails) and their integrations.
+    await emitServerEvent("server.suspended", inst.organizationId, inst.id, {
+      reason: "admin",
+      scheduled_deletion_at: null,
+    });
+    await notify({
+      organizationId: inst.organizationId,
+      type: "vps.suspended",
+      title: `${inst.name} is now held by INRENT`,
+      body: "INRENT staff are holding this suspended server. Adding credits no longer starts it, and it will not be deleted automatically. Its disk is kept. Contact support to get it running again.",
+      link: `/dashboard/vps/${inst.id}`,
+      dedupeKey: `vps-held:${inst.id}:${Date.now()}`,
+      email: { audience: "billing", actionLabel: "Contact support", actionLink: "/dashboard/support" },
+    });
+    return;
+  }
   if (action === "unsuspend" && inst.status !== "SUSPENDED")
     throw new ConflictError("This server is not suspended.");
   if (action === "delete") {

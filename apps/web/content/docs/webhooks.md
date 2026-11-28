@@ -1,6 +1,6 @@
 ---
 title: Webhooks
-description: Receive signed events for requests, credits, payments and provider health.
+description: Receive signed events for requests, credits, payments, provider health and Cloud VPS servers.
 ---
 
 ## Events
@@ -15,6 +15,20 @@ description: Receive signed events for requests, credits, payments and provider 
 | `model.updated` | A model's availability or pricing changed |
 | `provider.down` / `provider.recovered` | Provider health changed |
 
+### Cloud VPS events
+
+| Event | When |
+| --- | --- |
+| `server.created` | A server was ordered and is being built |
+| `server.ready` | A server finished building and is running (billing starts) |
+| `server.failed` | A server could not be built, rebuilt, resumed or deleted, and is in the error state |
+| `server.suspended` | A server was powered off by a suspension: empty wallet, suspended workspace or INRENT staff |
+| `server.resumed` | A suspended server was started again |
+| `server.deleted` | A server was deleted with its disk, snapshots and backups |
+| `server.resized` | A server moved to another plan |
+| `backup.completed` / `backup.failed` | A backup (daily or taken by hand) finished or failed |
+| `snapshot.completed` | A snapshot finished |
+
 ## Payload
 
 ```json
@@ -28,6 +42,51 @@ description: Receive signed events for requests, credits, payments and provider 
 ```
 
 Request events include IDs, model, provider, tokens, cost and latency — never prompts or responses.
+
+### Server and backup payloads
+
+Every Cloud VPS event carries the server as it is when the event is sent. It never includes passwords or anything about the machine the server runs on.
+
+```json
+{
+  "id": "evt_01J9Z5…",
+  "type": "server.suspended",
+  "created": 1791000000,
+  "organization_id": "…",
+  "data": {
+    "server": {
+      "id": "6f1c…",
+      "name": "web-1",
+      "hostname": "web-1",
+      "status": "suspended",
+      "region": "REGION_SLUG",
+      "plan": "PLAN_SLUG",
+      "image": "ubuntu-24-04",
+      "ipv4": "203.0.113.10",
+      "vcpu": 2,
+      "memory_mb": 4096,
+      "disk_gb": 80,
+      "backups_enabled": true
+    },
+    "reason": "billing",
+    "scheduled_deletion_at": "2026-12-13T09:00:00.000Z"
+  }
+}
+```
+
+Extra fields by event:
+
+| Event | Field | Meaning |
+| --- | --- | --- |
+| `server.suspended` | `reason` | `billing` (the wallet ran out), `org` (the workspace is suspended) or `admin` (INRENT staff) |
+| `server.suspended` | `scheduled_deletion_at` | When a server suspended for an empty wallet is deleted unless the wallet covers it again; `null` otherwise. See [Cloud VPS billing](/docs/cloud-vps#billing) |
+| `server.deleted` | `reason` | `requested` (deleted by your team or API key), `staff`, or `suspended_expired` (left suspended for an empty wallet until its deletion date) |
+| `server.failed` | `operation` | `provision`, `reinstall`, `resume` or `delete` |
+| `server.resized` | `previous` | The size before the resize: `plan`, `vcpu`, `memory_mb`, `disk_gb` |
+| `backup.*` | `backup` | `id`, `name`, `automatic`, `size_gb`, `created_at` |
+| `snapshot.completed` | `snapshot` | `id`, `name`, `size_gb`, `created_at` |
+
+`server.deleted` still carries the IPv4 address the server had; the address is released for reuse after a quarantine period. The schemas are also in the OpenAPI document at `/openapi.json` (under `webhooks`).
 
 ### Catalog-wide `model.updated`
 

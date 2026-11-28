@@ -10,11 +10,33 @@ export const WEBHOOK_EVENTS = {
   "model.updated": "A model's availability or pricing changed.",
   "provider.down": "A provider was marked down by health checks.",
   "provider.recovered": "A provider recovered after being down.",
+  "server.created": "A Cloud VPS server was ordered and is being built.",
+  "server.ready": "A server finished building and is running.",
+  "server.failed": "A server could not be built, rebuilt, resumed or deleted, and is in the error state.",
+  "server.suspended": "A server was powered off by a suspension (empty wallet, workspace or INRENT staff).",
+  "server.resumed": "A suspended server was started again.",
+  "server.deleted": "A server and its disk, snapshots and backups were deleted.",
+  "server.resized": "A server moved to another plan.",
+  "backup.completed": "A server backup finished.",
+  "backup.failed": "A server backup failed.",
+  "snapshot.completed": "A server snapshot finished.",
 } as const;
 
 export type WebhookEventType = keyof typeof WEBHOOK_EVENTS;
 
 export const WEBHOOK_EVENT_TYPES = Object.keys(WEBHOOK_EVENTS) as WebhookEventType[];
+
+/** The catalog in groups, for pickers and docs. Every event is in exactly one group. */
+export const WEBHOOK_EVENT_GROUPS: ReadonlyArray<{ label: string; events: readonly WebhookEventType[] }> = [
+  { label: "AI requests", events: ["request.completed", "request.failed", "usage.threshold"] },
+  { label: "Billing", events: ["credit.low", "payment.success", "payment.failed"] },
+  { label: "Models and providers", events: ["model.updated", "provider.down", "provider.recovered"] },
+  {
+    label: "Cloud VPS servers",
+    events: ["server.created", "server.ready", "server.failed", "server.suspended", "server.resumed", "server.deleted", "server.resized"],
+  },
+  { label: "Backups and snapshots", events: ["backup.completed", "backup.failed", "snapshot.completed"] },
+];
 
 export interface WebhookEvent<T = Record<string, unknown>> {
   id: string;

@@ -388,7 +388,11 @@ export async function deleteSnapshot(
   });
 }
 
-/** Turns automated daily backups on or off. The surcharge applies from now (hours so far are settled first). */
+/**
+ * Turns automated daily backups on or off. The surcharge applies from now (hours so far are settled
+ * first). Turning them off starts a 7-day clock: the automatic backups still kept are deleted after
+ * it (lifecycle.ts) unless backups are turned on again, which stops it.
+ */
 export async function setBackups(
   userId: string,
   organizationId: string,
@@ -399,7 +403,10 @@ export async function setBackups(
   const row = await writable(userId, organizationId, id);
   if (row.backupsEnabled === enabled) return { effectiveMonthlyCents: effectiveMonthlyCents(row) };
   await settleInstance(row.id);
-  await prisma.vpsInstance.update({ where: { id: row.id }, data: { backupsEnabled: enabled } });
+  await prisma.vpsInstance.update({
+    where: { id: row.id },
+    data: { backupsEnabled: enabled, backupsDisabledAt: enabled ? null : new Date() },
+  });
   await audit(organizationId, userId, enabled ? "vps.backups_on" : "vps.backups_off", row.id, meta);
   return {
     effectiveMonthlyCents: effectiveMonthlyCents({

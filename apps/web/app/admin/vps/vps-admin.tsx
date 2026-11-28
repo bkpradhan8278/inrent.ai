@@ -3,6 +3,7 @@
 import { FlaskConical, Plus, RefreshCw, Server } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
+import { formatLifecycleDate } from "@inrent/core";
 import type { VpsAdminOverview } from "@inrent/services/vps";
 import { ConfirmDialog, SecretReveal, useAction } from "@/components/dashboard/client-kit";
 import { EmptyState } from "@/components/dashboard/ui";
@@ -30,6 +31,7 @@ import {
   removeIpsAction,
   serverAction,
   setImageEnabledAction,
+  setSuspendedDeleteDaysAction,
   setRegionEnabledAction,
   setTemplateAction,
   testNodeAction,
@@ -79,6 +81,8 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
     id: string;
     name: string;
     action: "suspend" | "unsuspend" | "delete";
+    /** A staff hold on a server the wallet suspended. */
+    hold?: boolean;
   } | null>(null);
   const [testOpen, setTestOpen] = React.useState(false);
 
@@ -111,6 +115,11 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
             </Button>
           </div>
         ) : null}
+        <SuspendedPolicy
+          days={data.suspendedDeleteDays}
+          canWrite={canWrite}
+          parked={data.instances.filter((i) => i.status === "SUSPENDED" && i.suspendedReason === "billing").length}
+        />
         {data.instances.length === 0 ? (
           <EmptyState icon={Server} title="No customer servers yet" />
         ) : (
@@ -147,6 +156,11 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                         ) : null}
                         {i.pendingJob ? <Badge variant="amber">{i.pendingJob}</Badge> : null}
                       </div>
+                      {i.scheduledDeletionAt ? (
+                        <div className="mt-1 text-[11.5px] text-amber">
+                          Deleted {formatLifecycleDate(i.scheduledDeletionAt)} unless the wallet covers it
+                        </div>
+                      ) : null}
                       {i.lastError ? (
                         <div
                           className="mt-1 max-w-60 truncate text-[11.5px] text-danger"
@@ -169,15 +183,27 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                     {canWrite ? (
                       <TD className="whitespace-nowrap text-right">
                         {i.status === "SUSPENDED" ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() =>
-                              setConfirm({ id: i.id, name: i.name, action: "unsuspend" })
-                            }
-                          >
-                            Resume
-                          </Button>
+                          <>
+                            {i.suspendedReason === "billing" ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                title="Keep it suspended by staff: a top-up no longer starts it and it is not deleted automatically"
+                                onClick={() => setConfirm({ id: i.id, name: i.name, action: "suspend", hold: true })}
+                              >
+                                Hold
+                              </Button>
+                            ) : null}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                setConfirm({ id: i.id, name: i.name, action: "unsuspend" })
+                              }
+                            >
+                              Resume
+                            </Button>
+                          </>
                         ) : (
                           <Button
                             size="sm"
@@ -526,13 +552,15 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
         onOpenChange={(o) => !o && setConfirm(null)}
         title={
           confirm
-            ? `${confirm.action === "delete" ? "Delete" : confirm.action === "suspend" ? "Suspend" : "Resume"} ${confirm.name}?`
+            ? `${confirm.action === "delete" ? "Delete" : confirm.hold ? "Hold" : confirm.action === "suspend" ? "Suspend" : "Resume"} ${confirm.name}?`
             : ""
         }
         description={
           confirm?.action === "delete"
             ? "Destroys the customer's VM and disk. The customer is charged for hours used up to now. This cannot be undone."
-            : confirm?.action === "suspend"
+            : confirm?.hold
+              ? "The server stays off, now as a staff suspension: adding credits no longer starts it, and it is not deleted automatically. Resume it yourself when it should run again."
+              : confirm?.action === "suspend"
               ? "Powers the VM off and stops billing. The disk is kept."
               : "Powers the VM on and restarts billing."
         }
@@ -541,13 +569,78 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
         pending={pending}
         onConfirm={async () => {
           if (!confirm) return;
-          const ok = await run(() => serverAction(confirm.id, confirm.action), {
-            success: "Queued",
-          });
-          if (ok !== undefined) setConfirm(null);
+          // The action returns no data: map success to true so a failure keeps the dialog open.
+          const ok = await run(
+            async () => {
+              const r = await serverAction(confirm.id, confirm.action);
+              return r.ok ? { ok: true as const, data: true } : r;
+            },
+            { success: confirm.hold ? "Held by staff" : "Queued" },
+          );
+          if (ok) setConfirm(null);
         }}
       />
     </Tabs>
+  );
+}
+
+const SHORTER_WARNING =
+  "Changes apply to servers already suspended: lowering it can bring a server's deletion forward to one day after a final reminder, even if an earlier email gave a later date.";
+
+/** How long servers suspended for an empty wallet are kept before they are deleted. */
+function SuspendedPolicy({ days, canWrite, parked }: { days: number; canWrite: boolean; parked: number }) {
+  const { pending, run } = useAction();
+  const [value, setValue] = React.useState(String(days));
+  const n = Number(value);
+  const valid = /^\d{1,2}$/.test(value.trim()) && (n === 0 || (n >= 3 && n <= 90));
+  return (
+    <form
+      className="panel mb-4 grid gap-2 rounded-xl p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        // A shorter period applies to servers already suspended, whatever date their emails gave.
+        if (
+          n !== 0 &&
+          (days === 0 || n < days) &&
+          parked > 0 &&
+          !window.confirm(
+            `${parked} server${parked === 1 ? " is" : "s are"} suspended for an empty wallet now. ${SHORTER_WARNING}`,
+          )
+        )
+          return;
+        void run(() => setSuspendedDeleteDaysAction(n), {
+          success: n ? `Suspended servers are deleted after ${n} days` : "Suspended servers are kept",
+        });
+      }}
+    >
+      <Label htmlFor="suspended-days">Delete servers suspended for an empty wallet after</Label>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          id="suspended-days"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          inputMode="numeric"
+          className="h-9 w-20 font-mono"
+          disabled={!canWrite}
+          aria-invalid={!valid}
+          aria-describedby="suspended-days-hint"
+        />
+        <span className="text-[13px] text-fg-subtle">days</span>
+        {canWrite ? (
+          <Button type="submit" size="sm" disabled={pending || !valid || n === days}>
+            Save
+          </Button>
+        ) : null}
+        <Badge variant={days ? "amber" : "neutral"}>{days ? `On · ${days} days` : "Off"}</Badge>
+      </div>
+      <FieldHint id="suspended-days-hint">
+        3 to 90 days, or 0 to keep them until staff act. Billing contacts are emailed 1, 3 and 7 days
+        into the suspension (those that fall before the deletion day) and the day before deletion; a
+        server is never deleted less than a day after that last reminder. {SHORTER_WARNING} Servers
+        suspended for a workspace suspension or by staff (Hold) are never deleted this way. The
+        customer docs state 14 days: update them if you change this.
+      </FieldHint>
+    </form>
   );
 }
 

@@ -1372,7 +1372,13 @@ model VpsInstance {
   firewallEnabled   Boolean           @default(true)
   // Automated daily backups (7 kept). Adds BACKUP_SURCHARGE_PCT to the monthly price while on.
   backupsEnabled    Boolean           @default(false)
+  // When backups were last turned off. Automatic backups still kept are deleted 7 days later,
+  // unless backups are turned on again (which clears this).
+  backupsDisabledAt DateTime?
   suspendedReason   String?
+  // When the current suspension started (or, for a wallet suspension, when it became one). Servers
+  // suspended for billing are deleted "vps.suspended_delete_days" after this. Null when not suspended.
+  suspendedAt       DateTime?
   lastError         String?
   // Prices fixed at order time, in paise: hourly rate (null = monthly / 730), capped at the monthly
   // price per calendar month.
