@@ -1,8 +1,7 @@
 import { Queue, Worker, type Job } from "bullmq";
 import { prisma } from "@inrent/db";
 import { createErrorReporter, createLogger } from "@inrent/observability";
-import { sendTemplateEmail } from "@inrent/services/email";
-import { closeQueues, emailFromJob, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
+import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { getServerEnv } from "@inrent/services";
 import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, vpsJanitor } from "@inrent/services/vps";
@@ -17,6 +16,7 @@ import {
   sweepAutoRecharge,
   sweepWebhookDeliveries,
 } from "./jobs";
+import { handleEmailJob } from "./jobs/email";
 
 const logger = createLogger("worker");
 const reporter = createErrorReporter("worker", logger);
@@ -38,9 +38,7 @@ const workers = [
   worker<BillingJob>(QUEUES.billing, 5, async (job) => {
     if (job.data.kind === "auto_recharge") await handleAutoRecharge(job.data.organizationId, logger);
   }),
-  worker<EmailJob>(QUEUES.email, 5, async (job) => {
-    await sendTemplateEmail(job.data.to, emailFromJob(job.data));
-  }),
+  worker<EmailJob>(QUEUES.email, 5, (job) => handleEmailJob(job)),
   worker<Record<string, never>>(QUEUES.maintenance, 1, async (job) => {
     const started = Date.now();
     switch (job.name) {

@@ -316,7 +316,7 @@ export async function setEndpointPrice(adminId: string, endpointId: string, inpu
 export async function setPlatformRole(adminId: string, userId: string, role: PlatformRole) {
   await requireAdminPermission(adminId, "admin:roles");
   if (adminId === userId) throw new ValidationError("You cannot change your own role.");
-  const before = await prisma.user.findUnique({ where: { id: userId } });
+  const before = await prisma.user.findUnique({ where: { id: userId }, select: { platformRole: true } });
   if (!before) throw new NotFoundError("User");
   await prisma.user.update({ where: { id: userId }, data: { platformRole: role } });
   await recordAudit({ actorType: "ADMIN", actorId: adminId, action: "admin.role_changed", targetType: "user", targetId: userId, metadata: { from: before.platformRole, to: role } });

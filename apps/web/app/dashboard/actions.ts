@@ -47,6 +47,7 @@ import {
 } from "@inrent/services";
 import { startCreditPurchase, type CheckoutResult } from "@inrent/services/payments";
 import { sendTemplateEmail } from "@inrent/services/email";
+import { invitationEmail } from "@inrent/services/emailTemplates";
 import { reauthFlag, requireRecentAuth } from "@/lib/reauth";
 import { getWorkspace, ORG_COOKIE, PROJECT_COOKIE } from "@/lib/session";
 import { absoluteUrl } from "@/lib/hosts";
@@ -256,12 +257,8 @@ export async function inviteMemberAction(email: string, role: MemberRole): Promi
   return run(async () => {
     const { token } = await inviteMember(ws.user.id, ws.org.id, email, role);
     const link = absoluteUrl(`/invite/${token}`);
-    await sendTemplateEmail(email, {
-      subject: `You're invited to ${ws.org.name} on INRENT`,
-      title: `Join ${ws.org.name}`,
-      intro: `${ws.user.name} invited you to join ${ws.org.name} on INRENT as ${role.toLowerCase()}. The invitation expires in 7 days.`,
-      action: { label: "Accept invitation", url: link },
-    }).catch(() => undefined);
+    // The names are user-chosen: invitationEmail keeps them out of the subject and headline and defangs links.
+    await sendTemplateEmail(email, invitationEmail({ workspaceName: ws.org.name, inviterName: ws.user.name, role, acceptUrl: link, expiresInDays: 7 })).catch(() => undefined);
     return { link };
   }, "/dashboard/team");
 }

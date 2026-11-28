@@ -139,3 +139,37 @@ export function signInCodeEmail(p: {
     note: "If you didn't request this code, you can safely ignore this email. Your account stays secure.",
   };
 }
+
+const LINK_LIKE = /\b(?:https?:\/\/|www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\b/gi;
+
+/**
+ * Text another user chose (a workspace or person name), made safe to show in an email: one line, at
+ * most 100 characters, and anything that looks like a link or domain defanged ("evil.com" becomes
+ * "evil[.]com", "://" is dropped) so mail clients cannot turn it into a clickable link. Names such as
+ * "Acme.io" stay readable instead of being rejected.
+ */
+export function userTextForEmail(value: string): string {
+  const oneLine = value.replace(/[\p{Cc}\s]+/gu, " ").trim().slice(0, 100);
+  return oneLine.replace(/:\/\//g, "").replace(LINK_LIKE, (m) => m.replace(/(?<=\w)\.(?=\w)/g, "[.]"));
+}
+
+/**
+ * A workspace invitation. The workspace and inviter names are chosen by other users, so they never
+ * appear in the subject, headline or intro (the parts that read as INRENT speaking, next to the
+ * recipient's anti-phishing code): only in detail rows that say who chose them, defanged.
+ */
+export function invitationEmail(p: { workspaceName: string; inviterName: string; role: string; acceptUrl: string; expiresInDays: number }): TemplateEmail {
+  return {
+    subject: "You've been invited to a workspace on INRENT",
+    title: "Workspace invitation",
+    preheader: "Someone invited you to join their workspace on INRENT.",
+    intro: `You've been invited to join a workspace on INRENT. The invitation expires in ${p.expiresInDays} days.`,
+    details: [
+      { label: "Workspace (name set by its owner)", value: userTextForEmail(p.workspaceName) || "Unnamed workspace" },
+      { label: "Invited by", value: userTextForEmail(p.inviterName) || "A workspace member" },
+      { label: "Role", value: p.role.toLowerCase() },
+    ],
+    action: { label: "Accept invitation", url: p.acceptUrl },
+    note: "The names above were chosen by other users, not by INRENT. Only follow links that go to inrent.ai. If you weren't expecting this invitation, you can ignore this email.",
+  };
+}

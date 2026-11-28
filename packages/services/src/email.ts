@@ -2,6 +2,9 @@
  * Transactional email abstraction. Providers: console (development), Resend, SendGrid.
  * AWS SES can be added by implementing EmailProvider (SigV4-signed SendEmail).
  */
+import { antiPhishingCodeFor, type AntiPhishingMode } from "./antiPhishingCode";
+
+export type { AntiPhishingMode } from "./antiPhishingCode";
 
 export interface EmailMessage {
   to: string;
@@ -15,11 +18,17 @@ export interface EmailProvider {
   send(message: EmailMessage): Promise<void>;
 }
 
+/** Label of the anti-phishing box, and the footer line that explains it (see renderEmail). */
+export const ANTI_PHISHING_LABEL = "Anti-phishing code";
+export const ANTI_PHISHING_FOOTER = "Your anti-phishing code is shown above. If an email shows a different code, it is not from us.";
+
 class ConsoleEmailProvider implements EmailProvider {
   readonly name = "console";
   async send(message: EmailMessage): Promise<void> {
     if (process.env.NODE_ENV === "test") return;
-    console.warn(`\n[email:console] to=${message.to} subject="${message.subject}"\n${message.text}\n`);
+    // The anti-phishing code never goes to a log, not even the development console.
+    const text = message.text.replace(new RegExp(`^(${ANTI_PHISHING_LABEL}: ).*$`, "m"), "$1[hidden]");
+    console.warn(`\n[email:console] to=${message.to} subject="${message.subject}"\n${text}\n`);
   }
 }
 
@@ -183,6 +192,8 @@ const STYLE = `<style>
 .em-btn a{color:#05110d!important}
 .em-link{color:#8fe9cd!important}
 .em-step{background-color:#1f3a31!important;color:#8fe9cd!important}
+.em-apc{background-color:#0f2a21!important;border-color:#1f5541!important}
+.em-apc-label{color:#8fe9cd!important}
 }
 @media only screen and (max-width:620px){
 .em-pad{padding-left:20px!important;padding-right:20px!important}
@@ -214,6 +225,11 @@ function renderDetails(rows: NonNullable<EmailContent["details"]>): string {
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="em-line" style="margin:8px 0 24px;border:1px solid #e4e8ee;border-radius:10px;border-collapse:separate">${cells}</table>`;
 }
 
+/** The recipient's anti-phishing code, boxed at the very top of the card so it is the first thing they see. */
+function renderAntiPhishing(code: string): string {
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px"><tr><td class="em-apc" bgcolor="#ecfdf5" style="background-color:#ecfdf5;border:1px solid #a7e9cf;border-radius:8px;padding:12px 16px;font-family:${SANS}"><span class="em-apc-label" style="font-size:12px;line-height:20px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#0b6b4d">${ANTI_PHISHING_LABEL}:</span>&nbsp; <span class="em-text" style="font-family:${MONO};font-size:16px;line-height:20px;font-weight:700;letter-spacing:2px;color:#0d1117;word-break:break-all">${escapeHtml(code)}</span></td></tr></table>`;
+}
+
 function renderSteps(steps: NonNullable<EmailContent["steps"]>): string {
   const rows = steps
     .map(
@@ -231,15 +247,25 @@ function renderAction(action: { label: string; url: string }): string {
 <p class="em-subtle" style="margin:16px 0 0;font-size:12px;line-height:18px;color:#7b8494">Button not working? Paste this link into your browser:<br><a class="em-link" href="${url}" target="_blank" style="color:#0b6b4d;word-break:break-all">${url}</a></p>`;
 }
 
+export interface RenderContext {
+  /**
+   * The recipient's anti-phishing code (antiPhishingCodeFor): boxed at the top, with a footer line
+   * explaining it. sendTemplateEmail looks it up for every send; pass it here only to preview.
+   */
+  antiPhishingCode?: string | null;
+}
+
 /** Table-based, inline-CSS transactional layout (600px max). Content is escaped; URLs must be http(s). */
-export function renderEmail(opts: EmailContent): { html: string; text: string } {
+export function renderEmail(opts: EmailContent, ctx: RenderContext = {}): { html: string; text: string } {
   const action = opts.action;
+  const antiPhishing = ctx.antiPhishingCode?.trim() || null;
   if (action && !safeUrl(action.url)) throw new Error("Email action URL must be an http(s) URL");
   const links = (opts.links ?? defaultLinks()).filter((l) => safeUrl(l.url) !== null);
   const footer = opts.footer ?? DEFAULT_FOOTER;
   const preheader = (opts.preheader ?? opts.intro).replace(/\s+/g, " ").trim().slice(0, 140);
 
   const blocks = [
+    antiPhishing ? renderAntiPhishing(antiPhishing) : "",
     `<h1 class="em-text" style="margin:0 0 16px;font-size:24px;line-height:32px;font-weight:700;color:#0d1117">${escapeHtml(opts.title)}</h1>`,
     paragraph(opts.intro),
     ...(opts.body ?? []).map(paragraph),
@@ -282,7 +308,7 @@ ${blocks}
 </td></tr>
 <tr><td class="em-pad" style="padding:24px 4px 0;font-family:${SANS}">
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 8px"><tr><td valign="middle" width="20" style="padding:0 8px 0 0">${logoImg(20, "")}</td><td valign="middle" class="em-text" style="font-family:${SANS};font-size:13px;line-height:18px;font-weight:800;letter-spacing:3px;color:#0d1117">INRENT</td></tr></table>
-<p class="em-subtle" style="margin:0 0 8px;font-size:12px;line-height:18px;color:#7b8494">${escapeHtml(footer)}</p>${footerLinks ? `\n<p class="em-subtle" style="margin:0;font-size:12px;line-height:18px;color:#7b8494">${footerLinks}</p>` : ""}
+${antiPhishing ? `<p class="em-subtle" style="margin:0 0 8px;font-size:12px;line-height:18px;color:#7b8494">${escapeHtml(ANTI_PHISHING_FOOTER)}</p>\n` : ""}<p class="em-subtle" style="margin:0 0 8px;font-size:12px;line-height:18px;color:#7b8494">${escapeHtml(footer)}</p>${footerLinks ? `\n<p class="em-subtle" style="margin:0;font-size:12px;line-height:18px;color:#7b8494">${footerLinks}</p>` : ""}
 </td></tr>
 </table>
 </td></tr></table>
@@ -290,6 +316,7 @@ ${blocks}
 </html>`;
 
   const text = [
+    antiPhishing ? `${ANTI_PHISHING_LABEL}: ${antiPhishing}` : "",
     opts.title,
     opts.intro,
     ...(opts.body ?? []),
@@ -298,7 +325,7 @@ ${blocks}
     opts.steps?.length ? opts.steps.map((s, i) => `${i + 1}. ${s.title} - ${s.body}`).join("\n") : "",
     action ? `${action.label}: ${action.url}` : "",
     opts.note ?? "",
-    ["--", "INRENT", footer, ...links.map((l) => `${l.label}: ${l.url}`)].join("\n"),
+    ["--", "INRENT", ...(antiPhishing ? [ANTI_PHISHING_FOOTER] : []), footer, ...links.map((l) => `${l.label}: ${l.url}`)].join("\n"),
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -306,10 +333,18 @@ ${blocks}
   return { html, text };
 }
 
-export async function sendTemplateEmail(to: string, opts: TemplateEmail): Promise<void> {
+/**
+ * The one way INRENT sends email: direct sends from the web app and queued jobs in the worker both
+ * come through here, so each email to an address with an anti-phishing code looks it up and shows it.
+ * `antiPhishing` says what a failed or slow lookup does: "best-effort" (the default, for direct,
+ * time-critical sends such as sign-in codes) sends without the box; "required" throws instead, so a
+ * queued job is retried rather than a genuine email going out without the box.
+ */
+export async function sendTemplateEmail(to: string, opts: TemplateEmail, send: { antiPhishing?: AntiPhishingMode } = {}): Promise<void> {
   // Phone-only accounts have no mailbox; skip rather than bounce through the provider.
   if (isPlaceholderEmail(to)) return;
-  const { html, text } = renderEmail(opts);
+  const antiPhishingCode = await antiPhishingCodeFor(to, { required: send.antiPhishing === "required" });
+  const { html, text } = renderEmail(opts, { antiPhishingCode });
   // Subjects may one day include user-controlled names: never let them carry header-breaking line breaks.
   await getEmailProvider().send({ to, subject: opts.subject.replace(/[\r\n]+/g, " ").trim(), html, text });
 }

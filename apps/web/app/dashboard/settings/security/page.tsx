@@ -1,22 +1,22 @@
 import type { Metadata } from "next";
 import { platformRoleCan } from "@inrent/core";
 import { prisma } from "@inrent/db";
-import { describeDevice } from "@inrent/services";
+import { antiPhishingUnavailableReason, describeDevice } from "@inrent/services";
 import { isPlaceholderEmail } from "@inrent/services/email";
 import { PageHeader } from "@/components/dashboard/ui";
 import { auth } from "@/lib/auth";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { requireUser } from "@/lib/session";
 import { SettingsTabs } from "../settings-tabs";
-import { AdminTwoFactorNotice, SessionsPanel, TwoFactorPanel } from "./security-panels";
+import { AdminTwoFactorNotice, AntiPhishingPanel, SessionsPanel, TwoFactorPanel } from "./security-panels";
 
 export const metadata: Metadata = { title: "Security" };
 
 const SESSIONS_SHOWN = 20;
 
 /**
- * Settings → Security: two-factor authentication (authenticator app + backup codes) and the
- * account's active sessions. Platform-role users without 2FA are sent here from the admin console
+ * Settings → Security: two-factor authentication (authenticator app + backup codes), the
+ * anti-phishing code shown in every email, and the account's active sessions. Platform-role users without 2FA are sent here from the admin console
  * (?required=admin), so this page must never itself require 2FA or a recent re-authentication.
  */
 export default async function SecurityPage({ searchParams }: { searchParams: Promise<{ required?: string | string[] }> }) {
@@ -26,7 +26,10 @@ export default async function SecurityPage({ searchParams }: { searchParams: Pro
     where: { id: session.user.id },
     select: {
       email: true,
+      emailVerified: true,
       phoneNumber: true,
+      // Only whether a code is set: the code itself reaches the browser only through the reveal button.
+      antiPhishingCode: true,
       platformRole: true,
       twoFactorEnabled: true,
       accounts: { where: { providerId: "credential", password: { not: null } }, select: { id: true } },
@@ -48,6 +51,7 @@ export default async function SecurityPage({ searchParams }: { searchParams: Pro
       <div className="grid gap-6">
         {isPlatformUser && !user.twoFactorEnabled ? <AdminTwoFactorNotice fromAdmin={required === "admin"} /> : null}
         <TwoFactorPanel enabled={user.twoFactorEnabled} hasPassword={user.accounts.length > 0} backupCodesLeft={backupCodesLeft} account={account} requiredForAdmin={isPlatformUser} />
+        <AntiPhishingPanel hasCode={Boolean(user.antiPhishingCode)} unavailable={antiPhishingUnavailableReason(user)} />
         <SessionsPanel
           currentId={session.session.id}
           total={user.sessions.length}

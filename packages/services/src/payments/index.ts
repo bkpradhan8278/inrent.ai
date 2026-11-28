@@ -69,7 +69,7 @@ export async function startCreditPurchase(userId: string, organizationId: string
   const providerName = input.provider ?? "RAZORPAY";
   const provider = getPaymentProvider(providerName);
   const org = await prisma.organization.findUniqueOrThrow({ where: { id: organizationId } });
-  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
   // The wallet is in rupees, so every provider is charged in INR and credits equal the amount paid.
   const currency = "inr";
   const chargeAmount = input.amountPaise;

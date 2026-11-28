@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// sendTemplateEmail looks up the recipient's anti-phishing code; no account here (antiPhishing.test.ts covers it).
+vi.mock("@inrent/db", async () => {
+  const actual: { Prisma: unknown } = await vi.importActual("@inrent/db");
+  return { Prisma: actual.Prisma, prisma: { user: { findUnique: async () => null }, $queryRaw: async () => [] } };
+});
+
 import { renderEmail } from "../../src/email";
 import { toCsv } from "../../src/account";
 

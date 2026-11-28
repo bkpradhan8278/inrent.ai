@@ -11,6 +11,7 @@ export * from "./webhooks";
 export * from "./notifications";
 export * from "./securityEmails";
 export * from "./reauth";
+export * from "./antiPhishing";
 export * from "./catalog";
 export * from "./flags";
 export * from "./fx";

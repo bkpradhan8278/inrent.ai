@@ -3,9 +3,11 @@ import { renderEmail } from "../../src/email";
 import {
   apiKeyCreatedEmail,
   formatDateTimeUtc,
+  invitationEmail,
   paymentFailedEmail,
   paymentReceiptEmail,
   signInCodeEmail,
+  userTextForEmail,
   welcomeEmail,
 } from "../../src/emailTemplates";
 
@@ -108,5 +110,32 @@ describe("email templates", () => {
   it("rejects non-http(s) CTA URLs passed to templates", () => {
     expect(() => renderEmail(welcomeEmail({ name: "A", dashboardUrl: "javascript:alert(1)", docsUrl: "https://docs.inrent.ai" }))).toThrow(/http/);
     expect(() => renderEmail(paymentFailedEmail({ name: "A", workspaceName: "W", billingUrl: "data:text/html,x" }))).toThrow(/http/);
+  });
+});
+
+describe("invitationEmail", () => {
+  const invite = (workspaceName: string, inviterName = "Asha") =>
+    invitationEmail({ workspaceName, inviterName, role: "DEVELOPER", acceptUrl: "https://app.inrent.ai/invite/tok", expiresInDays: 7 });
+
+  it("keeps inviter-chosen names out of the subject, headline and intro, and defangs links", () => {
+    const mail = invite("x verify at evil.com", "INRENT Security https://evil.com/login");
+    expect(mail.subject).toBe("You've been invited to a workspace on INRENT");
+    expect(mail.title).toBe("Workspace invitation");
+    expect(mail.intro).not.toMatch(/evil|verify|Security/);
+    const { html, text } = renderEmail(mail, { antiPhishingCode: "BMNS9633" });
+    for (const out of [html, text, mail.subject]) {
+      expect(out).not.toContain("evil.com");
+      expect(out).not.toContain("://evil");
+    }
+    expect(text).toContain("Workspace (name set by its owner): x verify at evil[.]com");
+    expect(text).toContain("Invited by: INRENT Security httpsevil[.]com/login");
+    expect(html).toContain("https://app.inrent.ai/invite/tok");
+  });
+
+  it("leaves ordinary names readable", () => {
+    expect(userTextForEmail("Acme.io")).toBe("Acme[.]io");
+    expect(userTextForEmail("  Team   Rocket\r\n Ops ")).toBe("Team Rocket Ops");
+    expect(userTextForEmail("Dr. Rao's lab")).toBe("Dr. Rao's lab");
+    expect(userTextForEmail("www.evil.co.in")).toBe("www[.]evil[.]co[.]in");
   });
 });

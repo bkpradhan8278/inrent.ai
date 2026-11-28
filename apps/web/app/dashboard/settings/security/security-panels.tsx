@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Download, KeyRound, Laptop, Loader2, LogOut, ShieldCheck, ShieldOff, Smartphone } from "lucide-react";
+import { AlertTriangle, Download, Eye, EyeOff, KeyRound, Laptop, Loader2, LogOut, MailCheck, ShieldCheck, ShieldOff, Smartphone } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -19,8 +19,10 @@ import {
   confirmTwoFactorSetupAction,
   disableTwoFactorAction,
   regenerateBackupCodesAction,
+  revealAntiPhishingCodeAction,
   revokeOtherSessionsAction,
   revokeSessionAction,
+  setAntiPhishingCodeAction,
   startTwoFactorSetupAction,
   type TwoFactorSetup,
 } from "./actions";
@@ -435,6 +437,228 @@ export function TwoFactorPanel({ enabled, hasPassword, backupCodesLeft, account,
               }}
             >
               I&apos;ve saved them
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Section>
+  );
+}
+
+// ── Anti-phishing code ───────────────────────────────────────────────────────
+
+const CODE_MIN = 4;
+const CODE_MAX = 20;
+const MASK = "••••••••";
+
+/** Set or change the code. The server checks the format again and asks to confirm it's you. */
+function AntiPhishingCodeDialog({ open, onOpenChange, changing, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; changing: boolean; onSaved: () => void }) {
+  const requestReauth = useReauth();
+  const [code, setCode] = React.useState("");
+  const [error, setError] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const close = (o: boolean) => {
+    onOpenChange(o);
+    if (!o) {
+      setCode("");
+      setError(null);
+    }
+  };
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent>
+        <form
+          className="grid gap-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (code.length < CODE_MIN) return setError(`Use at least ${CODE_MIN} letters or digits.`);
+            setBusy(true);
+            setError(null);
+            const r = await withReauth(requestReauth, () => setAntiPhishingCodeAction(code));
+            setBusy(false);
+            if (!r.ok) {
+              if (!r.reauth) setError(r.error);
+              return;
+            }
+            if (r.data.change === "unchanged") {
+              toast.message("That's already your anti-phishing code", { description: "Nothing changed, so we didn't send an email." });
+              close(false);
+              return;
+            }
+            toast.success(r.data.change === "set" ? "Anti-phishing code set" : "Anti-phishing code changed", { description: "We've emailed you a notice. It shows your code at the top." });
+            close(false);
+            onSaved();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{changing ? "Change your anti-phishing code" : "Set an anti-phishing code"}</DialogTitle>
+            <DialogDescription>Emails from INRENT will show this code at the top. Pick something you&apos;ll recognise at a glance that isn&apos;t your password.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-1.5">
+            <Label htmlFor="apc-code">{changing ? "New code" : "Code"}</Label>
+            <Input
+              id="apc-code"
+              autoFocus
+              required
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              maxLength={CODE_MAX}
+              className="font-mono tracking-[0.15em]"
+              value={code}
+              aria-describedby="apc-code-hint"
+              onChange={(e) => {
+                setCode(e.target.value.replace(/[^A-Za-z0-9]/g, "").slice(0, CODE_MAX));
+                setError(null);
+              }}
+            />
+            <FieldHint id="apc-code-hint">
+              {CODE_MIN}–{CODE_MAX} letters and digits, no spaces or symbols. Capitals are kept as you type them.
+            </FieldHint>
+          </div>
+          {error ? <FieldError>{error}</FieldError> : null}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => close(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy || code.length < CODE_MIN}>
+              {busy ? <Loader2 className="animate-spin" /> : null} {changing ? "Change code" : "Set code"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * The personal anti-phishing code shown at the top of INRENT emails. The page only knows whether
+ * one is set; the code itself is fetched by the reveal button, after a recent "confirm it's you".
+ */
+export function AntiPhishingPanel({ hasCode, unavailable }: { hasCode: boolean; unavailable: string | null }) {
+  const router = useRouter();
+  const requestReauth = useReauth();
+  const [dialog, setDialog] = React.useState<"code" | "remove" | null>(null);
+  const [revealed, setRevealed] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+
+  const saved = () => {
+    setRevealed(null);
+    router.refresh();
+  };
+  const toggleReveal = async () => {
+    if (revealed !== null) return setRevealed(null);
+    setBusy(true);
+    const r = await withReauth(requestReauth, () => revealAntiPhishingCodeAction());
+    setBusy(false);
+    if (!r.ok) {
+      if (!r.reauth) toast.error(r.error);
+      return;
+    }
+    if (r.data.code) setRevealed(r.data.code);
+    else router.refresh();
+  };
+  const remove = async () => {
+    setBusy(true);
+    const r = await withReauth(requestReauth, () => setAntiPhishingCodeAction(null));
+    setBusy(false);
+    if (!r.ok) {
+      if (!r.reauth) toast.error(r.error);
+      return;
+    }
+    setDialog(null);
+    toast.success("Anti-phishing code removed");
+    saved();
+  };
+
+  return (
+    <Section
+      title="Anti-phishing code"
+      description="A code only you and INRENT know. Emails we send you show it at the top, so you can tell a real INRENT email from a fake one."
+      actions={hasCode ? <Badge variant="success"><MailCheck /> On</Badge> : <Badge variant="neutral">Off</Badge>}
+    >
+      <div className="grid gap-4">
+        {unavailable && !hasCode ? (
+          <p className="max-w-xl text-[13px] text-fg-muted">{unavailable}</p>
+        ) : hasCode ? (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2">
+                <MailCheck className="size-4 text-accent" />
+              </span>
+              <div className="flex min-w-0 items-center gap-1 rounded-md border border-border bg-bg-elevated py-1 pl-3 pr-1">
+                <span className="sr-only">Your anti-phishing code: </span>
+                <code aria-live="polite" className="min-w-0 break-all font-mono text-[14px] font-semibold tracking-[0.15em] text-fg">
+                  {revealed ?? (
+                    <>
+                      <span aria-hidden="true">{MASK}</span>
+                      <span className="sr-only">hidden</span>
+                    </>
+                  )}
+                </code>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void toggleReveal()}
+                  aria-label={revealed !== null ? "Hide code" : "Show code"}
+                  title={revealed !== null ? "Hide code" : "Show code"}
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg disabled:opacity-50"
+                >
+                  {busy && revealed === null ? <Loader2 className="size-3.5 animate-spin" /> : revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {!unavailable ? (
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => setDialog("code")}>
+                  Change
+                </Button>
+              ) : null}
+              <Button variant="ghost" size="sm" disabled={busy} className="text-danger hover:text-danger" onClick={() => setDialog("remove")}>
+                Remove
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="max-w-xl text-[13px] text-fg-muted">Choose 4 to 20 letters and digits. From then on, check for it whenever an email says it&apos;s from INRENT.</p>
+            <Button onClick={() => setDialog("code")}>
+              <MailCheck /> Set a code
+            </Button>
+          </div>
+        )}
+
+        {!unavailable || hasCode ? (
+          <div className="rounded-lg border border-border bg-bg-elevated px-4 py-3">
+            <h3 className="text-[13px] font-semibold text-fg">How to use it</h3>
+            <ul className="mt-1.5 grid list-disc gap-1 pl-4 text-[12.5px] text-fg-muted">
+              <li>Emails from INRENT show your code in a box at the top, labelled “Anti-phishing code”.</li>
+              <li>
+                If an email has the wrong code, it is not from us: delete it. If the code is missing, don&apos;t click its links or open its attachments; open INRENT by typing the address yourself.
+              </li>
+              <li>
+                A correct code proves the email came from INRENT. Invitations also show workspace and person names that other users chose, so only follow links that go to inrent.ai.
+              </li>
+              <li>INRENT will never ask you for this code. Text messages, such as SMS sign-in codes, don&apos;t include it.</li>
+              <li>Setting, changing, showing or removing the code asks you to confirm it&apos;s you (unless you did in the last 10 minutes), and we email you after every change.</li>
+            </ul>
+          </div>
+        ) : null}
+      </div>
+
+      <AntiPhishingCodeDialog open={dialog === "code"} onOpenChange={(o) => setDialog(o ? "code" : null)} changing={hasCode} onSaved={saved} />
+      <Dialog open={dialog === "remove"} onOpenChange={(o) => setDialog(o ? "remove" : null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove your anti-phishing code?</DialogTitle>
+            <DialogDescription>Emails from INRENT will no longer show a code, which makes a fake email harder to spot. You can set a new one at any time.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setDialog(null)}>
+              Cancel
+            </Button>
+            <Button variant="danger" disabled={busy} onClick={() => void remove()}>
+              {busy ? <Loader2 className="animate-spin" /> : null} Remove code
             </Button>
           </DialogFooter>
         </DialogContent>

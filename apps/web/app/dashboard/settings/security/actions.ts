@@ -10,8 +10,12 @@ import {
   markSessionReauthenticated,
   reauthMethodsFor,
   recordAudit,
+  revealAntiPhishingCode,
   sendReauthEmailCode,
+  ServiceError,
+  setAntiPhishingCode,
   verifyReauthEmailCode,
+  type AntiPhishingChange,
   type ReauthMethod,
 } from "@inrent/services";
 import { isPlaceholderEmail } from "@inrent/services/email";
@@ -192,6 +196,40 @@ export async function regenerateBackupCodesAction(password: string | null): Prom
     return { ok: true, data: { backupCodes: r.backupCodes } };
   } catch (e) {
     return authErrorMessage(e);
+  }
+}
+
+// ── Anti-phishing code ───────────────────────────────────────────────────────
+
+/** Service errors → the sentence the user sees; a missing re-authentication opens the confirm dialog. */
+function serviceErrorMessage(e: unknown): SecurityResult<never> {
+  if (e instanceof ServiceError) return e.code === "reauth_required" ? { ok: false, error: "Confirm it's you first.", reauth: true } : { ok: false, error: e.message };
+  console.error("[security action]", e);
+  return { ok: false, error: "Something went wrong. Please try again." };
+}
+
+/**
+ * Sets, changes (`code`) or removes (null) the anti-phishing code. Needs a recent re-authentication;
+ * the service audit-logs the change and emails the account.
+ */
+export async function setAntiPhishingCodeAction(code: string | null): Promise<SecurityResult<{ change: AntiPhishingChange }>> {
+  const session = await requireUser();
+  try {
+    const change = await setAntiPhishingCode({ userId: session.user.id, sessionId: session.session.id, code, ...(await meta()) });
+    revalidatePath(PAGE);
+    return { ok: true, data: { change } };
+  } catch (e) {
+    return serviceErrorMessage(e);
+  }
+}
+
+/** The code itself, only for the reveal button and only after a recent re-authentication. */
+export async function revealAntiPhishingCodeAction(): Promise<SecurityResult<{ code: string | null }>> {
+  const session = await requireUser();
+  try {
+    return { ok: true, data: { code: await revealAntiPhishingCode(session.user.id, session.session.id) } };
+  } catch (e) {
+    return serviceErrorMessage(e);
   }
 }
 

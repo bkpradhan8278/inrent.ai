@@ -19,6 +19,17 @@ description: How INRENT protects keys, secrets and customer data.
 - **Sessions**: Settings → Security lists where your account is signed in. Sign out any session you don't recognise, or all other sessions at once.
 - Projects, keys, logs and webhooks are always scoped to your organization; cross-organization IDs are rejected.
 
+## Anti-phishing code
+
+Phishing emails copy a company's logo and wording to trick you into signing in on a fake page. An anti-phishing code is a short code that only you and INRENT know, so a fake is easy to spot.
+
+- **What it is**: 4 to 20 letters and digits you choose. Once it is set, emails INRENT sends to your address show it in a box labelled **Anti-phishing code** at the top: sign-in codes and links, password resets, invitations, receipts, server and billing notices.
+- **How to set it**: open **Settings → Security**, choose **Set a code** and confirm it's you. You can show, change or remove it there at any time; each of these asks you to confirm it's you (unless you did in the last 10 minutes), and we email you after every change.
+- **If an email has the wrong code**: it is not from us. Delete it.
+- **If the code is missing**: don't click its links or open its attachments; open INRENT by typing the address yourself.
+- **Invitations**: a correct code proves the email came from INRENT. Invitations also show workspace and person names that other users chose, so only follow links that go to inrent.ai.
+- INRENT will never ask you for your anti-phishing code. Text messages (such as SMS sign-in codes) don't include it, and accounts that sign in with a phone number only have no emails to protect.
+
 ## Network and input safety
 
 - Strict request validation and size limits; unknown fields are dropped.
