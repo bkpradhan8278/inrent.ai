@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Loader2, Mail, Smartphone } from "lucide-react";
+import { ArrowLeft, Loader2, Mail, ShieldCheck, Smartphone } from "lucide-react";
 import Link from "@/components/ui/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
@@ -13,6 +13,19 @@ import { authClient } from "@/lib/auth-client";
 import { EMAIL_CODE_LENGTH, EMAIL_CODE_RESEND_COOLDOWN_SECONDS, EMAIL_CODE_TTL_SECONDS, emailCodeSendError, emailCodeVerifyError, normalizeCodeInput, resendLabel } from "@/lib/auth-messages";
 import { safeRedirect } from "@/lib/hosts";
 import { navigate } from "@/lib/navigate";
+
+/**
+ * Accounts with two-factor authentication: every first step (password, email or SMS code, magic link,
+ * OAuth) answers `twoFactorRedirect` instead of a session (lib/two-factor.ts), and the sign-in
+ * continues on the code step, which then goes on to `next`.
+ */
+function needsSecondStep(data: unknown): boolean {
+  return Boolean(data && typeof data === "object" && (data as { twoFactorRedirect?: boolean }).twoFactorRedirect);
+}
+
+function continueToSecondStep(router: ReturnType<typeof useRouter>, next: string) {
+  navigate(router, `/sign-in/two-factor?next=${encodeURIComponent(next)}`);
+}
 
 const PROVIDERS: Record<SocialProviderId, { label: string; icon: ReactNode }> = {
   google: { label: "Google", icon: <GoogleIcon className="size-4" /> },
@@ -111,7 +124,7 @@ function PhoneForm({ next, onUseEmail }: { next: string; onUseEmail: () => void 
         e.preventDefault();
         setError(null);
         setLoading(true);
-        const { error } = await authClient.phoneNumber.verify({ phoneNumber: sentTo, code });
+        const { data, error } = await authClient.phoneNumber.verify({ phoneNumber: sentTo, code });
         setLoading(false);
         if (error) {
           if (error.status === 429 || error.code === "TOO_MANY_ATTEMPTS") setError("Too many attempts. Request a new code.");
@@ -122,6 +135,7 @@ function PhoneForm({ next, onUseEmail }: { next: string; onUseEmail: () => void 
           else setError("Could not sign you in. Try again.");
           return;
         }
+        if (needsSecondStep(data)) return continueToSecondStep(router, next);
         navigate(router, next, { refresh: true });
       }}
     >
@@ -245,12 +259,13 @@ function EmailCodeForm({ next, initialEmail, onUsePassword }: { next: string; in
         setError(null);
         setNotice(null);
         setLoading(true);
-        const { error } = await authClient.signIn.emailOtp({ email: sentTo, otp: code, name: sentTo.split("@")[0] });
+        const { data, error } = await authClient.signIn.emailOtp({ email: sentTo, otp: code, name: sentTo.split("@")[0] });
         setLoading(false);
         if (error) {
           setError(emailCodeVerifyError(error));
           return;
         }
+        if (needsSecondStep(data)) return continueToSecondStep(router, next);
         navigate(router, next, { refresh: true });
       }}
     >
@@ -351,12 +366,13 @@ export function SignInForm({ providers, phone }: { providers: SocialProviderId[]
               else setSent(true);
               return;
             }
-            const { error } = await authClient.signIn.email({ email, password });
+            const { data, error } = await authClient.signIn.email({ email, password });
             setLoading(false);
             if (error) {
               setError(error.status === 403 ? "Verify your email first — we sent you a link when you signed up." : error.message ?? "Invalid email or password.");
               return;
             }
+            if (needsSecondStep(data)) return continueToSecondStep(router, next);
             navigate(router, next, { refresh: true });
           }}
         >
@@ -520,6 +536,120 @@ export function ResetPasswordForm() {
       <Button type="submit" disabled={loading || !token}>
         {loading ? <Loader2 className="animate-spin" /> : null} Set new password
       </Button>
+    </form>
+  );
+}
+
+/**
+ * Second step of a two-factor sign-in: a 6-digit code from the authenticator app, or a backup code.
+ * The pending sign-in lives in a short-lived cookie (10 minutes, 5 tries); when it has expired the
+ * person starts again from the sign-in page.
+ */
+export function TwoFactorForm() {
+  const params = useSearchParams();
+  const next = safeRedirect(params.get("next"));
+  const router = useRouter();
+  const [mode, setMode] = useState<"totp" | "backup">("totp");
+  const [code, setCode] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [expired, setExpired] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  if (expired) {
+    return (
+      <div className="grid gap-4">
+        <p className="text-sm text-fg-muted">This sign-in has expired or had too many wrong codes. Start again to get a new one.</p>
+        <Button asChild>
+          <Link href={`/sign-in?next=${encodeURIComponent(next)}`}>Back to sign in</Link>
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <form
+      className="grid gap-4"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setError(null);
+        setLoading(true);
+        const value = code.trim();
+        const { error } = mode === "totp" ? await authClient.twoFactor.verifyTotp({ code: value }) : await authClient.twoFactor.verifyBackupCode({ code: value });
+        setLoading(false);
+        if (error) {
+          if (error.code === "INVALID_TWO_FACTOR_COOKIE" || error.code === "TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE") setExpired(true);
+          else if (error.code === "ACCOUNT_TEMPORARILY_LOCKED") setError("Too many wrong codes. For your safety, two-factor sign-in is locked for 15 minutes.");
+          else if (error.status === 429) setError("Too many attempts. Wait a minute and try again.");
+          else if (error.code === "INVALID_CODE" || error.code === "INVALID_BACKUP_CODE") setError(mode === "totp" ? "That code isn't right. Codes change every 30 seconds: check the time on your phone and try the newest one." : "That backup code isn't right, or it has already been used.");
+          else setError("Could not check the code. Try again.");
+          return;
+        }
+        navigate(router, next, { refresh: true });
+      }}
+    >
+      <div className="flex items-start gap-3 rounded-lg border border-border bg-surface-2 px-3.5 py-3 text-[13px] text-fg-muted">
+        <ShieldCheck className="mt-0.5 size-4 shrink-0 text-accent" />
+        {mode === "totp" ? "Open your authenticator app and enter the 6-digit code for INRENT." : "Enter one of the backup codes you saved when you set up two-factor authentication. Each code works once."}
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor="tfa-sign-in-code">{mode === "totp" ? "Authentication code" : "Backup code"}</Label>
+        {mode === "totp" ? (
+          <Input
+            id="tfa-sign-in-code"
+            key="totp"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            pattern="[0-9]{6}"
+            maxLength={6}
+            required
+            autoFocus
+            className="font-mono tracking-[0.3em]"
+            value={code}
+            onChange={(e) => {
+              setCode(e.target.value.replace(/\D/g, ""));
+              setError(null);
+            }}
+          />
+        ) : (
+          <Input
+            id="tfa-sign-in-code"
+            key="backup"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            maxLength={24}
+            required
+            autoFocus
+            className="font-mono tracking-[0.15em]"
+            value={code}
+            onChange={(e) => {
+              setCode(e.target.value);
+              setError(null);
+            }}
+          />
+        )}
+      </div>
+      {error ? <FieldError>{error}</FieldError> : null}
+      <Button type="submit" disabled={loading || (mode === "totp" ? code.length !== 6 : code.trim().length < 6)}>
+        {loading ? <Loader2 className="animate-spin" /> : null}
+        Verify and continue
+      </Button>
+      <div className="flex items-center justify-between gap-3 text-xs text-fg-subtle">
+        <button
+          type="button"
+          className="hover:text-fg"
+          onClick={() => {
+            setMode(mode === "totp" ? "backup" : "totp");
+            setCode("");
+            setError(null);
+          }}
+        >
+          {mode === "totp" ? "Use a backup code instead" : "Use your authenticator app"}
+        </button>
+        <Link href={`/sign-in?next=${encodeURIComponent(next)}`} className="hover:text-fg">
+          Start over
+        </Link>
+      </div>
     </form>
   );
 }

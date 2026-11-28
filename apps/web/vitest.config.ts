@@ -11,6 +11,8 @@ export default defineConfig({
   },
   test: {
     include: ["test/**/*.test.ts"],
+    // Database-backed suites run separately: pnpm test:integration (vitest.integration.config.ts).
+    exclude: ["test/integration/**", "node_modules/**"],
     environment: "node",
   },
 });

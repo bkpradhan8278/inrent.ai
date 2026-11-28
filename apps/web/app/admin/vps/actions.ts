@@ -19,9 +19,10 @@ import {
   type NodeInput,
 } from "@inrent/services/vps";
 import type { VpsCategory } from "@inrent/db";
+import { reauthFlag, requireRecentAuth } from "@/lib/reauth";
 import { requireAdmin } from "@/lib/session";
 
-export type VpsAdminResult<T = void> = { ok: true; data: T } | { ok: false; error: string };
+export type VpsAdminResult<T = void> = { ok: true; data: T } | { ok: false; error: string; reauth?: true };
 
 /** Re-checks the platform role here; every service function checks it again. */
 async function run<T>(
@@ -34,7 +35,7 @@ async function run<T>(
     revalidatePath("/admin/vps");
     return { ok: true, data };
   } catch (e) {
-    if (e instanceof ServiceError) return { ok: false, error: e.message };
+    if (e instanceof ServiceError) return { ok: false, error: e.message, ...reauthFlag(e) };
     console.error("[admin vps action]", e);
     return { ok: false, error: "Something went wrong." };
   }
@@ -103,8 +104,12 @@ export async function createPlanAction(input: {
 export async function setImageEnabledAction(id: string, enabled: boolean) {
   return run(true, (a) => setVpsImageEnabled(a, id, enabled));
 }
+/** Deleting a customer's server needs a recent re-authentication, as it does for the customer. */
 export async function serverAction(id: string, action: "suspend" | "unsuspend" | "delete") {
-  return run(true, (a) => adminVpsInstanceAction(a, id, action));
+  return run(true, async (a) => {
+    if (action === "delete") await requireRecentAuth();
+    return adminVpsInstanceAction(a, id, action);
+  });
 }
 export async function createTestServerAction(input: {
   name: string;

@@ -12,7 +12,7 @@
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
-    "test:integration": "pnpm --filter @inrent/gateway test:integration && pnpm --filter @inrent/services test:integration",
+    "test:integration": "pnpm --filter @inrent/gateway test:integration && pnpm --filter @inrent/services test:integration && pnpm --filter @inrent/web test:integration",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:generate": "pnpm --filter @inrent/db generate",

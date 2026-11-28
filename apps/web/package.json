@@ -10,7 +10,8 @@
     "start": "node scripts/prepare-standalone.mjs && node --env-file-if-exists=../../.env .next/standalone/apps/web/server.js",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
     "@inrent/core": "workspace:*",
@@ -45,6 +46,7 @@
     "sonner": "^2.0.8",
     "stripe": "^19.1.0",
     "tailwind-merge": "^3.7.0",
+    "uqr": "0.1.2",
     "zod": "^4.1.12"
   },
   "devDependencies": {

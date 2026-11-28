@@ -20,10 +20,43 @@ Production start-up refuses development secrets (values containing `dev-only` / 
 - API: bearer keys (above). Failed authentication attempts are rate-limited per IP (`auth_rate_limited`).
 - Playground: the web server signs a short-lived (120 s) HMAC assertion for the user's active project. The browser never holds an API key.
 
+### Two-factor authentication, re-authentication and the admin lockdown
+
+- **Two-factor authentication (2FA)** uses Better Auth's `twoFactor` plugin: an authenticator app (TOTP, 6 digits, 30 s) plus ten one-time backup codes, both stored encrypted with `BETTER_AUTH_SECRET` (`two_factor` table). Users manage it in **Settings → Security** (set up with a QR code or key, new backup codes, turn off). Turning it on or off, or replacing the backup codes, emails the account owner and writes an audit entry, whichever way the change is made: `secondFactorGate()` does both in an after-hook on the Better Auth endpoints, so a direct call to `/api/auth/two-factor/*` is covered as well as the security page. The email mentions the admin console only to platform-role users. Email and SMS codes are not offered as a second factor, and there is no "trust this device": every sign-in asks.
+- **Every sign-in method respects it.** The plugin only intercepts `/sign-in/email`; `secondFactorGate()` in `apps/web/lib/two-factor.ts` extends the same challenge to magic links, email and SMS codes, OAuth callbacks and email-verification auto sign-in, and to any session-creating endpoint added later (secure by default; only `/two-factor/*` and refreshes of the caller's own session are exempt, see `lib/security-policy.ts`). The first-factor session is deleted at once; JSON endpoints answer `{ twoFactorRedirect: true }` and redirecting ones send the browser to `/sign-in/two-factor?next=…`. A pending sign-in lasts 10 minutes and allows 5 guesses; 10 wrong codes in a row lock 2FA sign-in for 15 minutes; `/two-factor/verify-*` is also limited to 10 requests a minute per client.
+- **Admin lockdown.** `requireAdmin()` (every admin page, layout and server action) reads the platform role, `twoFactorEnabled` and the session row from the database. A platform-role user without 2FA is sent to `/dashboard/settings/security?required=admin`, which explains what to do and has the enrolment right there (that page never needs 2FA, so nobody is locked out). A signed-out or revoked session loses admin access immediately, even while its cookie cache is still valid.
+- **Re-authentication.** Opening a server console (text or screen), resetting a root password, reinstalling or deleting a server (customer or admin), creating an API key with `compute:write` (or adding that permission to a key, or rotating such a key), and turning 2FA off need a fresh password or authenticator check on the current session within the last 10 minutes (`Session.reauthenticatedAt`, `packages/services/src/reauth.ts`). A password sign-in or the second step of a 2FA sign-in counts. Otherwise the action answers `reauth: true` and the dashboard shows a "Confirm it's you" dialog (password, authenticator or backup code; an emailed code only for accounts with neither a password nor 2FA; phone-only accounts without 2FA sign in again), then retries. Attempts are limited to 10 per user per 10 minutes (Redis; fails closed: while Redis is unreachable the dialog says it can't check right now and to try again in a minute, rather than "too many attempts").
+- **Sessions.** Settings → Security lists the account's sessions (device, IP, sign-in time) with "Sign out" per session and "Sign out other sessions". Signed-out sessions end at once for the admin console and sensitive actions, and within five minutes elsewhere (the session cookie cache).
+- Development: the seeded `demo@inrent.local` admin needs 2FA like everyone else. Turn it on in Settings → Security (or with any TOTP library) to use the admin console locally.
+
+### Account recovery when 2FA is lost (operator break-glass)
+
+There is no self-service or admin-console reset yet. When someone has lost both their authenticator and their backup codes, an operator with database access on the app VM resets 2FA by hand. The sign-in page only promises that support verifies the request before restoring access, so follow every step.
+
+1. **Verify identity out of band first.** The request must come from the email address on the account, plus a second check: a recent payment, organization details only the owner would know, or a phone call to a number already on record. Never act on a support ticket alone; a stolen mailbox is exactly the case 2FA is meant to survive.
+2. **Reset it in one transaction** against the production database (open `psql` on the app VM, for example with `docker compose exec postgres psql …` from the deployment directory). Replace `<id>` with the user's id and `<operator user id>` with your own:
+
+   ```sql
+   BEGIN;
+   DELETE FROM "two_factor" WHERE "userId" = '<id>';
+   UPDATE "user" SET "twoFactorEnabled" = false, "updatedAt" = now() WHERE id = '<id>';
+   DELETE FROM "session" WHERE "userId" = '<id>';
+   INSERT INTO "AuditLog" (id, "actorType", "actorId", action, "targetType", "targetId", metadata, "createdAt")
+   VALUES (gen_random_uuid(), 'ADMIN', '<operator user id>', 'user.two_factor_reset', 'user', '<id>', '{"reason":"lost factor, identity verified out of band"}', now());
+   COMMIT;
+   ```
+
+   Deleting the sessions signs the user out everywhere, so whoever holds an old session loses it too.
+3. **Tell the user** to sign in and set up 2FA again (Settings → Security). If the account has a platform role, `requireAdmin()` keeps the admin console locked until they do.
+
+The owner recovers their own account the same way, through database access on the VM, because nobody else can. Keep the owner's backup codes offline (printed, or in a password manager that does not live on the same phone as the authenticator).
+
+A later improvement: a "Reset 2FA" action in the admin console for `SUPER_ADMIN`, which would need re-authentication, write the audit entry, revoke the user's sessions and email them. It cannot help the owner recover their own account, so this procedure stays.
+
 ## Authorization
 
 - **Organization roles** (owner, admin, developer, billing, viewer) map to explicit permissions (`roleCan`). Every service function checks permissions server-side. The UI hiding a button is never the only control.
-- **Platform roles** (read-only, developer, support, finance, admin, super admin) gate the admin console per permission (`platformRoleCan`). Only super admins can change roles, and nobody can change their own.
+- **Platform roles** (read-only, developer, support, finance, admin, super admin) gate the admin console per permission (`platformRoleCan`). Only super admins can change roles, and nobody can change their own, and every platform role needs two-factor authentication to open the admin console.
 - **API key permissions** scope what a key can do. Keys can't mint keys with broader permissions.
 - Workspace selection cookies are preferences only and are re-validated against memberships on every request.
 
@@ -72,5 +105,6 @@ CI runs lint, type checks, unit and integration tests, migration drift checks, G
 - No WAF or bot management is included. Add one at the edge.
 - The circuit breaker is per instance. A shared (Redis) breaker would converge faster across replicas.
 - There is no automated key-rotation scheduler for `INRENT_ENCRYPTION_KEYS` yet (rotation is supported manually).
-- SSO/SAML and SCIM for enterprise customers are not implemented.
+- SSO/SAML and SCIM for enterprise customers are not implemented, and neither are passkeys or an "enforce 2FA for members" organization setting.
+- The admin host is still publicly routed: put `admin.inrent.ai` behind Cloudflare Access (Zero Trust) as well.
 - Commission an external penetration test before general availability.

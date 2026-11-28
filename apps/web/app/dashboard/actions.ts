@@ -47,11 +47,13 @@ import {
 } from "@inrent/services";
 import { startCreditPurchase, type CheckoutResult } from "@inrent/services/payments";
 import { sendTemplateEmail } from "@inrent/services/email";
+import { reauthFlag, requireRecentAuth } from "@/lib/reauth";
 import { getWorkspace, ORG_COOKIE, PROJECT_COOKIE } from "@/lib/session";
 import { absoluteUrl } from "@/lib/hosts";
 import { WORKSPACE_COOKIE_OPTS } from "@/lib/workspace-cookies";
 
-export type ActionResult<T = void> = { ok: true; data: T } | { ok: false; error: string };
+/** `reauth`: the action needs a fresh password or authenticator check first (lib/reauth.ts). */
+export type ActionResult<T = void> = { ok: true; data: T } | { ok: false; error: string; reauth?: true };
 
 const COOKIE_OPTS = WORKSPACE_COOKIE_OPTS;
 
@@ -61,7 +63,7 @@ async function run<T>(fn: () => Promise<T>, revalidate?: string | string[]): Pro
     for (const p of [revalidate ?? []].flat()) revalidatePath(p);
     return { ok: true, data };
   } catch (e) {
-    if (e instanceof ServiceError) return { ok: false, error: e.message };
+    if (e instanceof ServiceError) return { ok: false, error: e.message, ...reauthFlag(e) };
     if (e instanceof Error && e.name === "PaymentProviderNotConfiguredError") return { ok: false, error: "Payments are not configured in this environment." };
     console.error("[dashboard action]", e);
     return { ok: false, error: "Something went wrong. Please try again." };
@@ -142,10 +144,23 @@ function parseKeyForm(input: KeyFormInput) {
   };
 }
 
+/**
+ * A key that can manage servers (compute:write: create, delete, power, console-adjacent actions) is as
+ * powerful as the signed-in user's own access, so creating one, adding the permission to a key, or
+ * rotating such a key needs a recent re-authentication. The permission check runs first (in the
+ * service), so nobody is asked to confirm for an action they may not take.
+ */
+async function requireRecentAuthForComputeKey(orgId: string, userId: string, permissions: readonly string[]) {
+  if (!permissions.includes("compute:write")) return;
+  await requireOrgPermission(userId, orgId, "keys:write");
+  await requireRecentAuth();
+}
+
 export async function createApiKeyAction(input: KeyFormInput): Promise<ActionResult<{ secret: string; name: string }>> {
   const ws = await getWorkspace();
   const meta = await actorMeta();
   return run(async () => {
+    await requireRecentAuthForComputeKey(ws.org.id, ws.user.id, input.permissions);
     const parsed = parseKeyForm(input);
     const { record, secret } = await createApiKey(
       { type: "USER", id: ws.user.id, ...meta },
@@ -159,6 +174,8 @@ export async function updateApiKeyAction(keyId: string, input: Omit<KeyFormInput
   const ws = await getWorkspace();
   const meta = await actorMeta();
   return run(async () => {
+    const current = await prisma.apiKey.findFirst({ where: { id: keyId, organizationId: ws.org.id }, select: { permissions: true } });
+    if (current && !current.permissions.includes("compute:write")) await requireRecentAuthForComputeKey(ws.org.id, ws.user.id, input.permissions);
     await updateApiKeyLimits({ type: "USER", id: ws.user.id, ...meta }, ws.org.id, keyId, { ...parseKeyForm({ ...input, projectId: "", environment: "DEVELOPMENT" }), permissions: input.permissions });
   }, "/dashboard/keys");
 }
@@ -171,6 +188,8 @@ export async function revokeApiKeyAction(keyId: string): Promise<ActionResult> {
 export async function rotateApiKeyAction(keyId: string): Promise<ActionResult<{ secret: string; name: string }>> {
   const ws = await getWorkspace();
   return run(async () => {
+    const current = await prisma.apiKey.findFirst({ where: { id: keyId, organizationId: ws.org.id }, select: { permissions: true } });
+    if (current) await requireRecentAuthForComputeKey(ws.org.id, ws.user.id, current.permissions);
     const r = await rotateApiKey({ type: "USER", id: ws.user.id }, ws.org.id, keyId);
     return { secret: r.secret, name: r.record.name };
   }, "/dashboard/keys");

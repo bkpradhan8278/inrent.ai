@@ -1,5 +1,5 @@
 import { prisma } from "@inrent/db";
-import { passwordResetUrl } from "./dashboardUrl";
+import { dashboardUrl, passwordResetUrl } from "./dashboardUrl";
 import { formatDateTimeUtc } from "./emailTemplates";
 import { enqueueEmail } from "./queue";
 
@@ -66,5 +66,36 @@ export async function sendPasswordChangedEmail(user: { id: string; email: string
     });
   } catch (err) {
     console.error(`Could not queue the password-changed email: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * Emails the account owner when two-factor authentication is turned on or off, or the backup codes
+ * are replaced, so a change made from a stolen session does not go unnoticed. `platformUser` (a
+ * platform role with admin console access) adds that the admin console is paused. Never throws.
+ */
+export async function sendTwoFactorChangedEmail(user: { email: string; name?: string | null }, change: "enabled" | "disabled" | "backup_codes", opts: { platformUser?: boolean } = {}): Promise<void> {
+  const copy = {
+    enabled: { subject: "Two-factor authentication is on for your INRENT account", title: "Two-factor authentication is on", intro: "From now on, signing in to INRENT also asks for a code from your authenticator app." },
+    disabled: {
+      subject: "Two-factor authentication was turned off",
+      title: "Two-factor authentication is off",
+      intro: `Signing in to INRENT no longer asks for a code from your authenticator app.${opts.platformUser ? " Admin console access needs it, so it is paused until you turn it back on." : ""}`,
+    },
+    backup_codes: { subject: "Your INRENT backup codes were replaced", title: "New backup codes", intro: "A new set of two-factor backup codes was created for your INRENT account. The old codes no longer work." },
+  }[change];
+  try {
+    await enqueueEmail(user.email, "notification", {
+      name: user.name?.split(" ")[0] ?? "",
+      subject: copy.subject,
+      title: copy.title,
+      intro: `${copy.intro} Changed on ${formatDateTimeUtc(new Date().toISOString())}.`,
+      body: "If you made this change, there is nothing to do.",
+      actionLabel: "Review security settings",
+      actionUrl: dashboardUrl("/settings/security"),
+      note: "If you didn't make this change, reset your password from the sign-in page now (that signs you out everywhere), then turn two-factor authentication back on.",
+    });
+  } catch (err) {
+    console.error(`Could not queue the two-factor email: ${err instanceof Error ? err.message : String(err)}`);
   }
 }

@@ -8,24 +8,28 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Label } from "@/components/ui/input";
+import { useReauth, withReauth } from "@/components/security/reauth";
 import { useResetOnChange } from "@/lib/hooks";
 
-type Result<T> = { ok: true; data: T } | { ok: false; error: string };
+type Result<T> = { ok: true; data: T } | { ok: false; error: string; reauth?: true };
 
 /**
  * Runs a server action inside a transition, toasts the outcome and refreshes server data.
- * Returns the action's data on success, or undefined on failure.
+ * Returns the action's data on success, or undefined on failure. An action that needs a fresh
+ * password or authenticator check (`reauth: true`) opens the confirm dialog and runs again once.
  */
 export function useAction() {
   const router = useRouter();
+  const requestReauth = useReauth();
   const [pending, start] = React.useTransition();
   const run = React.useCallback(
     <T,>(fn: () => Promise<Result<T>>, opts: { success?: string; refresh?: boolean } = {}) =>
       new Promise<T | undefined>((resolve) => {
         start(async () => {
-          const r = await fn();
+          const r = await withReauth(requestReauth, fn);
           if (!r.ok) {
-            toast.error(r.error);
+            // Cancelling the confirm dialog is not an error worth a toast.
+            if (!r.reauth) toast.error(r.error);
             resolve(undefined);
             return;
           }
@@ -34,7 +38,7 @@ export function useAction() {
           resolve(r.data);
         });
       }),
-    [router],
+    [router, requestReauth],
   );
   return { pending, run };
 }

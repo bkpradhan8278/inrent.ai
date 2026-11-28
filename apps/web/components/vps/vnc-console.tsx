@@ -4,6 +4,7 @@ import { ArrowLeft, Expand, FlaskConical, Keyboard, Loader2, Minimize, Monitor, 
 import * as React from "react";
 import type RFB from "@novnc/novnc";
 import { openConsoleAction } from "@/app/dashboard/vps/actions";
+import { useReauth, withReauth } from "@/components/security/reauth";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -22,6 +23,8 @@ type State = "connecting" | "connected" | "closed" | "error";
  * sent to the browser (the gateway offers this page a session without a password).
  */
 export function VncConsole({ id, name, running, simulated }: { id: string; name: string; running: boolean; simulated: boolean }) {
+  // Opening a console needs a recent password or authenticator check (the action asks; this confirms).
+  const requestReauth = useReauth();
   const screen = React.useRef<HTMLDivElement>(null);
   const frame = React.useRef<HTMLDivElement>(null);
   const rfb = React.useRef<RFB | null>(null);
@@ -42,7 +45,7 @@ export function VncConsole({ id, name, running, simulated }: { id: string; name:
     let cancelled = false;
     void (async () => {
       // noVNC touches the DOM and browser APIs when it loads, so it is only ever imported here.
-      const [{ default: RFBClass }, r] = await Promise.all([import("@novnc/novnc"), openConsoleAction(id, "vnc")]);
+      const [{ default: RFBClass }, r] = await Promise.all([import("@novnc/novnc"), withReauth(requestReauth, () => openConsoleAction(id, "vnc"))]);
       if (cancelled || !screen.current) return;
       if (!r.ok) {
         setState("error");
@@ -91,7 +94,7 @@ export function VncConsole({ id, name, running, simulated }: { id: string; name:
       rfb.current?.disconnect();
       rfb.current = null;
     };
-  }, [attempt, available, id]);
+  }, [attempt, available, id, requestReauth]);
 
   React.useEffect(() => {
     const onChange = () => setFull(Boolean(document.fullscreenElement));

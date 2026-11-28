@@ -41,12 +41,15 @@ model User {
   phoneNumber         String?      @unique
   phoneNumberVerified Boolean      @default(false)
   platformRole        PlatformRole @default(USER)
+  // Better Auth two-factor plugin: true once an authenticator app is enrolled and verified.
+  twoFactorEnabled    Boolean      @default(false)
   deletedAt           DateTime?
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
 
   sessions      Session[]
   accounts      Account[]
+  twoFactors    TwoFactor[]
   memberships   Membership[]
   apiKeys       ApiKey[]       @relation("ApiKeyCreatedBy")
   notifications Notification[]
@@ -56,15 +59,18 @@ model User {
 }
 
 model Session {
-  id        String   @id
-  expiresAt DateTime
-  token     String   @unique
-  ipAddress String?
-  userAgent String?
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                String    @id
+  expiresAt         DateTime
+  token             String    @unique
+  ipAddress         String?
+  userAgent         String?
+  userId            String
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Last fresh password / authenticator check on this session (sign-in or re-authentication).
+  // Sensitive actions (console, root password, delete server, compute keys, turning 2FA off) need it within 10 minutes.
+  reauthenticatedAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   @@index([userId])
   @@map("session")
@@ -100,6 +106,24 @@ model Verification {
 
   @@index([identifier])
   @@map("verification")
+}
+
+/// Better Auth two-factor plugin: the encrypted TOTP secret and encrypted one-time backup codes.
+model TwoFactor {
+  id                      String    @id
+  secret                  String
+  backupCodes             String
+  userId                  String
+  user                    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// False between "set up" and the first correct code from the authenticator app.
+  verified                Boolean   @default(true)
+  /// Consecutive failed sign-in codes; the account locks for 15 minutes at 10.
+  failedVerificationCount Int       @default(0)
+  lockedUntil             DateTime?
+
+  @@index([userId])
+  @@index([secret])
+  @@map("two_factor")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

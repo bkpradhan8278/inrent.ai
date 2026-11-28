@@ -6,18 +6,21 @@ import { prismaAdapter } from "better-auth/adapters/prisma";
 import { nextCookies } from "better-auth/next-js";
 import { emailOTP, genericOAuth, magicLink, phoneNumber } from "better-auth/plugins";
 import { prisma } from "@inrent/db";
-import { isFeatureEnabled, provisionPersonalWorkspace, recordAudit, sendPasswordChangedEmail, sendSignInAlert } from "@inrent/services";
+import { isFeatureEnabled, markSessionReauthenticated, provisionPersonalWorkspace, recordAudit, sendPasswordChangedEmail, sendSignInAlert, signInCountsAsReauth } from "@inrent/services";
 import { sendTemplateEmail } from "@inrent/services/email";
 import { consumeSignInCodeQuota, getSmsProvider, isAllowedSignInPhoneNumber, placeholderEmailForPhone, placeholderNameForPhone, sendSignInCodeSms } from "@inrent/services/sms";
 import { sendEmailOtp, sendWelcomeEmailOnce } from "@/lib/auth-emails";
 import { EMAIL_CODE_ALLOWED_ATTEMPTS, EMAIL_CODE_LENGTH, EMAIL_CODE_TTL_SECONDS } from "@/lib/auth-messages";
 import { allOrigins, cookieDomain } from "@/lib/hosts";
+import { isSessionRotation, needsSecondFactor } from "@/lib/security-policy";
+import { secondFactorGate, twoFactorPlugin } from "@/lib/two-factor";
 
 /**
  * Authentication: Better Auth (self-hosted, Postgres via Prisma).
  * Decision: keeps users, sessions and organizations in our own database (no third-party
  * identity vendor in the request path), supports email/password, magic links, email and phone-number
  * codes and GitHub/Google/ChatGPT OAuth, and leaves enterprise SSO as an additive plugin later.
+ * Two-factor authentication (authenticator app + backup codes) applies to every sign-in method: see lib/two-factor.ts.
  */
 
 const isProduction = process.env.INRENT_ENV === "production" || process.env.NODE_ENV === "production";
@@ -165,6 +168,10 @@ export const auth = betterAuth({
       "/email-otp/verify-email": { window: 300, max: 10 },
       "/email-otp/check-verification-otp": { window: 300, max: 10 },
       "/email-otp/reset-password": { window: 300, max: 10 },
+      // Second step of a 2FA sign-in. Each challenge also allows 5 guesses and an account locks for 15 minutes
+      // after 10 failures in a row (plugin options); this caps guesses per client across challenges.
+      "/two-factor/verify-totp": { window: 60, max: 10 },
+      "/two-factor/verify-backup-code": { window: 60, max: 10 },
       "/get-session": false,
     },
   },
@@ -201,6 +208,10 @@ export const auth = betterAuth({
       signUpOnVerification: { getTempEmail: placeholderEmailForPhone, getTempName: placeholderNameForPhone },
     }),
     ...(chatgpt ? [chatgpt] : []),
+    twoFactorPlugin(),
+    // After every sign-in plugin: sends 2FA accounts through the second step whatever the first factor was.
+    secondFactorGate(),
+    // Last: copies the final Set-Cookie headers (including the gate's) into Next.js server actions.
     nextCookies(),
   ],
   databaseHooks: {
@@ -219,7 +230,28 @@ export const auth = betterAuth({
     },
     session: {
       create: {
-        after: async (session) => {
+        after: async (session, ctx) => {
+          const path = ctx?.path ?? "";
+          const existing = ctx?.context.session as { user?: { id?: string }; session?: { id?: string } } | null | undefined;
+          const existingSessionUserId = existing?.user?.id ?? null;
+          // Enabling or disabling 2FA, or changing the password, swaps the caller's session for a new one: not a
+          // sign-in. The new session keeps the old one's last re-authentication.
+          if (isSessionRotation({ path, existingSessionUserId, newSessionUserId: session.userId })) {
+            if (existing?.session?.id && existingSessionUserId === session.userId) {
+              const previous = await prisma.session.findUnique({ where: { id: existing.session.id }, select: { reauthenticatedAt: true } });
+              if (previous?.reauthenticatedAt) await markSessionReauthenticated(session.id, previous.reauthenticatedAt);
+            }
+            return;
+          }
+          const user = await prisma.user.findUnique({ where: { id: session.userId }, select: { twoFactorEnabled: true, accounts: { where: { providerId: "credential", password: { not: null } }, select: { id: true } } } });
+          const twoFactorEnabled = Boolean(user?.twoFactorEnabled);
+          // First factor of a 2FA sign-in: this session is replaced by a challenge right away (lib/two-factor.ts).
+          // The sign-in (audit entry and alert email) is recorded when the second step creates the real session.
+          if (needsSecondFactor({ path, twoFactorEnabled, existingSessionUserId, newSessionUserId: session.userId })) {
+            await recordAudit({ actorType: "USER", actorId: session.userId, action: "user.two_factor_challenged", targetType: "user", targetId: session.userId });
+            return;
+          }
+          if (signInCountsAsReauth({ path, hasPassword: Boolean(user?.accounts.length), twoFactorEnabled })) await markSessionReauthenticated(session.id, session.createdAt ?? new Date());
           await recordAudit({ actorType: "USER", actorId: session.userId, action: "user.signed_in", targetType: "session", targetId: session.id });
           await sendSignInAlert(session);
         },

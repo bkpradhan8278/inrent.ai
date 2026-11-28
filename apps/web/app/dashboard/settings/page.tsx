@@ -5,6 +5,7 @@ import { PageHeader, Section } from "@/components/dashboard/ui";
 import { formatDateTime } from "@/lib/format";
 import { getWorkspace } from "@/lib/session";
 import { AccountForms, OrgSettingsForm } from "./settings-forms";
+import { SettingsTabs } from "./settings-tabs";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -19,6 +20,7 @@ export default async function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" description={`${ws.org.name} · ${ws.org.type === "PERSONAL" ? "Personal workspace" : "Team organization"}`} />
+      <SettingsTabs active="general" />
       <div className="grid gap-6">
         <OrgSettingsForm
           canWrite={ws.can("settings:write")}

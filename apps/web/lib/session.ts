@@ -7,6 +7,7 @@ import { prisma } from "@inrent/db";
 import { provisionPersonalWorkspace } from "@inrent/services";
 import { auth } from "./auth";
 import { hrefFor } from "@/lib/hosts";
+import { ADMIN_TWO_FACTOR_REQUIRED_PATH, adminAccess } from "@/lib/security-policy";
 import { ORG_COOKIE, PROJECT_COOKIE } from "./workspace-cookies";
 
 export { ORG_COOKIE, PROJECT_COOKIE };
@@ -89,9 +90,22 @@ export async function getPlatformRole(userId: string) {
   return u?.platformRole ?? "USER";
 }
 
+/**
+ * Every admin page, layout and server action starts here. Platform-role users need two-factor
+ * authentication on: without it they are sent to Settings → Security (enrolment stays reachable,
+ * so nobody is locked out). Role, 2FA and the session itself are read from the database, not the
+ * session cookie cache, so a demotion, a 2FA change or a signed-out session takes effect at once.
+ */
 export async function requireAdmin(permission: AdminPermission = "admin:access") {
   const session = await requireUser();
-  const role = await getPlatformRole(session.user.id);
-  if (!platformRoleCan(role, permission)) redirect(hrefFor("/dashboard"));
+  const user = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { platformRole: true, twoFactorEnabled: true, deletedAt: true, sessions: { where: { id: session.session.id, expiresAt: { gt: new Date() } }, select: { id: true } } },
+  });
+  const access = adminAccess({ role: user && !user.deletedAt ? user.platformRole : null, twoFactorEnabled: Boolean(user?.twoFactorEnabled), sessionActive: Boolean(user?.sessions.length), permission });
+  if (access === "signed-out") redirect(hrefFor("/sign-in"));
+  if (access === "not-admin") redirect(hrefFor("/dashboard"));
+  if (access === "needs-2fa") redirect(hrefFor(ADMIN_TWO_FACTOR_REQUIRED_PATH));
+  const role = user!.platformRole;
   return { session, user: session.user, role, can: (p: AdminPermission) => platformRoleCan(role, p) };
 }

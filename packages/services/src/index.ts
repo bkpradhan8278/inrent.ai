@@ -10,6 +10,7 @@ export * from "./billing";
 export * from "./webhooks";
 export * from "./notifications";
 export * from "./securityEmails";
+export * from "./reauth";
 export * from "./catalog";
 export * from "./flags";
 export * from "./fx";

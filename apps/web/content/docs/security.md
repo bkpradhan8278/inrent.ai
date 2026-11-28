@@ -13,7 +13,10 @@ description: How INRENT protects keys, secrets and customer data.
 ## Access control
 
 - Organization roles: Owner, Admin, Developer, Billing and Viewer. Each server-side action checks membership and permission.
-- Admin console roles: Super Admin, Admin, Support, Finance, Developer and Read Only.
+- Admin console roles: Super Admin, Admin, Support, Finance, Developer and Read Only. Every admin console role must use two-factor authentication.
+- **Two-factor authentication**: turn it on in **Settings → Security** with any authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy and others) and keep the ten backup codes somewhere safe. Once it is on, every way of signing in also asks for a code.
+- **Confirm it's you**: opening a server console, resetting a root password, reinstalling or deleting a server, creating an API key that can manage servers, and turning two-factor authentication off ask for your password or an authenticator code if you haven't given one in the last 10 minutes.
+- **Sessions**: Settings → Security lists where your account is signed in. Sign out any session you don't recognise, or all other sessions at once.
 - Projects, keys, logs and webhooks are always scoped to your organization; cross-organization IDs are rejected.
 
 ## Network and input safety

@@ -6,6 +6,7 @@ import * as React from "react";
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 import { openConsoleAction } from "@/app/dashboard/vps/actions";
+import { useReauth, withReauth } from "@/components/security/reauth";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import Link from "@/components/ui/link";
@@ -44,6 +45,8 @@ const THEME = {
 };
 
 export function SerialConsole({ id, name, ipv4, running, simulated }: { id: string; name: string; ipv4: string | null; running: boolean; simulated: boolean }) {
+  // Opening a console needs a recent password or authenticator check (the action asks; this confirms).
+  const requestReauth = useReauth();
   const host = React.useRef<HTMLDivElement>(null);
   const frame = React.useRef<HTMLDivElement>(null);
   const term = React.useRef<Terminal | null>(null);
@@ -102,7 +105,7 @@ export function SerialConsole({ id, name, ipv4, running, simulated }: { id: stri
     setState("connecting");
     setMessage(null);
     void (async () => {
-      const r = await openConsoleAction(id);
+      const r = await withReauth(requestReauth, () => openConsoleAction(id));
       if (cancelled) return;
       if (!r.ok) {
         setState("error");
@@ -147,7 +150,7 @@ export function SerialConsole({ id, name, ipv4, running, simulated }: { id: stri
       clearInterval(ping);
       sock.current?.close();
     };
-  }, [attempt, id, running]);
+  }, [attempt, id, running, requestReauth]);
 
   // Refit when entering or leaving full screen.
   React.useEffect(() => {

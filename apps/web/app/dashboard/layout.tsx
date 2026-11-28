@@ -5,6 +5,7 @@ import { isPlaceholderEmail } from "@inrent/services/email";
 import { DASH_NAV, NAV_COOKIE } from "@/components/dashboard/nav";
 import { DashboardShell } from "@/components/dashboard/shell";
 import { getPlatformRole, getWorkspace } from "@/lib/session";
+import { ReauthProvider } from "@/components/security/reauth";
 
 export const metadata = { title: { default: "Dashboard", template: "%s · INRENT Dashboard" }, robots: { index: false } };
 
@@ -34,7 +35,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
         notifications: notifications.map((n) => ({ id: n.id, title: n.title, body: n.body, link: n.link, createdAt: n.createdAt.toISOString(), read: Boolean(n.readAt) })),
       }}
     >
-      {children}
+      <ReauthProvider>{children}</ReauthProvider>
     </DashboardShell>
   );
 }

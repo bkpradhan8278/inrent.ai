@@ -3,7 +3,7 @@
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { hashIp } from "@inrent/core/server";
-import { ServiceError } from "@inrent/services";
+import { requireOrgPermission, ServiceError } from "@inrent/services";
 import {
   addSshKey,
   backupNow,
@@ -32,9 +32,11 @@ import {
   type PowerAction,
 } from "@inrent/services/vps";
 import { consoleGatewayUrl } from "@/lib/console";
+import { reauthFlag, requireRecentAuth } from "@/lib/reauth";
 import { getWorkspace } from "@/lib/session";
 
-export type VpsResult<T = void> = { ok: true; data: T } | { ok: false; error: string };
+/** `reauth`: the action needs a fresh password or authenticator check first (lib/reauth.ts). */
+export type VpsResult<T = void> = { ok: true; data: T } | { ok: false; error: string; reauth?: true };
 
 async function run<T>(fn: (ctx: { userId: string; orgId: string; meta: { ipHash: string | null; userAgent: string | null } }) => Promise<T>, revalidate: string[] = ["/dashboard/vps"]): Promise<VpsResult<T>> {
   try {
@@ -46,10 +48,16 @@ async function run<T>(fn: (ctx: { userId: string; orgId: string; meta: { ipHash:
     for (const p of revalidate) revalidatePath(p);
     return { ok: true, data };
   } catch (e) {
-    if (e instanceof ServiceError) return { ok: false, error: e.message };
+    if (e instanceof ServiceError) return { ok: false, error: e.message, ...reauthFlag(e) };
     console.error("[vps action]", e);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
+}
+
+/** Root-level actions: the permission first (so nobody is asked to confirm for nothing), then a recent re-authentication. */
+async function sensitive(userId: string, orgId: string) {
+  await requireOrgPermission(userId, orgId, "compute:write");
+  await requireRecentAuth();
 }
 
 export async function createServerAction(input: CreateInstanceInput) {
@@ -63,12 +71,20 @@ export async function powerServerAction(id: string, action: PowerAction) {
   return run(({ userId, orgId, meta }) => powerAction(userId, orgId, id, action, meta), ["/dashboard/vps", `/dashboard/vps/${id}`]);
 }
 
+/** Erases the disk and issues a new root password: needs a recent re-authentication, like a password reset. */
 export async function reinstallServerAction(id: string, input: { image: string; sshKeyIds: string[] }) {
-  return run(({ userId, orgId, meta }) => reinstallInstance(userId, orgId, id, input, meta), [`/dashboard/vps/${id}`]);
+  return run(async ({ userId, orgId, meta }) => {
+    await sensitive(userId, orgId);
+    return reinstallInstance(userId, orgId, id, input, meta);
+  }, [`/dashboard/vps/${id}`]);
 }
 
+/** Needs a recent re-authentication (password or authenticator code in the last 10 minutes). */
 export async function deleteServerAction(id: string) {
-  return run(({ userId, orgId, meta }) => deleteInstance(userId, orgId, id, meta));
+  return run(async ({ userId, orgId, meta }) => {
+    await sensitive(userId, orgId);
+    return deleteInstance(userId, orgId, id, meta);
+  });
 }
 
 /** Polled by the server page while something is happening; read-only. */
@@ -93,18 +109,23 @@ const server = (id: string) => ["/dashboard/vps", `/dashboard/vps/${id}`];
  * A 60-second, single-use websocket URL for the server's browser console (root access:
  * compute:write). "serial" is the text console; "vnc" is the screen. The URL carries only the
  * ticket: the gateway answers the hypervisor's VNC password itself, so no password reaches the page.
+ * Needs a recent re-authentication: a console is root access.
  */
 export async function openConsoleAction(id: string, mode: ConsoleMode = "serial") {
   return run(async ({ userId, orgId, meta }) => {
+    await sensitive(userId, orgId);
     const m: ConsoleMode = mode === "vnc" ? "vnc" : "serial";
     const { ticket } = await issueConsoleTicket(userId, orgId, id, meta, m);
     return { url: `${consoleGatewayUrl()}/v1/${m}?t=${encodeURIComponent(ticket)}` };
   }, []);
 }
 
-/** Sets a new root password inside the running server. The password is returned once, here. */
+/** Sets a new root password inside the running server. The password is returned once, here. Needs a recent re-authentication. */
 export async function resetPasswordAction(id: string) {
-  return run(({ userId, orgId, meta }) => resetRootPassword(userId, orgId, id, meta), server(id));
+  return run(async ({ userId, orgId, meta }) => {
+    await sensitive(userId, orgId);
+    return resetRootPassword(userId, orgId, id, meta);
+  }, server(id));
 }
 
 /** Polled while a job runs; read-only. */
