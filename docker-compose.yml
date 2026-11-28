@@ -41,6 +41,9 @@ services:
       POSTGRES_DB: inrent
     ports: ["127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
+    # Come back after a host or VM reboot like the app services do; without it the whole site is
+    # down after a restart even though web/gateway report healthy.
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U inrent -d inrent"]
       interval: 5s
@@ -52,6 +55,7 @@ services:
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     ports: ["127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"]
     volumes: [redisdata:/data]
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
