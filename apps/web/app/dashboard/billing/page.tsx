@@ -1,9 +1,9 @@
 import { ArrowRight, CheckCircle2, Receipt, Server, Sparkles, XCircle, type LucideIcon } from "lucide-react";
 import type { Metadata } from "next";
-import { formatUsd } from "@inrent/core";
+import { formatMoney } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { currentPeriod } from "@inrent/services";
-import { configuredPaymentProviders, CREDIT_PRESETS_USD } from "@inrent/services/payments";
+import { configuredPaymentProviders, CREDIT_PRESETS_INR } from "@inrent/services/payments";
 import { vpsSpendSummary } from "@inrent/services/vps";
 import { ExportMenu } from "@/components/dashboard/export-menu";
 import { EmptyState, PageHeader, Section, StatusPill } from "@/components/dashboard/ui";
@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import Link from "@/components/ui/link";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { formatCents } from "@/components/vps/format";
-import { ACTIVITY_FILTERS, monthLabelUtc, monthStartUtc, PRODUCT_BADGE, PRODUCT_LABEL, usd, walletActivitySql, type ActivityFilter, type LedgerProduct } from "@/lib/dashboard";
+import { ACTIVITY_FILTERS, monthLabelUtc, monthStartUtc, PRODUCT_BADGE, PRODUCT_LABEL, rupees, rupeesPlain, walletActivitySql, type ActivityFilter, type LedgerProduct } from "@/lib/dashboard";
 import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { requireOrgPermission } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -46,8 +46,8 @@ function walletActivity(organizationId: string, filter: ActivityFilter, limit: n
   return prisma.$queryRaw<ActivityRow[]>(walletActivitySql(organizationId, filter, new Date(Date.now() - ACTIVITY_DAYS * 86_400_000), limit + 1));
 }
 
-function signedUsd(nano: bigint) {
-  return `${nano >= 0n ? "+" : "−"}${formatUsd(nano < 0n ? -nano : nano)}`;
+function signedRupees(nano: bigint) {
+  return `${nano >= 0n ? "+" : "−"}${formatMoney(nano < 0n ? -nano : nano)}`;
 }
 
 export default async function BillingPage({ searchParams }: { searchParams: Promise<{ payment?: string; activity?: string; n?: string }> }) {
@@ -99,7 +99,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
     <>
       <PageHeader
         title="Billing"
-        description="One prepaid wallet in USD for every INRENT product. AI API usage is charged per request at the listed model price; Cloud VPS servers are charged by the hour, never more than their monthly price."
+        description="One prepaid wallet in Indian rupees for every INRENT product. AI API usage is charged per request at the listed model price; Cloud VPS servers are charged by the hour, never more than their monthly price."
         actions={<ExportMenu kinds={[{ kind: "billing", label: "Credit ledger" }, { kind: "invoices", label: "Invoices" }]} />}
       />
 
@@ -122,17 +122,17 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
         <section className="panel hairline-top relative overflow-hidden rounded-xl p-6">
           <div className="pointer-events-none absolute -right-10 -top-16 size-48 rounded-full bg-accent/10 blur-3xl" aria-hidden />
           <div className="text-[13px] text-fg-subtle">Credit balance</div>
-          <div className={`mt-2 font-display text-4xl font-semibold tabular-nums tracking-tight ${balance <= 0n ? "text-danger" : "text-fg"}`}>${usd(balance)}</div>
+          <div className={`mt-2 font-display text-4xl font-semibold tabular-nums tracking-tight ${balance <= 0n ? "text-danger" : "text-fg"}`}>₹{rupees(balance)}</div>
           <dl className="mt-5 grid grid-cols-2 gap-4 text-[13px]">
             <div>
               <dt className="text-fg-subtle">This month</dt>
               <dd className="mt-0.5 font-mono text-fg" title="AI API and Cloud VPS together">
-                ${usd(totalNano)}
+                ₹{rupees(totalNano)}
               </dd>
             </div>
             <div>
               <dt className="text-fg-subtle">Today</dt>
-              <dd className="mt-0.5 font-mono text-fg">${usd(-(usageToday._sum.amountNano ?? 0n))}</dd>
+              <dd className="mt-0.5 font-mono text-fg">₹{rupees(-(usageToday._sum.amountNano ?? 0n))}</dd>
             </div>
             <div>
               <dt className="text-fg-subtle">Plan</dt>
@@ -147,14 +147,14 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
         </section>
 
         <Section title="Add credits" description="Choose an amount. You'll be redirected to a secure checkout." className="xl:col-span-2">
-          {canManage ? <BuyCredits presets={[...CREDIT_PRESETS_USD]} providers={providers} /> : <p className="text-sm text-fg-muted">Only owners, admins and billing members can add credits.</p>}
+          {canManage ? <BuyCredits presets={[...CREDIT_PRESETS_INR]} providers={providers} /> : <p className="text-sm text-fg-muted">Only owners, admins and billing members can add credits.</p>}
         </Section>
       </div>
 
       <Section title="Spending by product" description={`${monthLabelUtc()} so far (UTC), paid from this wallet.`} className="mt-6">
         <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
           <div>
-            <span className="font-display text-2xl font-semibold tabular-nums tracking-tight text-fg">{formatUsd(totalNano)}</span>
+            <span className="font-display text-2xl font-semibold tabular-nums tracking-tight text-fg">{formatMoney(totalNano)}</span>
             <span className="ml-2 text-[13px] text-fg-subtle">spent this month</span>
           </div>
           {totalNano > 0n ? (
@@ -168,7 +168,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
             </div>
           ) : null}
         </div>
-        <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-surface-3" role="img" aria-label={`AI API ${formatUsd(aiNano)}, Cloud VPS ${formatUsd(vpsNano)}`}>
+        <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-surface-3" role="img" aria-label={`AI API ${formatMoney(aiNano)}, Cloud VPS ${formatMoney(vpsNano)}`}>
           {aiNano > 0n ? <div className="h-full bg-iris" style={{ width: `${Math.max(share(aiNano), 1)}%` }} /> : null}
           {vpsNano > 0n ? <div className="h-full bg-accent" style={{ width: `${Math.max(share(vpsNano), 1)}%` }} /> : null}
         </div>
@@ -178,7 +178,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
             icon={Sparkles}
             tone="iris"
             name="AI API"
-            amount={formatUsd(aiNano)}
+            amount={formatMoney(aiNano)}
             detail={aiRequests ? `${formatNumber(aiRequests)} ${aiRequests === 1 ? "request" : "requests"} this month · charged per request` : "No requests this month"}
             href="/dashboard/usage"
             cta="View usage"
@@ -187,7 +187,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
             icon={Server}
             tone="accent"
             name="Cloud VPS"
-            amount={formatUsd(vpsNano)}
+            amount={formatMoney(vpsNano)}
             detail={
               vps.servers
                 ? `${vps.servers} ${vps.servers === 1 ? "server" : "servers"} · run-rate ${formatCents(vps.monthlyRunRateCents)}/mo · charged hourly`
@@ -263,7 +263,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
                       </TD>
                       <TD className="hidden whitespace-nowrap text-[12.5px] sm:table-cell">{TX_LABEL[r.type] ?? r.type}</TD>
                       <TD className="hidden max-w-72 truncate text-[12.5px] sm:table-cell">{description}</TD>
-                      <TD className={cn("whitespace-nowrap text-right font-mono tabular-nums", r.amount >= 0n ? "text-accent" : "text-fg")}>{signedUsd(r.amount)}</TD>
+                      <TD className={cn("whitespace-nowrap text-right font-mono tabular-nums", r.amount >= 0n ? "text-accent" : "text-fg")}>{signedRupees(r.amount)}</TD>
                     </TR>
                   );
                 })}
@@ -300,11 +300,11 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
             disabled={!canManage}
             autoRechargeAvailable={providers.includes("STRIPE")}
             initial={{
-              monthlyCapUsd: org.monthlySpendCapNano !== null ? usd(org.monthlySpendCapNano) : "",
-              lowBalanceUsd: org.lowBalanceThresholdNano !== null ? usd(org.lowBalanceThresholdNano) : "",
+              monthlyCapInr: org.monthlySpendCapNano !== null ? rupeesPlain(org.monthlySpendCapNano) : "",
+              lowBalanceInr: org.lowBalanceThresholdNano !== null ? rupeesPlain(org.lowBalanceThresholdNano) : "",
               autoRecharge: org.autoRechargeEnabled,
-              thresholdUsd: org.autoRechargeThresholdNano !== null ? usd(org.autoRechargeThresholdNano) : "5.00",
-              amountUsd: org.autoRechargeAmountNano !== null ? usd(org.autoRechargeAmountNano) : "25.00",
+              thresholdInr: org.autoRechargeThresholdNano !== null ? rupeesPlain(org.autoRechargeThresholdNano) : "500.00",
+              amountInr: org.autoRechargeAmountNano !== null ? rupeesPlain(org.autoRechargeAmountNano) : "2000.00",
             }}
           />
         </Section>
@@ -332,7 +332,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
                       <TD className="text-right font-mono tabular-nums">
                         {(p.amountCents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} {p.currency.toUpperCase()}
                       </TD>
-                      <TD className="text-right font-mono tabular-nums text-fg">${usd(p.creditsNano)}</TD>
+                      <TD className="text-right font-mono tabular-nums text-fg">₹{rupees(p.creditsNano)}</TD>
                       <TD title={p.failureReason ?? undefined}>
                         <StatusPill status={p.status} />
                       </TD>

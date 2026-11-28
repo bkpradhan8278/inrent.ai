@@ -40,7 +40,7 @@ export function TryIt({ method, path, apiBase, exampleBody, needsAuth }: { metho
       } catch {
         /* streamed or plain text */
       }
-      const hs = ["x-request-id", "x-inrent-provider", "x-inrent-cost-usd", "x-ratelimit-remaining-requests"].map((h) => (res.headers.get(h) ? `${h}: ${res.headers.get(h)}` : null)).filter(Boolean).join("\n");
+      const hs = ["x-request-id", "x-inrent-provider", "x-inrent-cost-inr", "x-ratelimit-remaining-requests"].map((h) => (res.headers.get(h) ? `${h}: ${res.headers.get(h)}` : null)).filter(Boolean).join("\n");
       setResult({ status: res.status, ms: Math.round(performance.now() - started), headers: hs, body: pretty.slice(0, 20_000) });
     } catch (e) {
       setResult({ status: 0, ms: Math.round(performance.now() - started), headers: "", body: `Network error: ${(e as Error).message}. Is ${apiBase} reachable from your browser?` });

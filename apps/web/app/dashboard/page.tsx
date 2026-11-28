@@ -9,7 +9,7 @@ import { DemoDataBadge, DenyNotice, EmptyState, PageHeader, Section, StatCard, S
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
-import { parseDays, pct, toChartPoints, usd } from "@/lib/dashboard";
+import { parseDays, pct, toChartPoints, rupees } from "@/lib/dashboard";
 import { formatCompact, formatMs, formatNumber, formatRelative } from "@/lib/format";
 import { getWorkspace } from "@/lib/session";
 import { site } from "@/lib/site";
@@ -134,7 +134,7 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
             name="AI Platform"
             body="One API for every model, with routing, fallbacks and usage tracking."
             status={<Badge variant="success">Live</Badge>}
-            meta={`${formatNumber(keyCount)} active ${keyCount === 1 ? "key" : "keys"} · $${usd(t.spendNano)} in ${days}d`}
+            meta={`${formatNumber(keyCount)} active ${keyCount === 1 ? "key" : "keys"} · ₹${rupees(t.spendNano)} in ${days}d`}
             cta="Open playground"
           />
           <ProductTile
@@ -151,8 +151,8 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
       </section>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-        <StatCard label="Credit balance" value={`$${usd(balance)}`} icon={Wallet} tone={balance <= 0n ? "danger" : "accent"} hint={<Link href="/dashboard/billing" className="hover:text-fg-muted">Manage billing →</Link>} />
-        <StatCard label={`Spend · ${days}d`} value={`$${usd(t.spendNano)}`} icon={Coins} hint={`${formatNumber(t.requests)} requests`} />
+        <StatCard label="Credit balance" value={`₹${rupees(balance)}`} icon={Wallet} tone={balance <= 0n ? "danger" : "accent"} hint={<Link href="/dashboard/billing" className="hover:text-fg-muted">Manage billing →</Link>} />
+        <StatCard label={`Spend · ${days}d`} value={`₹${rupees(t.spendNano)}`} icon={Coins} hint={`${formatNumber(t.requests)} requests`} />
         <StatCard label="Requests" value={formatCompact(t.requests)} icon={Activity} hint={`${formatCompact(t.inputTokens + t.outputTokens)} tokens`} />
         <StatCard label="Avg latency" value={formatMs(t.avgLatencyMs)} icon={Timer} hint={`p95 ${formatMs(t.p95LatencyMs)}`} />
         <StatCard label="Error rate" value={pct(t.errorRate)} icon={AlertTriangle} tone={t.errorRate > 0.05 ? "danger" : "default"} hint={`${formatNumber(t.errors)} errors`} />
@@ -164,7 +164,7 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
           {t.requests ? <MetricAreaChart data={points} metric="requests" /> : <EmptyState icon={Activity} title="No requests yet" description="Traffic will appear here within seconds of your first call." className="py-10" />}
         </Section>
         <Section title="Spend" description="Credits consumed per day">
-          {t.requests ? <MetricAreaChart data={points} metric="spendUsd" /> : <EmptyState icon={Coins} title="No spend yet" className="py-10" />}
+          {t.requests ? <MetricAreaChart data={points} metric="spendInr" /> : <EmptyState icon={Coins} title="No spend yet" className="py-10" />}
         </Section>
       </div>
 
@@ -200,7 +200,7 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
                     <StatusPill status={r.status} />
                     <span className="min-w-0 truncate font-mono text-[12.5px] text-fg">{r.modelSlug ?? r.modelRequested}</span>
                     <span className="hidden text-[12.5px] text-fg-subtle sm:block">{r.providerSlug ? vendorName(r.providerSlug) : "—"}</span>
-                    <span className="hidden font-mono text-[12.5px] tabular-nums text-fg-muted sm:block">${usd(r.userChargeNano, 6)}</span>
+                    <span className="hidden font-mono text-[12.5px] tabular-nums text-fg-muted sm:block">₹{rupees(r.userChargeNano, 6)}</span>
                     <span className="text-right text-[12px] text-fg-subtle">{formatRelative(r.createdAt)}</span>
                   </Link>
                 </li>

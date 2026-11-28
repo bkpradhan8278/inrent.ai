@@ -3,9 +3,10 @@ import { ceilDiv, parseDecimalScaled } from "./money";
 /**
  * Pricing engine.
  *
- * Catalog prices are USD per 1M tokens (decimal strings, up to 6 fractional digits).
- * Internally: $X per 1M tokens == X × 10^6 pico-USD per token, so all token math is exact
- * BigInt arithmetic in pico-USD, rounded UP to nano-USD once at the end.
+ * Prices are rupees per 1M tokens (decimal strings, up to 6 fractional digits). Catalog prices are
+ * stored in US dollars and converted to rupees before they reach this engine (see priceToConfig).
+ * Internally: ₹X per 1M tokens == X × 10^6 pico-rupees per token, so all token math is exact
+ * BigInt arithmetic in pico-rupees, rounded UP to nano-rupees once at the end.
  *
  *   provider_cost = Σ(tokens × provider_rate) × provider_cost_multiplier
  *   user_charge   = provider_cost × (1 + markup%)            (platform-funded)
@@ -66,7 +67,7 @@ function nonNeg(n: number | undefined): bigint {
   return BigInt(Math.floor(n));
 }
 
-/** Provider list cost in pico-USD for a usage record. */
+/** Provider list cost in pico-rupees for a usage record. */
 export function listCostPico(price: PriceConfig, usage: UsageInput, strict = true): bigint {
   const input = nonNeg(usage.inputTokens);
   const output = nonNeg(usage.outputTokens);
@@ -166,7 +167,7 @@ export function customerPricePerMTok(providerPrice: string | null, markupPct: st
   return frac ? `${whole}.${frac}` : `${whole}`;
 }
 
-/** User price in pico-USD per token (for routing comparisons). */
+/** User price in pico-rupees per token (for routing comparisons). */
 export function picoPerToken(perMTok: string | null): bigint | null {
   return perMTok === null ? null : parseDecimalScaled(perMTok, 6);
 }

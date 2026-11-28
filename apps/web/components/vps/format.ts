@@ -8,16 +8,17 @@ export function formatTransfer(gb: number): string {
   return gb >= 1000 ? `${Math.round(gb / 100) / 10} TB` : `${gb} GB`;
 }
 
-export function formatCents(cents: number | null | undefined): string {
-  if (cents === null || cents === undefined) return "—";
-  return `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+/** Paise → "₹529" or "₹1,049.50". */
+export function formatCents(paise: number | null | undefined): string {
+  if (paise === null || paise === undefined) return "—";
+  return `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
 }
 
-/** nano-USD (as a decimal string) per hour → "$0.0068". */
+/** nano-rupees (as a decimal string) per hour → "₹0.98". */
 export function formatHourly(nano: string | null | undefined): string {
   if (!nano) return "—";
-  const usd = Number(BigInt(nano)) / 1e9;
-  return `$${usd.toFixed(usd < 0.1 ? 4 : 3)}`;
+  const rupees = Number(BigInt(nano)) / 1e9;
+  return `₹${rupees.toFixed(rupees < 0.1 ? 4 : 2)}`;
 }
 
 export const STATUS_LABEL: Record<string, string> = {

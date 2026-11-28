@@ -17,7 +17,7 @@ import { createServerAction } from "../actions";
 
 type Plan = OrderCatalog["plans"][number];
 
-const usd = (nano: bigint) => `$${(Number(nano) / 1e9).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const rupees = (nano: bigint) => `₹${(Number(nano) / 1e9).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function Step({ n, title, description, children }: { n: number; title: string; description?: string; children: React.ReactNode }) {
   return (
@@ -69,6 +69,8 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
   const [image, setImage] = React.useState(imagesHere[0]?.slug ?? "");
   const [category, setCategory] = React.useState<"SHARED" | "DEDICATED">("SHARED");
   const plansShown = catalog.plans.filter((p) => p.category === category);
+  // Only offer a CPU type that has sizes on sale.
+  const categories = (["SHARED", "DEDICATED"] as const).filter((c) => catalog.plans.some((p) => p.category === c));
   const canOrder = (p: Plan) => p.priceMonthlyCents !== null && Boolean(regionInfo?.availablePlans.includes(p.slug));
   const [plan, setPlan] = React.useState(catalog.plans.find((p) => p.category === "SHARED" && canOrder(p))?.slug ?? "");
   const [keys, setKeys] = React.useState<string[]>(sshKeys.length ? [sshKeys[0]!.id] : []);
@@ -166,8 +168,9 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
         </Step>
 
         <Step n={3} title="Size" description="Charged by the hour while the server exists (running or off), never more than the monthly price.">
+          {categories.length > 1 ? (
           <div role="tablist" aria-label="CPU type" className="mb-3 inline-flex h-9 items-center rounded-md border border-border bg-surface p-0.5">
-            {(["SHARED", "DEDICATED"] as const).map((c) => (
+            {categories.map((c) => (
               <button
                 key={c}
                 type="button"
@@ -183,6 +186,7 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
               </button>
             ))}
           </div>
+          ) : null}
           <p className="mb-3 text-[12.5px] text-fg-subtle">{category === "SHARED" ? "Great value for websites, APIs and dev boxes. vCPUs share physical cores fairly." : "Whole CPU cores reserved for you: steady performance for databases and heavy builds."}</p>
           <div role="radiogroup" aria-label="Size" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {plansShown.map((p) => {
@@ -281,8 +285,8 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
             <div className={cn("mt-4 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-[12.5px]", enough ? "border-border bg-surface-2 text-fg-muted" : "border-amber/30 bg-amber-soft text-amber")}>
               {enough ? <Wallet className="mt-0.5 size-3.5 shrink-0" /> : <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />}
               <span>
-                Wallet balance <strong className="font-semibold">{usd(balance)}</strong>.{" "}
-                {enough ? "Paid from the same wallet as your AI usage." : <>You need at least {usd(deposit)} (one day of this server). <Link href="/dashboard/billing" className="underline underline-offset-2">Add credits</Link></>}
+                Wallet balance <strong className="font-semibold">{rupees(balance)}</strong>.{" "}
+                {enough ? "Paid from the same wallet as your AI usage." : <>You need at least {rupees(deposit)} (one day of this server). <Link href="/dashboard/billing" className="underline underline-offset-2">Add credits</Link></>}
               </span>
             </div>
             <Button className="mt-4 w-full" size="lg" disabled={!ready || pending} onClick={submit}>

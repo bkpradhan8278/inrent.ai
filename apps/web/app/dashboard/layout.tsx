@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { nanoToUsdString, platformRoleCan } from "@inrent/core";
+import { nanoToDecimalString, platformRoleCan } from "@inrent/core";
 import { listNotifications } from "@inrent/services";
 import { isPlaceholderEmail } from "@inrent/services/email";
 import { DASH_NAV, NAV_COOKIE } from "@/components/dashboard/nav";
@@ -28,7 +28,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
         projects: ws.projects.map((p) => ({ id: p.id, name: p.name })),
         activeProjectId: ws.project.id,
         environment: c.get("inrent_env")?.value ?? "all",
-        balanceUsd: nanoToUsdString(ws.org.creditBalance?.balanceNano ?? 0n, 2),
+        balanceInr: nanoToDecimalString(ws.org.creditBalance?.balanceNano ?? 0n, 2),
         isDemo: ws.org.isDemo,
         collapsedNav,
         notifications: notifications.map((n) => ({ id: n.id, title: n.title, body: n.body, link: n.link, createdAt: n.createdAt.toISOString(), read: Boolean(n.readAt) })),

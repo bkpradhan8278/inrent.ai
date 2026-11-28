@@ -20,7 +20,7 @@ The development seed (skipped when `INRENT_ENV=production` or `SEED_DEMO_DATA=fa
 
 - plans, the provider/model catalog (all real providers **disabled**, BYOK mode, unverified, no prices) and feature flags,
 - two **mock providers** and `inrent/mock-echo` / `inrent/mock-embed` with clearly labelled demo prices, so the full flow works without any provider account,
-- a demo user `demo@inrent.local` (password from `SEED_DEMO_PASSWORD`, default `inrent-demo-password`) with the `SUPER_ADMIN` platform role, a "Demo Workspace" organization with $25 of promotional demo credit, a demo API key (printed once) and 30 days of synthetic traffic marked `isDemo` (shown with a "Demo data" badge).
+- a demo user `demo@inrent.local` (password from `SEED_DEMO_PASSWORD`, default `inrent-demo-password`) with the `SUPER_ADMIN` platform role, a "Demo Workspace" organization with ₹2,000 of promotional demo credit, a demo API key (printed once) and 30 days of synthetic traffic marked `isDemo` (shown with a "Demo data" badge).
 
 The seed is idempotent, so running it again changes nothing.
 

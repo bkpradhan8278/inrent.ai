@@ -187,7 +187,7 @@ describe("servers", () => {
     vps.listInstances.mockResolvedValue([{ ...server, driverRef: "pve/100", node: "pve-01" }]);
     const body = await (await gateway().request("/v1/compute/servers", { headers: H })).json();
     expect(body.object).toBe("list");
-    expect(body.data[0]).toMatchObject({ id: SERVER, status: "running", memory_mb: 1024, price: { monthly_usd: "4.00", hourly_usd: "0.005479" }, simulated: true });
+    expect(body.data[0]).toMatchObject({ id: SERVER, status: "running", memory_mb: 1024, price: { monthly_inr: "4.00", hourly_inr: "0.005479" }, simulated: true });
     expect(body.data[0]).not.toHaveProperty("driverRef");
     expect(body.data[0]).not.toHaveProperty("node");
     expect(body.data[0]).not.toHaveProperty("driver_ref");
@@ -322,7 +322,7 @@ describe("actions, snapshots and keys", () => {
     vps.resizeInstance.mockResolvedValue(undefined);
     const app = gateway();
     const on = await app.request(`/v1/compute/servers/${SERVER}/backups`, { method: "PUT", headers: H, body: JSON.stringify({ enabled: true }) });
-    expect((await on.json()).data).toEqual({ enabled: true, price: { currency: "USD", monthly_usd: "4.80" } });
+    expect((await on.json()).data).toEqual({ enabled: true, price: { currency: "INR", monthly_inr: "4.80" } });
     expect((await app.request(`/v1/compute/servers/${SERVER}/backups`, { method: "PUT", headers: H, body: JSON.stringify({ enabled: "yes" }) })).status).toBe(400);
     const resized = await app.request(`/v1/compute/servers/${SERVER}/resize`, { method: "POST", headers: H, body: JSON.stringify({ plan: "micro" }) });
     expect(resized.status).toBe(202);

@@ -138,6 +138,7 @@ export async function vpsAdminOverview(adminId: string) {
       diskGb: p.diskGb,
       bandwidthGb: p.bandwidthGb,
       priceMonthlyCents: p.priceMonthlyCents,
+      priceHourlyCents: p.priceHourlyCents,
       tagline: p.tagline,
       active: p.active,
       servers: p._count.instances,
@@ -545,26 +546,35 @@ export async function removeFreeVpsIps(
 
 // ── Plans and images ─────────────────────────────────────────────────────────
 
+/** Plan prices are in paise: monthly ₹0.50–₹10,00,000; hourly (optional) ₹0.01 up to the monthly price. */
+function checkPlanPrices(input: { priceMonthlyCents?: number | null; priceHourlyCents?: number | null }) {
+  const m = input.priceMonthlyCents;
+  if (m !== undefined && m !== null && (!Number.isInteger(m) || m < 50 || m > 100_000_000))
+    throw new ValidationError("Monthly price must be between ₹0.50 and ₹10,00,000.");
+  const h = input.priceHourlyCents;
+  if (h !== undefined && h !== null) {
+    if (!Number.isInteger(h) || h < 1 || h > 10_000_000) throw new ValidationError("Hourly price must be between ₹0.01 and ₹1,00,000.");
+    if (m !== undefined && m !== null && h > m) throw new ValidationError("The hourly price cannot be more than the monthly price.");
+  }
+}
+
 export async function updateVpsPlan(
   adminId: string,
   id: string,
-  input: { priceMonthlyCents?: number | null; active?: boolean; tagline?: string },
+  input: { priceMonthlyCents?: number | null; priceHourlyCents?: number | null; active?: boolean; tagline?: string },
 ) {
   await requireAdminPermission(adminId, "compute:write");
-  if (
-    input.priceMonthlyCents !== undefined &&
-    input.priceMonthlyCents !== null &&
-    (!Number.isInteger(input.priceMonthlyCents) ||
-      input.priceMonthlyCents < 50 ||
-      input.priceMonthlyCents > 10_000_000)
-  ) {
-    throw new ValidationError("Monthly price must be between $0.50 and $100,000.");
+  checkPlanPrices(input);
+  if (input.priceHourlyCents !== undefined && input.priceHourlyCents !== null && input.priceMonthlyCents === undefined) {
+    const current = await prisma.vpsPlan.findUnique({ where: { id }, select: { priceMonthlyCents: true } });
+    checkPlanPrices({ priceMonthlyCents: current?.priceMonthlyCents ?? null, priceHourlyCents: input.priceHourlyCents });
   }
   // Existing servers keep the price they were ordered at; a change applies to new orders.
   await prisma.vpsPlan.update({
     where: { id },
     data: {
       priceMonthlyCents: input.priceMonthlyCents,
+      priceHourlyCents: input.priceHourlyCents,
       active: input.active,
       tagline: input.tagline,
     },
@@ -583,10 +593,12 @@ export async function createVpsPlan(
     diskGb: number;
     bandwidthGb: number;
     priceMonthlyCents: number | null;
+    priceHourlyCents?: number | null;
     tagline?: string;
   },
 ) {
   await requireAdminPermission(adminId, "compute:write");
+  checkPlanPrices(input);
   const slug = input.slug.trim().toLowerCase();
   if (!SLUG.test(slug))
     throw new ValidationError("Plan slugs use lowercase letters, digits and hyphens.");

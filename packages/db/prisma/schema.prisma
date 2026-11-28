@@ -963,6 +963,14 @@ model AuditLog {
   @@index([actorId, createdAt])
 }
 
+/// Platform-wide settings edited by staff (e.g. "fx.usd_inr": the USD→INR rate used to price AI models).
+model PlatformSetting {
+  key         String   @id
+  value       String
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+}
+
 model FeatureFlag {
   id           String   @id @default(uuid()) @db.Uuid
   key          String   @unique
@@ -1297,8 +1305,11 @@ model VpsPlan {
   ramMb             Int
   diskGb            Int
   bandwidthGb       Int
-  // Null = not priced yet; the plan is shown as unavailable and cannot be ordered.
+  // Prices are in minor units of the account currency (paise; ₹1 = 100). Null = not priced yet;
+  // the plan is shown as unavailable and cannot be ordered.
   priceMonthlyCents Int?
+  // Hourly rate in paise. Null = monthly / 730. Either way a month never costs more than the monthly price.
+  priceHourlyCents  Int?
   tagline           String      @default("")
   active            Boolean     @default(true)
   sortOrder         Int         @default(0)
@@ -1336,8 +1347,10 @@ model VpsInstance {
   backupsEnabled    Boolean           @default(false)
   suspendedReason   String?
   lastError         String?
-  // Price fixed at order time; hourly rate = monthly / 730, capped at monthly per calendar month.
+  // Prices fixed at order time, in paise: hourly rate (null = monthly / 730), capped at the monthly
+  // price per calendar month.
   priceMonthlyCents Int
+  priceHourlyCents  Int?
   // Billing cursor: every hour before this instant has been charged to the wallet.
   billedThrough     DateTime          @default(now())
   createdAt         DateTime          @default(now())

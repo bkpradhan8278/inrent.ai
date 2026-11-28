@@ -14,7 +14,7 @@ export function OrgActions({ org, plans, canWrite, canRefund }: { org: { id: str
   const [dialog, setDialog] = React.useState<"suspend" | "plan" | "credits" | null>(null);
   const [reason, setReason] = React.useState("");
   const [plan, setPlan] = React.useState(org.plan);
-  const [credit, setCredit] = React.useState({ amountUsd: "", reason: "", type: "ADJUSTMENT" as "ADJUSTMENT" | "REFUND" | "PROMO" });
+  const [credit, setCredit] = React.useState({ amountInr: "", reason: "", type: "ADJUSTMENT" as "ADJUSTMENT" | "REFUND" | "PROMO" });
   const [idem, setIdem] = React.useState("");
   if (!canWrite && !canRefund) return null;
 
@@ -118,14 +118,14 @@ export function OrgActions({ org, plans, canWrite, canRefund }: { org: { id: str
               const ok = await run(() => adjustCreditsAction({ orgId: org.id, ...credit, idempotencyKey: idem }), { success: "Ledger updated" });
               if (ok !== undefined) {
                 setDialog(null);
-                setCredit({ amountUsd: "", reason: "", type: "ADJUSTMENT" });
+                setCredit({ amountInr: "", reason: "", type: "ADJUSTMENT" });
               }
             }}
           >
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="grid gap-1.5">
-                <Label htmlFor="adj-amt">Amount (USD)</Label>
-                <Input id="adj-amt" value={credit.amountUsd} onChange={(e) => setCredit({ ...credit, amountUsd: e.target.value })} pattern="^-?\d+(\.\d{1,6})?$" placeholder="e.g. 10 or -2.50" required />
+                <Label htmlFor="adj-amt">Amount (₹)</Label>
+                <Input id="adj-amt" value={credit.amountInr} onChange={(e) => setCredit({ ...credit, amountInr: e.target.value })} pattern="^-?\d+(\.\d{1,6})?$" placeholder="e.g. 10 or -2.50" required />
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="adj-type">Type</Label>

@@ -319,7 +319,7 @@ async function seedDemoOrganization() {
         },
       },
     });
-    const grant = 25_000_000_000n;
+    const grant = 2_000_000_000_000n; // ₹2,000 of demo credit
     await prisma.$transaction([
       prisma.creditBalance.update({ where: { organizationId: org.id }, data: { balanceNano: grant } }),
       prisma.creditTransaction.create({
@@ -383,8 +383,8 @@ async function seedDemoUsage(organizationId: string, projectId: string) {
       const ep = useBackup ? backup : primary;
       const input = 200 + Math.floor(rand() * 1800);
       const output = failed ? 0 : 50 + Math.floor(rand() * 900);
-      // Demo prices $0.50 / $1.50 per 1M tokens → 500 / 1500 nano-USD per token, 5.5% markup.
-      const providerCost = BigInt(input * 500 + output * 1500);
+      // Demo prices $0.50 / $1.50 per 1M tokens at ₹90/$ → 45,000 / 135,000 nano-rupees per token, 5.5% markup.
+      const providerCost = BigInt(input * 45_000 + output * 135_000);
       const userCharge = (providerCost * 1055n + 999n) / 1000n;
       const createdAt = new Date(now - d * day - Math.floor(rand() * day));
       rows.push({
@@ -469,18 +469,15 @@ const VPS_IMAGES = [
   { slug: "rocky-9", name: "Rocky Linux 9", family: "rocky", version: "9", minDiskGb: 10 },
 ] as const;
 
-// Sizes only. Prices are an admin decision (Admin → Cloud VPS → Plans); a plan without a price
-// cannot be ordered. labCents is used by the development lab seed and nowhere else.
+// Launch catalogue, priced by the owner in paise (₹1 = 100). Prices can be changed later in
+// Admin → Cloud VPS → Plans; this seed only creates plans that are missing.
 const VPS_PLANS = [
-  { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramGb: 1, diskGb: 20, bandwidthTb: 1, tagline: "A sandbox, a bot, a staging box.", labCents: 400 },
-  { slug: "micro", name: "Micro", category: "SHARED", vcpu: 1, ramGb: 2, diskGb: 40, bandwidthTb: 2, tagline: "Small sites and personal projects.", labCents: 600 },
-  { slug: "small", name: "Small", category: "SHARED", vcpu: 2, ramGb: 4, diskGb: 60, bandwidthTb: 3, tagline: "Production apps with a database alongside.", labCents: 1200 },
-  { slug: "medium", name: "Medium", category: "SHARED", vcpu: 4, ramGb: 8, diskGb: 120, bandwidthTb: 5, tagline: "Busy APIs, CI runners, small clusters.", labCents: 2400 },
-  { slug: "large", name: "Large", category: "SHARED", vcpu: 6, ramGb: 16, diskGb: 200, bandwidthTb: 8, tagline: "Databases and memory-hungry services.", labCents: 4800 },
-  { slug: "xl", name: "XL", category: "SHARED", vcpu: 8, ramGb: 32, diskGb: 320, bandwidthTb: 12, tagline: "Analytics, search, inference on CPU.", labCents: 9600 },
-  { slug: "d2", name: "Dedicated 2", category: "DEDICATED", vcpu: 2, ramGb: 8, diskGb: 100, bandwidthTb: 5, tagline: "Two cores that are only yours.", labCents: 4200 },
-  { slug: "d4", name: "Dedicated 4", category: "DEDICATED", vcpu: 4, ramGb: 16, diskGb: 200, bandwidthTb: 8, tagline: "Predictable latency for databases.", labCents: 8400 },
-  { slug: "d8", name: "Dedicated 8", category: "DEDICATED", vcpu: 8, ramGb: 32, diskGb: 400, bandwidthTb: 12, tagline: "Build farms and heavy backends.", labCents: 16800 },
+  { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramGb: 2, diskGb: 25, bandwidthTb: 1, tagline: "A sandbox, a bot, a staging box.", monthlyPaise: 52_900, hourlyPaise: 98 },
+  { slug: "starter", name: "Starter", category: "SHARED", vcpu: 2, ramGb: 2, diskGb: 50, bandwidthTb: 2, tagline: "Small sites and personal projects.", monthlyPaise: 87_900, hourlyPaise: 163 },
+  { slug: "basic", name: "Basic", category: "SHARED", vcpu: 2, ramGb: 4, diskGb: 50, bandwidthTb: 3, tagline: "Production apps with a database alongside.", monthlyPaise: 104_900, hourlyPaise: 194 },
+  { slug: "standard", name: "Standard", category: "SHARED", vcpu: 4, ramGb: 8, diskGb: 100, bandwidthTb: 5, tagline: "Busy APIs, CI runners, small clusters.", monthlyPaise: 209_900, hourlyPaise: 388 },
+  { slug: "business", name: "Business", category: "SHARED", vcpu: 4, ramGb: 16, diskGb: 200, bandwidthTb: 8, tagline: "Databases and memory-hungry services.", monthlyPaise: 349_900, hourlyPaise: 647 },
+  { slug: "performance", name: "Performance", category: "SHARED", vcpu: 8, ramGb: 32, diskGb: 400, bandwidthTb: 12, tagline: "Analytics, search, inference on CPU.", monthlyPaise: 699_900, hourlyPaise: 1294 },
 ] as const;
 
 async function seedVpsCatalog() {
@@ -490,7 +487,7 @@ async function seedVpsCatalog() {
   for (const [i, p] of VPS_PLANS.entries()) {
     await prisma.vpsPlan.upsert({
       where: { slug: p.slug },
-      create: { slug: p.slug, name: p.name, category: p.category, vcpu: p.vcpu, ramMb: p.ramGb * 1024, diskGb: p.diskGb, bandwidthGb: p.bandwidthTb * 1000, tagline: p.tagline, sortOrder: i },
+      create: { slug: p.slug, name: p.name, category: p.category, vcpu: p.vcpu, ramMb: p.ramGb * 1024, diskGb: p.diskGb, bandwidthGb: p.bandwidthTb * 1000, priceMonthlyCents: p.monthlyPaise, priceHourlyCents: p.hourlyPaise, tagline: p.tagline, sortOrder: i },
       update: {},
     });
   }
@@ -532,9 +529,6 @@ async function seedVpsLab() {
     data: Array.from({ length: 64 }, (_, i) => ({ regionId: region.id, address: `203.0.113.${i + 10}`, gateway: "203.0.113.1", prefixLen: 24 })),
     skipDuplicates: true,
   });
-  for (const p of VPS_PLANS) {
-    await prisma.vpsPlan.updateMany({ where: { slug: p.slug, priceMonthlyCents: null }, data: { priceMonthlyCents: p.labCents } });
-  }
 }
 
 async function main() {

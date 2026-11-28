@@ -1,7 +1,7 @@
 import { Activity, AlertTriangle, ArrowRight, Coins, FlaskConical, Gauge, Hash, Plus, Server, Sparkles, Timer, type LucideIcon } from "lucide-react";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { formatUsd } from "@inrent/core";
+import { formatMoney } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { getUsageOverview } from "@inrent/services";
 import { listInstances, vpsSpendSummary } from "@inrent/services/vps";
@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import Link from "@/components/ui/link";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { formatCents, formatRam, STATUS_LABEL, STATUS_VARIANT } from "@/components/vps/format";
-import { monthLabelUtc, parseDays, pct, toChartPoints, usd } from "@/lib/dashboard";
+import { monthLabelUtc, parseDays, pct, toChartPoints, rupees } from "@/lib/dashboard";
 import { formatCompact, formatDateTime, formatMs, formatNumber, formatRelative } from "@/lib/format";
 import { requireOrgPermission } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -78,7 +78,7 @@ export default async function UsagePage({ searchParams }: { searchParams: Promis
       />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-        <StatCard label="Spend" value={`$${usd(t.spendNano)}`} icon={Coins} tone="accent" hint={`last ${days} days`} />
+        <StatCard label="Spend" value={`₹${rupees(t.spendNano)}`} icon={Coins} tone="accent" hint={`last ${days} days`} />
         <StatCard label="Requests" value={formatNumber(t.requests)} icon={Activity} />
         <StatCard label="Input tokens" value={formatCompact(t.inputTokens)} icon={Hash} />
         <StatCard label="Output tokens" value={formatCompact(t.outputTokens)} icon={Hash} />
@@ -91,8 +91,8 @@ export default async function UsagePage({ searchParams }: { searchParams: Promis
       ) : (
         <>
           <div className="mt-6 grid gap-6 lg:grid-cols-2">
-            <Section title="Spend" description="USD per day">
-              <MetricAreaChart data={points} metric="spendUsd" />
+            <Section title="Spend" description="Rupees per day">
+              <MetricAreaChart data={points} metric="spendInr" />
             </Section>
             <Section title="Tokens" description="Input + output per day">
               <MetricAreaChart data={points} metric="tokens" />
@@ -122,7 +122,7 @@ export default async function UsagePage({ searchParams }: { searchParams: Promis
                       <TD className="max-w-56 truncate font-mono text-[12.5px] text-fg">{m.model}</TD>
                       <TD className="text-right tabular-nums">{formatNumber(m.requests)}</TD>
                       <TD className="text-right tabular-nums">{formatCompact(m.tokens)}</TD>
-                      <TD className="text-right font-mono tabular-nums text-fg">${usd(m.spendNano, 4)}</TD>
+                      <TD className="text-right font-mono tabular-nums text-fg">₹{rupees(m.spendNano, 4)}</TD>
                     </TR>
                   ))}
                 </TBody>
@@ -146,7 +146,7 @@ export default async function UsagePage({ searchParams }: { searchParams: Promis
                       <TD className="text-right tabular-nums">{formatNumber(p.requests)}</TD>
                       <TD className={cn("text-right tabular-nums", p.requests && p.errors / p.requests > 0.05 ? "text-danger" : undefined)}>{pct(p.requests ? p.errors / p.requests : 0)}</TD>
                       <TD className="text-right tabular-nums">{formatMs(p.avgLatencyMs)}</TD>
-                      <TD className="text-right font-mono tabular-nums text-fg">${usd(p.spendNano, 4)}</TD>
+                      <TD className="text-right font-mono tabular-nums text-fg">₹{rupees(p.spendNano, 4)}</TD>
                     </TR>
                   ))}
                 </TBody>
@@ -293,7 +293,7 @@ async function VpsMonitoring({ organizationId, canCreate }: { organizationId: st
             <div className="mt-1 text-[12px] text-fg-subtle">None right now</div>
           )}
         </div>
-        <StatCard label="Spent this month" value={formatUsd(spend.monthToDateNano)} icon={Coins} tone="accent" hint="From your wallet, alongside AI usage" />
+        <StatCard label="Spent this month" value={formatMoney(spend.monthToDateNano)} icon={Coins} tone="accent" hint="From your wallet, alongside AI usage" />
         <StatCard label="Monthly run-rate" value={formatCents(spend.monthlyRunRateCents)} icon={Gauge} hint="If every billable server runs all month" />
         <StatCard
           label="Needs attention"

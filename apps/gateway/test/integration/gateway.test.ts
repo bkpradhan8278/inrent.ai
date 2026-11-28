@@ -99,9 +99,10 @@ describe("chat completions", () => {
 
     const request = await prisma.request.findUniqueOrThrow({ where: { requestId: res.headers.get("x-request-id")! } });
     expect(request.status).toBe("SUCCESS");
-    // Price $1/$2 per 1M tokens, 10% markup → charge = ceil((in×1000 + out×2000) × 1.1) nano
-    const expected = (BigInt(request.inputTokens) * 1000n + BigInt(request.outputTokens) * 2000n) * 110n;
-    expect(request.providerCostNano).toBe(BigInt(request.inputTokens) * 1000n + BigInt(request.outputTokens) * 2000n);
+    // Price $1/$2 per 1M tokens at the default ₹90/$ → ₹90/₹180 per 1M = 90,000/180,000 nano-rupees per token,
+    // 10% markup → charge = ceil((in×90,000 + out×180,000) × 1.1) nano-rupees
+    const expected = (BigInt(request.inputTokens) * 90_000n + BigInt(request.outputTokens) * 180_000n) * 110n;
+    expect(request.providerCostNano).toBe(BigInt(request.inputTokens) * 90_000n + BigInt(request.outputTokens) * 180_000n);
     expect(request.userChargeNano).toBe((expected + 99n) / 100n);
     expect(await getBalance(org.id)).toBe(10n * USD - request.userChargeNano);
     expect(request.promptPayload).toBeNull(); // prompt logging is off by default

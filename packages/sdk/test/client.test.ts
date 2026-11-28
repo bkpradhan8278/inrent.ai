@@ -43,7 +43,7 @@ describe("Inrent client", () => {
   });
 
   it("sends auth, base URL and JSON body; exposes _meta from headers", async () => {
-    const f = fakeFetch([json(completion, 200, { "x-request-id": "req_abc", "x-inrent-provider": "mock", "x-inrent-fallbacks": "1", "x-inrent-cost-usd": "0.000004", "x-inrent-billing-mode": "platform" })]);
+    const f = fakeFetch([json(completion, 200, { "x-request-id": "req_abc", "x-inrent-provider": "mock", "x-inrent-fallbacks": "1", "x-inrent-cost-inr": "0.000004", "x-inrent-billing-mode": "platform" })]);
     const client = new Inrent({ apiKey: "sk-test", baseURL: "http://gw.local/v1/", fetch: f.fetch });
     const r = await client.chat.completions.create({ model: "inrent/auto", messages: [{ role: "user", content: "hi" }], inrent: { route: "lowest_latency" } });
     expect(f.calls[0]!.url).toBe("http://gw.local/v1/chat/completions");
@@ -51,7 +51,7 @@ describe("Inrent client", () => {
     expect(headers.authorization).toBe("Bearer sk-test");
     expect(JSON.parse(String(f.calls[0]!.init.body))).toMatchObject({ model: "inrent/auto", inrent: { route: "lowest_latency" } });
     expect(r.choices[0]!.message.content).toBe("hi");
-    expect(r._meta).toMatchObject({ requestId: "req_abc", provider: "mock", fallbacks: 1, costUsd: "0.000004", billingMode: "platform", status: 200 });
+    expect(r._meta).toMatchObject({ requestId: "req_abc", provider: "mock", fallbacks: 1, costInr: "0.000004", billingMode: "platform", status: 200 });
     // _meta is not enumerable, so the result serializes like the raw API response.
     expect(Object.keys(r)).not.toContain("_meta");
     expect(JSON.parse(JSON.stringify(r))).toEqual(completion);
@@ -132,12 +132,12 @@ describe("Inrent client", () => {
   });
 
   it("unwraps management endpoints", async () => {
-    const f = fakeFetch([json({ data: { id: "k1", name: "ci", key: "sk-inrent-dev-xyz", prefix: "sk-inrent-dev-xy" } }, 201), json({ data: { days: 7, balance_usd: "1.000000" } })]);
+    const f = fakeFetch([json({ data: { id: "k1", name: "ci", key: "sk-inrent-dev-xyz", prefix: "sk-inrent-dev-xy" } }, 201), json({ data: { days: 7, balance_inr: "1.000000" } })]);
     const client = new Inrent({ apiKey: "k", fetch: f.fetch });
     const created = await client.keys.create({ name: "ci", environment: "development" });
     expect(created.key).toBe("sk-inrent-dev-xyz");
     const usage = await client.usage.retrieve({ days: 7 });
-    expect(usage.balance_usd).toBe("1.000000");
+    expect(usage.balance_inr).toBe("1.000000");
     expect(f.calls[1]!.url).toBe("https://api.inrent.ai/v1/usage?days=7");
   });
 

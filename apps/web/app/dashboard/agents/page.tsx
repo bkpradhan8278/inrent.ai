@@ -4,7 +4,7 @@ import { PreviewGate } from "@/components/dashboard/preview-gate";
 import { PageHeader } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { safePublicModels } from "@/lib/catalog";
-import { usd } from "@/lib/dashboard";
+import { rupeesPlain } from "@/lib/dashboard";
 import { requireOrgPermission } from "@/lib/session";
 import { AgentsManager } from "./agents-manager";
 
@@ -41,7 +41,7 @@ export default async function AgentsPage() {
             description: a.description ?? "",
             status: a.status,
             updatedAt: a.updatedAt.toISOString(),
-            version: v ? { version: v.version, modelSlug: v.modelSlug, systemPrompt: v.systemPrompt, temperature: v.temperature, maxSteps: v.maxSteps, budgetUsd: v.budgetNano !== null ? usd(v.budgetNano) : "", mcpServerIds: v.mcpServerIds } : null,
+            version: v ? { version: v.version, modelSlug: v.modelSlug, systemPrompt: v.systemPrompt, temperature: v.temperature, maxSteps: v.maxSteps, budgetInr: v.budgetNano !== null ? rupeesPlain(v.budgetNano) : "", mcpServerIds: v.mcpServerIds } : null,
           };
         })}
       />

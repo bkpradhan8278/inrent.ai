@@ -17,17 +17,17 @@ export interface ProjectRow {
   slug: string;
   description: string;
   isDefault: boolean;
-  budgetUsd: string;
+  budgetInr: string;
   allowedModels: string[];
   keys: number;
-  monthSpendUsd: string;
+  monthSpendInr: string;
   createdAt: string;
 }
 
 interface FormValue {
   name: string;
   description: string;
-  budgetUsd: string;
+  budgetInr: string;
   allowedModels: string;
 }
 
@@ -50,8 +50,8 @@ function ProjectForm({ initial, showModels, pending, submitLabel, onSubmit }: { 
         <Textarea id="p-desc" value={v.description} onChange={(e) => setV({ ...v, description: e.target.value })} maxLength={280} className="min-h-16" />
       </div>
       <div className="grid gap-1.5">
-        <Label htmlFor="p-budget">Monthly budget (USD)</Label>
-        <Input id="p-budget" inputMode="decimal" pattern="^\d+(\.\d{1,6})?$" value={v.budgetUsd} onChange={(e) => setV({ ...v, budgetUsd: e.target.value })} placeholder="No budget" />
+        <Label htmlFor="p-budget">Monthly budget (₹)</Label>
+        <Input id="p-budget" inputMode="decimal" pattern="^\d+(\.\d{1,6})?$" value={v.budgetInr} onChange={(e) => setV({ ...v, budgetInr: e.target.value })} placeholder="No budget" />
         <FieldHint>Requests are rejected with 402 project_budget_exceeded once the project spends this much in a calendar month (UTC).</FieldHint>
       </div>
       {showModels ? (
@@ -90,8 +90,8 @@ export function ProjectsManager({ rows, canManage, activeProjectId }: { rows: Pr
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {rows.map((p) => {
-            const budget = Number(p.budgetUsd);
-            const used = Number(p.monthSpendUsd);
+            const budget = Number(p.budgetInr);
+            const used = Number(p.monthSpendInr);
             const share = budget > 0 ? Math.min(used / budget, 1) : 0;
             return (
               <article key={p.id} className="panel flex flex-col rounded-xl p-5">
@@ -113,7 +113,7 @@ export function ProjectsManager({ rows, canManage, activeProjectId }: { rows: Pr
                   </div>
                   <div>
                     <dt className="text-fg-subtle">This month</dt>
-                    <dd className="mt-0.5 font-mono text-fg">${p.monthSpendUsd}</dd>
+                    <dd className="mt-0.5 font-mono text-fg">₹{p.monthSpendInr}</dd>
                   </div>
                   <div>
                     <dt className="text-fg-subtle">Models</dt>
@@ -125,7 +125,7 @@ export function ProjectsManager({ rows, canManage, activeProjectId }: { rows: Pr
                     <div className="flex justify-between text-[11.5px] text-fg-subtle">
                       <span>Budget</span>
                       <span>
-                        ${p.monthSpendUsd} / ${p.budgetUsd}
+                        ₹{p.monthSpendInr} / ₹{p.budgetInr}
                       </span>
                     </div>
                     <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-3">
@@ -166,7 +166,7 @@ export function ProjectsManager({ rows, canManage, activeProjectId }: { rows: Pr
             <DialogDescription>Use projects to separate apps, teams or environments.</DialogDescription>
           </DialogHeader>
           <ProjectForm
-            initial={{ name: "", description: "", budgetUsd: "", allowedModels: "" }}
+            initial={{ name: "", description: "", budgetInr: "", allowedModels: "" }}
             showModels={false}
             pending={pending}
             submitLabel="Create project"
@@ -186,7 +186,7 @@ export function ProjectsManager({ rows, canManage, activeProjectId }: { rows: Pr
           {editing ? (
             <ProjectForm
               key={editing.id}
-              initial={{ name: editing.name, description: editing.description, budgetUsd: editing.budgetUsd, allowedModels: editing.allowedModels.join(", ") }}
+              initial={{ name: editing.name, description: editing.description, budgetInr: editing.budgetInr, allowedModels: editing.allowedModels.join(", ") }}
               showModels
               pending={pending}
               submitLabel="Save"

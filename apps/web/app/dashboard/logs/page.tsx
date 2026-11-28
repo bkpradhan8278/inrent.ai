@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { usd } from "@/lib/dashboard";
+import { rupees } from "@/lib/dashboard";
 import { formatDateTime, formatMs, formatNumber, formatRelative } from "@/lib/format";
 import { requireOrgPermission } from "@/lib/session";
 import { vendorName } from "@/lib/vendors";
@@ -126,7 +126,7 @@ export default async function LogsPage({ searchParams }: { searchParams: Promise
                       {r.billingMode === "BYOK" ? <Badge variant="iris" className="ml-1.5">BYOK</Badge> : null}
                     </TD>
                     <TD className="text-right tabular-nums">{formatNumber(r.totalTokens)}</TD>
-                    <TD className="text-right font-mono tabular-nums text-fg">${usd(r.userChargeNano, 6)}</TD>
+                    <TD className="text-right font-mono tabular-nums text-fg">₹{rupees(r.userChargeNano, 6)}</TD>
                     <TD className="text-right tabular-nums">{formatMs(r.latencyMs)}</TD>
                     <TD className="max-w-32 truncate text-[12.5px]">{r.apiKey?.name ?? (r.source === "playground" ? "Playground" : "—")}</TD>
                   </TR>
@@ -146,7 +146,7 @@ export default async function LogsPage({ searchParams }: { searchParams: Promise
                     <span>{formatRelative(r.createdAt)}</span>
                     <span>{r.providerSlug ? vendorName(r.providerSlug) : "—"}</span>
                     <span>{formatNumber(r.totalTokens)} tok</span>
-                    <span className="font-mono">${usd(r.userChargeNano, 6)}</span>
+                    <span className="font-mono">₹{rupees(r.userChargeNano, 6)}</span>
                     <span>{formatMs(r.latencyMs)}</span>
                   </div>
                 </Link>

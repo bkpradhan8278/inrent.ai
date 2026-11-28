@@ -44,9 +44,9 @@ function newPayment(over: Partial<Row> = {}): Row {
     organizationId: ORG,
     provider: "STRIPE",
     providerPaymentId: "pi_1",
-    amountCents: 2500,
-    currency: "usd",
-    creditsNano: 25_000_000_000n,
+    amountCents: 250_000,
+    currency: "inr",
+    creditsNano: 2_500_000_000_000n,
     status: "PENDING",
     failureReason: null,
     isAutoRecharge: false,
@@ -57,7 +57,7 @@ function newPayment(over: Partial<Row> = {}): Row {
   };
 }
 
-const succeeded = (eventId: string): PaymentWebhookEvent => ({ eventId, type: "succeeded", rawType: "payment_intent.succeeded", providerPaymentId: "pi_1", amountCents: 2500 });
+const succeeded = (eventId: string): PaymentWebhookEvent => ({ eventId, type: "succeeded", rawType: "payment_intent.succeeded", providerPaymentId: "pi_1", amountCents: 250_000 });
 const failed = (eventId: string, failureReason = "Your card was declined."): PaymentWebhookEvent => ({ eventId, type: "failed", rawType: "payment_intent.payment_failed", providerPaymentId: "pi_1", failureReason });
 
 beforeEach(() => {
@@ -115,8 +115,8 @@ describe("payment receipt email", () => {
       template: "payment_receipt",
       data: {
         name: "Asha",
-        amountFormatted: "$25.00",
-        creditsFormatted: "$25.00",
+        amountFormatted: "₹2,500.00",
+        creditsFormatted: "₹2,500.00",
         method: "Stripe",
         reference: PAY,
         paidAtIso: "2026-10-06T14:05:00.000Z",
@@ -126,12 +126,12 @@ describe("payment receipt email", () => {
     });
   });
 
-  it("formats an INR payment in rupees while crediting USD", async () => {
-    row = newPayment({ provider: "RAZORPAY", currency: "inr", amountCents: 207_500 });
+  it("formats a Razorpay payment in rupees, credited one-for-one", async () => {
+    row = newPayment({ provider: "RAZORPAY", currency: "inr", amountCents: 207_500, creditsNano: 2_075_000_000_000n });
     await applyPaymentEvent("RAZORPAY", { ...succeeded("evt_r1"), amountCents: 207_500 });
     const { data } = h.add.mock.calls[0]![1];
     expect(data.amountFormatted).toBe("₹2,075.00");
-    expect(data.creditsFormatted).toBe("$25.00");
+    expect(data.creditsFormatted).toBe("₹2,075.00");
     expect(data.method).toBe("Razorpay");
   });
 
@@ -180,7 +180,7 @@ describe("payment failed email", () => {
     const [jobName, job, opts] = h.add.mock.calls[0]!;
     expect(jobName).toBe("payment_failed");
     expect(opts.jobId).toBe(`email:payment_failed:${PAY}`);
-    expect(job.data).toEqual({ name: "Asha", amountFormatted: "$25.00", reason: "Your card was declined.", workspaceName: "Acme", billingUrl: "https://app.inrent.ai/billing" });
+    expect(job.data).toEqual({ name: "Asha", amountFormatted: "₹2,500.00", reason: "Your card was declined.", workspaceName: "Acme", billingUrl: "https://app.inrent.ai/billing" });
   });
 
   it("does not email an amount mismatch, which is for us rather than the customer", async () => {
@@ -223,7 +223,7 @@ describe("payment failed email", () => {
     expect(h.add).toHaveBeenCalledTimes(1);
     const [jobName, job] = h.add.mock.calls[0]!;
     expect(jobName).toBe("payment_failed");
-    expect(job.data).toMatchObject({ reason: "Card declined.", amountFormatted: "$10.00" });
+    expect(job.data).toMatchObject({ reason: "Card declined.", amountFormatted: "₹10.00" });
   });
 });
 

@@ -7,7 +7,7 @@ Official JavaScript/TypeScript SDK for the [INRENT](https://inrent.ai) API — o
 - Key, usage and request-log management
 - Typed `InrentError` with `status`, `code` and `requestId`
 - Retries with exponential backoff for 408/409/429/5xx and connection errors (honours `Retry-After`), per-request timeouts and abort signals
-- Response metadata on every result: `result._meta.requestId`, `provider`, `model`, `fallbacks`, `costUsd`
+- Response metadata on every result: `result._meta.requestId`, `provider`, `model`, `fallbacks`, `costInr`
 
 ```bash
 npm install @inrent/sdk
@@ -23,7 +23,7 @@ const completion = await client.chat.completions.create({
   messages: [{ role: "user", content: "Hello" }],
   inrent: { route: "lowest_latency", fallback_models: ["openai/gpt-4o-mini"] },
 });
-console.log(completion.choices[0]?.message.content, completion._meta.requestId, completion._meta.costUsd);
+console.log(completion.choices[0]?.message.content, completion._meta.requestId, completion._meta.costInr);
 
 // Streaming
 const stream = await client.chat.completions.create({ model: "inrent/auto", messages: [{ role: "user", content: "Write a haiku" }], stream: true });

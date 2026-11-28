@@ -23,7 +23,7 @@ description: Receive signed events for requests, credits, payments and provider 
   "type": "credit.low",
   "created": 1791000000,
   "organization_id": "…",
-  "data": { "balance_usd": "0.850000", "threshold_usd": "1.000000" }
+  "data": { "balance_inr": "0.850000", "threshold_inr": "1.000000" }
 }
 ```
 

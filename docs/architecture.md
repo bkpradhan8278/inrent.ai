@@ -46,7 +46,7 @@ packages/sdk, cli       client tooling (published separately)
 
 ## Billing consistency
 
-- Integer nano-USD everywhere (1 USD = 10⁹ nano). Prices are USD per 1M tokens (`Decimal`), converted exactly to pico-USD per token. Charges round **up** to the nano.
+- Integer nano-rupees everywhere (₹1 = 10⁹ nano); the account currency is INR. Catalog prices are provider list prices in USD per 1M tokens (`Decimal`), converted to rupees at the platform rate (`PlatformSetting` "fx.usd_inr", Admin → Billing) and then exactly to pico-rupees per token. Charges round **up** to the nano.
 - Balance updates use `UPDATE … RETURNING` on the balance row, which serializes concurrent writers. The ledger's unique `idempotencyKey` prevents double application.
 - Payment webhooks are verified, deduplicated by provider event ID in the same transaction as the credit grant, and grants are idempotent per payment.
 

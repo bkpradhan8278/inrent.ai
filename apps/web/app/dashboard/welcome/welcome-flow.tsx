@@ -86,7 +86,7 @@ export function WelcomeFlow({ name, projectId, projectName, canCreateKey, hasKey
                 className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-end"
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  const data = await run(() => createApiKeyAction({ name: keyName, projectId, environment: "DEVELOPMENT", permissions: ["inference", "usage:read", "logs:read"], allowedModels: "", spendLimitUsd: "", rpmLimit: "", tpmLimit: "", expiresAt: "" }), { refresh: false });
+                  const data = await run(() => createApiKeyAction({ name: keyName, projectId, environment: "DEVELOPMENT", permissions: ["inference", "usage:read", "logs:read"], allowedModels: "", spendLimitInr: "", rpmLimit: "", tpmLimit: "", expiresAt: "" }), { refresh: false });
                   if (data) setSecret(data.secret);
                 }}
               >

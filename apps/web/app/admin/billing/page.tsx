@@ -1,22 +1,25 @@
 import type { Metadata } from "next";
 import { prisma } from "@inrent/db";
+import { getUsdInrRate } from "@inrent/services";
 import { configuredPaymentProviders } from "@inrent/services/payments";
 import { PageHeader, Section, StatusPill } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { usd } from "@/lib/dashboard";
+import { rupees } from "@/lib/dashboard";
 import { formatDateTime } from "@/lib/format";
 import { requireAdmin } from "@/lib/session";
+import { FxRateForm } from "./fx-rate";
 
 export const metadata: Metadata = { title: "Billing" };
 
 export default async function AdminBilling() {
-  await requireAdmin("billing:read");
-  const [payments, adjustments, events, liability] = await Promise.all([
+  const admin = await requireAdmin("billing:read");
+  const [payments, adjustments, events, liability, fxRate] = await Promise.all([
     prisma.payment.findMany({ orderBy: { createdAt: "desc" }, take: 50, include: { organization: { select: { name: true } } } }),
     prisma.creditTransaction.findMany({ where: { type: { in: ["ADJUSTMENT", "REFUND", "PROMO"] } }, orderBy: { createdAt: "desc" }, take: 30, include: { organization: { select: { name: true } } } }),
     prisma.paymentEvent.findMany({ orderBy: { processedAt: "desc" }, take: 20 }),
     prisma.creditBalance.aggregate({ _sum: { balanceNano: true } }),
+    getUsdInrRate(),
   ]);
   const providers = configuredPaymentProviders();
   return (
@@ -26,10 +29,15 @@ export default async function AdminBilling() {
         description="Payments, webhook events and manual ledger entries. To refund a card payment, issue it in the payment provider and record a matching REFUND or negative ADJUSTMENT on the organization."
         badge={providers.length ? <Badge variant="success">{providers.join(" · ")}</Badge> : <Badge variant="amber">No payment provider configured</Badge>}
       />
-      <div className="mb-6 panel rounded-xl p-5">
-        <div className="text-[13px] text-fg-subtle">Outstanding prepaid credit (all organizations)</div>
-        <div className="mt-1 font-display text-3xl font-semibold text-fg">${usd(liability._sum.balanceNano ?? 0n)}</div>
-        <p className="mt-1 text-[12.5px] text-fg-muted">Customer credit liability, including promotional and demo credit.</p>
+      <div className="mb-6 grid gap-4 lg:grid-cols-2">
+        <div className="panel rounded-xl p-5">
+          <div className="text-[13px] text-fg-subtle">Outstanding prepaid credit (all organizations)</div>
+          <div className="mt-1 font-display text-3xl font-semibold text-fg">₹{rupees(liability._sum.balanceNano ?? 0n)}</div>
+          <p className="mt-1 text-[12.5px] text-fg-muted">Customer credit liability, including promotional and demo credit.</p>
+        </div>
+        <div className="panel rounded-xl p-5">
+          <FxRateForm rate={fxRate} canWrite={admin.can("pricing:write")} />
+        </div>
       </div>
       <Section title="Payments" contentClassName="p-0">
         {payments.length ? (
@@ -57,7 +65,7 @@ export default async function AdminBilling() {
                   <TD className="text-right font-mono tabular-nums">
                     {(p.amountCents / 100).toFixed(2)} {p.currency.toUpperCase()}
                   </TD>
-                  <TD className="text-right font-mono tabular-nums text-fg">${usd(p.creditsNano)}</TD>
+                  <TD className="text-right font-mono tabular-nums text-fg">₹{rupees(p.creditsNano)}</TD>
                   <TD title={p.failureReason ?? undefined}>
                     <StatusPill status={p.status} />
                   </TD>
@@ -80,7 +88,7 @@ export default async function AdminBilling() {
                   <span className="text-fg">{t.organization.name}</span>
                   <span className="min-w-0 flex-1 truncate text-fg-subtle">{t.description}</span>
                   <span className="font-mono text-fg">
-                    {t.amountNano >= 0n ? "+" : "−"}${usd(t.amountNano < 0n ? -t.amountNano : t.amountNano)}
+                    {t.amountNano >= 0n ? "+" : "−"}₹{rupees(t.amountNano < 0n ? -t.amountNano : t.amountNano)}
                   </span>
                 </li>
               ))}

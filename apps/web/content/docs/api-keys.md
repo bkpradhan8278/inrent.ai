@@ -11,7 +11,7 @@ description: Create, scope, limit, rotate and revoke keys.
 - **Environment.** Development, staging or production, reflected in the prefix (`sk-inrent-dev-`, `-stg-`, `-prod-`).
 - **Permissions.** `inference` by default. Management permissions are `keys:read`, `keys:write`, `usage:read` and `logs:read`. Cloud VPS permissions are `compute:read` and `compute:write`; Cloud VPS requests act as the person who created the key (see [Cloud VPS keys](#cloud-vps-keys)).
 - **Model allowlist.** Optional. Restricts which models the key can call.
-- **Spend limit.** Optional lifetime cap in USD on the key's AI requests. It does not cover Cloud VPS, so a key with a spend limit cannot order servers, resize them or turn on backups (see [Cloud VPS keys](#cloud-vps-keys)).
+- **Spend limit.** Optional lifetime cap in rupees on the key's AI requests. It does not cover Cloud VPS, so a key with a spend limit cannot order servers, resize them or turn on backups (see [Cloud VPS keys](#cloud-vps-keys)).
 - **Rate limits.** Optional requests and tokens per minute, below your plan's limits.
 - **Expiration.** Optional.
 
@@ -35,7 +35,7 @@ Keys with management permissions can automate key lifecycle:
 curl {{API_BASE_URL}}/keys \
   -H "Authorization: Bearer $INRENT_ADMIN_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"name":"ci-runner","environment":"staging","permissions":["inference"],"spend_limit_usd":"25"}'
+  -d '{"name":"ci-runner","environment":"staging","permissions":["inference"],"spend_limit_inr":"25"}'
 ```
 
 ```bash tab="List"

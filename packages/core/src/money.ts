@@ -1,11 +1,17 @@
 /**
- * Money is represented as BigInt nano-USD (1 USD = 1e9 nano) everywhere money moves.
- * Catalog prices are decimal strings (USD per 1M tokens) and are converted with exact
- * integer arithmetic — never floating point.
+ * The account currency is the Indian rupee. Money is represented as BigInt nano-rupees
+ * (₹1 = 1e9 nano) everywhere money moves: wallets, ledgers, limits and request charges.
+ * Minor-unit columns (named "...Cents", e.g. VpsPlan.priceMonthlyCents) hold paise (₹1 = 100).
+ *
+ * AI catalog prices are provider list prices in US dollars per 1M tokens (decimal strings). They
+ * are converted to rupees with the platform USD→INR rate (setting "fx.usd_inr") before a request
+ * is priced — see convertDecimal. All arithmetic is exact integer math, never floating point.
  */
 
-export const NANO_PER_USD = 1_000_000_000n;
-export const NANO_PER_CENT = 10_000_000n;
+export const CURRENCY = "INR";
+export const CURRENCY_SYMBOL = "₹";
+export const NANO_PER_RUPEE = 1_000_000_000n;
+export const NANO_PER_PAISA = 10_000_000n;
 
 const DECIMAL_RE = /^-?\d+(\.\d+)?$/;
 
@@ -37,16 +43,18 @@ function numberToPlainString(n: number): string {
   return n.toFixed(12).replace(/0+$/, "").replace(/\.$/, "");
 }
 
-export function usdToNano(usd: string | number): bigint {
-  return parseDecimalScaled(usd, 9);
+/** "12.5" rupees → nano-rupees. */
+export function rupeesToNano(rupees: string | number): bigint {
+  return parseDecimalScaled(rupees, 9);
 }
 
-export function centsToNano(cents: number | bigint): bigint {
-  return BigInt(cents) * NANO_PER_CENT;
+/** Paise (minor units) → nano-rupees. */
+export function paiseToNano(paise: number | bigint): bigint {
+  return BigInt(paise) * NANO_PER_PAISA;
 }
 
-/** Converts nano-USD to a fixed decimal USD string, rounding half away from zero. */
-export function nanoToUsdString(nano: bigint, decimals = 2): string {
+/** Converts nano-rupees to a fixed decimal rupee string ("12.34"), rounding half away from zero. */
+export function nanoToDecimalString(nano: bigint, decimals = 2): string {
   const negative = nano < 0n;
   const abs = negative ? -nano : nano;
   const scale = 10n ** BigInt(9 - decimals);
@@ -59,16 +67,32 @@ export function nanoToUsdString(nano: bigint, decimals = 2): string {
   return negative && rounded !== 0n ? `-${body}` : body;
 }
 
-/** Human formatting: "$12.34", small amounts keep more precision ("$0.000412"). */
-export function formatUsd(nano: bigint, opts: { precise?: boolean } = {}): string {
+/** Indian digit grouping: "1234567" → "12,34,567". */
+export function groupIndian(whole: string): string {
+  if (whole.length <= 3) return whole;
+  const head = whole.slice(0, -3);
+  return `${head.replace(/\B(?=(\d{2})+(?!\d))/g, ",")},${whole.slice(-3)}`;
+}
+
+/** Human formatting: "₹1,23,456.78"; amounts under one paisa keep more precision ("₹0.000412"). */
+export function formatMoney(nano: bigint, opts: { precise?: boolean } = {}): string {
   const abs = nano < 0n ? -nano : nano;
   let decimals = 2;
-  if (opts.precise || (abs > 0n && abs < 10_000_000n)) decimals = 6;
-  const s = nanoToUsdString(nano, decimals);
+  if (opts.precise || (abs > 0n && abs < NANO_PER_PAISA)) decimals = 6;
+  const s = nanoToDecimalString(nano, decimals);
   const [whole, frac] = s.replace("-", "").split(".");
-  const grouped = (whole ?? "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   const sign = s.startsWith("-") ? "-" : "";
-  return `${sign}$${grouped}${frac !== undefined ? `.${frac}` : ""}`;
+  return `${sign}${CURRENCY_SYMBOL}${groupIndian(whole ?? "0")}${frac !== undefined ? `.${frac}` : ""}`;
+}
+
+/** Paise → "₹529" or "₹1,049.50" (whole rupees drop the ".00"). Null → "—". */
+export function formatPaise(paise: number | null | undefined): string {
+  if (paise === null || paise === undefined) return "—";
+  const negative = paise < 0;
+  const abs = Math.abs(Math.round(paise));
+  const whole = groupIndian(String(Math.floor(abs / 100)));
+  const frac = abs % 100;
+  return `${negative ? "-" : ""}${CURRENCY_SYMBOL}${whole}${frac ? `.${String(frac).padStart(2, "0")}` : ""}`;
 }
 
 /** Ceil division for non-negative bigints. */
@@ -86,7 +110,24 @@ export function minBigInt(...values: bigint[]): bigint {
   return values.reduce((m, v) => (v < m ? v : m));
 }
 
-/** Formats a price expressed in USD per 1M tokens for display, e.g. "$0.15". Exact — no float rounding. */
+/**
+ * Multiplies a non-negative decimal string by a positive decimal rate and rounds UP to `scale`
+ * fractional digits, exactly. Turns a USD catalog price into rupees:
+ * convertDecimal("0.15", "90", 6) === "13.5". Rounding up means a converted price never charges
+ * less than the provider cost.
+ */
+export function convertDecimal(value: string, rate: string, scale: number): string {
+  const v = parseDecimalScaled(value, 12);
+  const r = parseDecimalScaled(rate, 6);
+  if (r <= 0n) throw new Error("Conversion rate must be positive");
+  if (v < 0n) throw new Error("Cannot convert a negative price");
+  const scaled = ceilDiv(v * r, 10n ** BigInt(18 - scale)); // v·r is scaled by 10^18
+  const base = 10n ** BigInt(scale);
+  const frac = (scaled % base).toString().padStart(scale, "0").replace(/0+$/, "");
+  return frac ? `${scaled / base}.${frac}` : `${scaled / base}`;
+}
+
+/** Formats a price per 1M tokens (already in rupees) for display, e.g. "₹13.5". Exact — no float rounding. */
 export function formatPerMillion(price: string | null | undefined): string | null {
   if (price === null || price === undefined) return null;
   const str = String(price).trim();
@@ -94,5 +135,5 @@ export function formatPerMillion(price: string | null | undefined): string | nul
   const [whole = "0", frac = ""] = str.split(".");
   const trimmed = frac.replace(/0+$/, "");
   const wholeNorm = whole.replace(/^(-?)0+(?=\d)/, "$1");
-  return trimmed ? `$${wholeNorm}.${trimmed}` : `$${wholeNorm}`;
+  return trimmed ? `${CURRENCY_SYMBOL}${groupIndian(wholeNorm)}.${trimmed}` : `${CURRENCY_SYMBOL}${groupIndian(wholeNorm)}`;
 }

@@ -217,7 +217,7 @@ const int = { type: "integer" } as const;
 const bool = { type: "boolean" } as const;
 const dateTime = { type: "string", format: "date-time" } as const;
 const uuid = { type: "string", format: "uuid" } as const;
-const usdAmount = (description: string) => ({ type: ["string", "null"], description }) as const;
+const inrAmount = (description: string) => ({ type: ["string", "null"], description }) as const;
 /** A closed object: the gateway always returns every listed field (values may be null) and nothing else. */
 const obj = <P extends Record<string, unknown>>(properties: P) => ({ type: "object", required: Object.keys(properties), additionalProperties: false, properties }) as const;
 /** The { data: … } envelope, plus optional siblings such as warning. */
@@ -243,10 +243,10 @@ const serverFields = {
   firewall_enabled: bool,
   backups_enabled: bool,
   price: obj({
-    currency: { const: "USD" },
-    monthly_usd: usdAmount("Monthly price including backups"),
-    hourly_usd: usdAmount("Hourly rate charged to the wallet"),
-    plan_monthly_usd: usdAmount("Plan price fixed at order time"),
+    currency: { const: "INR" },
+    monthly_inr: inrAmount("Monthly price including backups"),
+    hourly_inr: inrAmount("Hourly rate charged to the wallet"),
+    plan_monthly_inr: inrAmount("Plan price fixed at order time"),
   }),
   suspended_reason: nullableStr,
   last_error: nullableStr,
@@ -285,7 +285,7 @@ const computeSchemas = {
     bandwidth_gb: int,
     description: { type: "string", description: "Short description; may be empty" },
     on_sale: { type: "boolean", description: "False when the plan has no price yet and cannot be ordered" },
-    price: obj({ currency: { const: "USD" }, monthly_usd: usdAmount("null when not on sale"), hourly_usd: usdAmount("null when not on sale") }),
+    price: obj({ currency: { const: "INR" }, monthly_inr: inrAmount("null when not on sale"), hourly_inr: inrAmount("null when not on sale") }),
   }),
   Server: obj(serverFields),
   ServerOperation: obj({
@@ -314,7 +314,7 @@ const computeSchemas = {
     memory_mb: int,
     disk_gb: int,
     bandwidth_gb: int,
-    price: obj({ currency: { const: "USD" }, monthly_usd: str, hourly_usd: str }),
+    price: obj({ currency: { const: "INR" }, monthly_inr: str, hourly_inr: str }),
   }),
   SshKey: obj({
     id: uuid,
@@ -354,7 +354,7 @@ const computeSchemas = {
   ),
   FirewallResponse: wrapped(obj({ enabled: bool, rules: { type: "array", items: ref("FirewallRule") } })),
   SnapshotAcceptedResponse: wrapped(obj({ id: uuid, kind: { type: "string", enum: ["snapshot", "backup"] }, status: { const: "creating" } })),
-  BackupsResponse: wrapped(obj({ enabled: bool, price: obj({ currency: { const: "USD" }, monthly_usd: usdAmount("New monthly price of the server") }) })),
+  BackupsResponse: wrapped(obj({ enabled: bool, price: obj({ currency: { const: "INR" }, monthly_inr: inrAmount("New monthly price of the server") }) })),
   StatusResponse: wrapped(obj({ id: uuid, status: { type: "string", enum: ["deleting", "restoring"] } })),
   SshKeyCreatedResponse: wrapped(obj({ id: uuid, name: str, fingerprint: str })),
   SshKeyDeletedResponse: wrapped(obj({ id: uuid, deleted: { const: true } })),
@@ -517,7 +517,7 @@ export const OPENAPI_SPEC = {
         tags: ["Management"],
         operationId: "createKey",
         summary: "Create an API key (keys:write)",
-        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["name"], properties: { name: { type: "string" }, environment: { type: "string", enum: ["development", "staging", "production"] }, project_id: { type: "string", format: "uuid" }, permissions: { type: "array", items: { type: "string", enum: ["inference", "keys:read", "keys:write", "usage:read", "logs:read"] }, description: "compute:read and compute:write cannot be granted here: create Cloud VPS keys in the console" }, allowed_models: { type: "array", items: { type: "string" } }, spend_limit_usd: { type: "string" }, rpm_limit: { type: "integer" }, expires_at: { type: "string", format: "date-time" } } } } } },
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["name"], properties: { name: { type: "string" }, environment: { type: "string", enum: ["development", "staging", "production"] }, project_id: { type: "string", format: "uuid" }, permissions: { type: "array", items: { type: "string", enum: ["inference", "keys:read", "keys:write", "usage:read", "logs:read"] }, description: "compute:read and compute:write cannot be granted here: create Cloud VPS keys in the console" }, allowed_models: { type: "array", items: { type: "string" } }, spend_limit_inr: { type: "string" }, rpm_limit: { type: "integer" }, expires_at: { type: "string", format: "date-time" } } } } } },
         responses: { "201": { description: "Created — the secret is returned once" }, "403": errorResponses["403"] },
       },
     },

@@ -38,7 +38,7 @@ function harness(opts: { stdin?: string; interactive?: boolean; answers?: string
 }
 
 const json = (v: unknown, status = 200, headers: Record<string, string> = {}) => () => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json", ...headers } });
-const currentKey = { data: { id: "k1", name: "laptop", prefix: "sk-inrent-dev-aaa", environment: "development", organization_id: "o1", project: { id: "p1", name: "Default" }, permissions: ["inference"], limits: { spend_limit_usd: null, rpm: 60, tpm: 100000 }, usage: { spent_usd: "0.000000" }, balance_usd: "12.500000", expires_at: null } };
+const currentKey = { data: { id: "k1", name: "laptop", prefix: "sk-inrent-dev-aaa", environment: "development", organization_id: "o1", project: { id: "p1", name: "Default" }, permissions: ["inference"], limits: { spend_limit_inr: null, rpm: 60, tpm: 100000 }, usage: { spent_inr: "0.000000" }, balance_inr: "12.500000", expires_at: null } };
 
 describe("config", () => {
   it("uses owner-only POSIX file mode and resolves precedence", () => {

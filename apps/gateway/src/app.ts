@@ -53,7 +53,7 @@ export function createApp(deps: GatewayDeps) {
         "x-inrent-model",
         "x-inrent-fallbacks",
         "x-inrent-billing-mode",
-        "x-inrent-cost-usd",
+        "x-inrent-cost-inr",
         "x-ratelimit-limit-requests",
         "x-ratelimit-remaining-requests",
         "x-ratelimit-reset-requests",

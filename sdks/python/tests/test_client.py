@@ -33,7 +33,7 @@ def test_chat_completion_with_meta():
         seen["url"] = str(request.url)
         seen["auth"] = request.headers["authorization"]
         seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json=COMPLETION, headers={"x-request-id": "req_abc", "x-inrent-provider": "mock", "x-inrent-fallbacks": "1", "x-inrent-cost-usd": "0.000004"})
+        return httpx.Response(200, json=COMPLETION, headers={"x-request-id": "req_abc", "x-inrent-provider": "mock", "x-inrent-fallbacks": "1", "x-inrent-cost-inr": "0.000004"})
 
     client = make(handler)
     r = client.chat.completions.create(model="inrent/auto", messages=[{"role": "user", "content": "hi"}], inrent={"route": "lowest_cost"})

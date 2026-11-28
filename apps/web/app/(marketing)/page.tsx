@@ -246,7 +246,7 @@ export default async function HomePage() {
       <section className="container-page grid gap-12 py-24 lg:grid-cols-[0.85fr_1.15fr] lg:items-center">
         <SectionHeading
           eyebrow="Observability"
-          title="See every request. Understand every dollar."
+          title="See every request. Understand every rupee."
           description="Usage by model, provider, project and key. Latency and time-to-first-token. Errors with what happened, why and how to fix it. Export anything as CSV or JSON."
         />
         <Reveal>

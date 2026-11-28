@@ -143,6 +143,15 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       body: `${inst.image.name} on ${inst.ips[0]?.address ?? "a private address"}. Billing started now.${driver.simulated ? " (Simulated server — no real machine.)" : ""}`,
       link: `/dashboard/vps/${inst.id}`,
       dedupeKey: `vps-ready:${inst.id}:${job.id}`,
+      email: {
+        audience: "admins",
+        subject: `Your server ${inst.name} is ready`,
+        lines: [
+          ...(inst.ips[0]?.address ? [`Connect: ssh root@${inst.ips[0].address}`] : []),
+          "Log in as root with the root password shown when the server was created, or with your SSH key. You can also open the browser console from the server page.",
+        ],
+        actionLabel: "Open server",
+      },
     });
     return { ref, simulated: driver.simulated };
   },
@@ -182,6 +191,15 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       );
     await driver.setPassword(inst.driverRef, "root", takePassword(job));
     await scrub(job);
+    await notify({
+      organizationId: inst.organizationId,
+      type: "vps.password_reset",
+      title: `Root password of ${inst.name} was reset`,
+      body: "The root password of this server was changed from the INRENT console. The new password was shown once to the person who reset it.",
+      link: `/dashboard/vps/${inst.id}`,
+      dedupeKey: `vps-password:${inst.id}:${job.id}`,
+      email: { audience: "admins", actionLabel: "Open server", note: "If nobody on your team did this, reset the password again and review who has access to the workspace." },
+    });
     return { user: "root", simulated: driver.simulated };
   },
 
@@ -190,6 +208,17 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     if (inst.status === "SUSPENDED" || inst.deletedAt) return { skipped: true };
     if (inst.driverRef && inst.status === "RUNNING") await driver.stopVm(inst.driverRef, true);
     await setStatus(inst, "SUSPENDED", { suspendedReason: String(job.payload.reason ?? "admin") });
+    if (String(job.payload.reason ?? "admin") !== "billing") {
+      await notify({
+        organizationId: inst.organizationId,
+        type: "vps.suspended",
+        title: `${inst.name} was suspended by INRENT`,
+        body: "The server was powered off by INRENT staff. Its disk is kept. Contact support to find out why and to get it running again.",
+        link: `/dashboard/vps/${inst.id}`,
+        dedupeKey: `vps-suspended-admin:${inst.id}:${job.id}`,
+        email: { audience: "admins", actionLabel: "Contact support" },
+      });
+    }
     return { status: "SUSPENDED" };
   },
 
@@ -198,6 +227,15 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     if (inst.status !== "SUSPENDED") return { skipped: true };
     if (inst.driverRef) await driver.startVm(inst.driverRef);
     await setStatus(inst, "RUNNING", { suspendedReason: null });
+    await notify({
+      organizationId: inst.organizationId,
+      type: "vps.resumed",
+      title: `${inst.name} is running again`,
+      body: "The server was suspended and has been started again. Hourly billing resumed.",
+      link: `/dashboard/vps/${inst.id}`,
+      dedupeKey: `vps-resumed:${inst.id}:${job.id}`,
+      email: { audience: "billing", actionLabel: "Open server" },
+    });
     return { status: "RUNNING" };
   },
 
@@ -231,6 +269,15 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         data: { status: "DELETED", deletedAt: new Date() },
       }),
     ]);
+    await notify({
+      organizationId: inst.organizationId,
+      type: "vps.deleted",
+      title: `${inst.name} was deleted`,
+      body: "The server, its disk, snapshots and backups were removed and billing for it has stopped. Its IP address is released.",
+      link: "/dashboard/vps",
+      dedupeKey: `vps-deleted:${inst.id}`,
+      email: { audience: "admins", actionLabel: "View servers" },
+    });
     return { deleted: true };
   },
 
@@ -356,6 +403,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       body: "Provisioning failed and nothing was charged. Delete it and try again, or contact support.",
       link: `/dashboard/vps/${inst.id}`,
       dedupeKey: `vps-failed:${inst.id}`,
+      email: { audience: "admins", actionLabel: "Open server" },
     });
     return;
   }

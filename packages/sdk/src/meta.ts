@@ -10,8 +10,8 @@ export interface ResponseMeta {
   fallbacks: number | null;
   /** `platform` (INRENT credits) or `byok` (your provider key). */
   billingMode: string | null;
-  /** Amount charged, in USD, as a decimal string. */
-  costUsd: string | null;
+  /** Amount charged, in Indian rupees, as a decimal string. */
+  costInr: string | null;
   rateLimit: { limitRequests: number | null; remainingRequests: number | null; resetRequests: string | null };
   status: number;
 }
@@ -26,7 +26,7 @@ export function metaFromHeaders(headers: Headers, status: number): ResponseMeta 
     model: headers.get("x-inrent-model"),
     fallbacks: num(headers.get("x-inrent-fallbacks")),
     billingMode: headers.get("x-inrent-billing-mode"),
-    costUsd: headers.get("x-inrent-cost-usd"),
+    costInr: headers.get("x-inrent-cost-inr"),
     rateLimit: {
       limitRequests: num(headers.get("x-ratelimit-limit-requests")),
       remainingRequests: num(headers.get("x-ratelimit-remaining-requests")),

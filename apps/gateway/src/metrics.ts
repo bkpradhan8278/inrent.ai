@@ -27,8 +27,8 @@ export function createMetrics() {
   const tokens = new Counter({ name: "inrent_tokens_total", help: "Tokens processed", labelNames: ["type", "provider"] as const, registers: [registry] });
   const providerErrors = new Counter({ name: "inrent_provider_errors_total", help: "Upstream provider failures", labelNames: ["provider", "code"] as const, registers: [registry] });
   const fallbacks = new Counter({ name: "inrent_fallbacks_total", help: "Requests that fell back to another provider", labelNames: ["from", "to"] as const, registers: [registry] });
-  const revenue = new Counter({ name: "inrent_revenue_nano_usd_total", help: "Customer charges (nano-USD)", labelNames: ["provider"] as const, registers: [registry] });
-  const providerCost = new Counter({ name: "inrent_provider_cost_nano_usd_total", help: "Provider cost (nano-USD)", labelNames: ["provider"] as const, registers: [registry] });
+  const revenue = new Counter({ name: "inrent_revenue_nano_inr_total", help: "Customer charges (nano-rupees)", labelNames: ["provider"] as const, registers: [registry] });
+  const providerCost = new Counter({ name: "inrent_provider_cost_nano_inr_total", help: "Provider cost (nano-rupees, at the USD→INR rate when charged)", labelNames: ["provider"] as const, registers: [registry] });
   const rateLimited = new Counter({ name: "inrent_rate_limited_total", help: "Requests rejected by rate limits", labelNames: ["scope"] as const, registers: [registry] });
   const authFailures = new Counter({ name: "inrent_auth_failures_total", help: "Authentication failures", labelNames: ["reason"] as const, registers: [registry] });
   return { registry, requests, latency, ttft, tokens, providerErrors, fallbacks, revenue, providerCost, rateLimited, authFailures };

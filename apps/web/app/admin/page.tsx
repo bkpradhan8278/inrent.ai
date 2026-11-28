@@ -1,13 +1,13 @@
 import { AlertTriangle, Building2, Coins, KeyRound, LifeBuoy, Percent, Server, TrendingUp, Users } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "@/components/ui/link";
-import { nanoToUsdString } from "@inrent/core";
+import { nanoToDecimalString } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { computeFinOpsAlerts, getRevenueAnalytics } from "@inrent/services";
 import { MetricAreaChart, type ChartPoint } from "@/components/dashboard/charts";
 import { PageHeader, Section, StatCard, StatusPill } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
-import { usd } from "@/lib/dashboard";
+import { rupees } from "@/lib/dashboard";
 import { formatCompact, formatNumber, formatRelative } from "@/lib/format";
 import { requireAdmin } from "@/lib/session";
 
@@ -31,7 +31,7 @@ export default async function AdminOverview() {
     admin.can("users:read") ? prisma.user.findMany({ where: { deletedAt: null }, orderBy: { createdAt: "desc" }, take: 6, select: { id: true, name: true, email: true, createdAt: true } }) : [],
   ]);
   const [users, orgs, keys, tickets, waitlist, suspended] = counts;
-  const points: ChartPoint[] = (revenue?.daily ?? []).map((d) => ({ date: d.date, requests: d.requests, errors: 0, tokens: 0, spendUsd: Number(nanoToUsdString(d.revenueNano, 6)), latencyMs: null }));
+  const points: ChartPoint[] = (revenue?.daily ?? []).map((d) => ({ date: d.date, requests: d.requests, errors: 0, tokens: 0, spendInr: Number(nanoToDecimalString(d.revenueNano, 6)), latencyMs: null }));
 
   return (
     <>
@@ -46,14 +46,14 @@ export default async function AdminOverview() {
       {revenue ? (
         <>
           <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <StatCard label="Usage revenue · 30d" value={`$${usd(revenue.revenueNano)}`} icon={Coins} tone="accent" hint={`${formatCompact(revenue.requests)} requests`} />
-            <StatCard label="Provider cost · 30d" value={`$${usd(revenue.providerCostNano)}`} icon={Server} />
-            <StatCard label="Gross margin" value={revenue.marginPct === null ? "—" : `${revenue.marginPct.toFixed(1)}%`} icon={Percent} hint={`$${usd(revenue.grossProfitNano)} gross profit`} />
-            <StatCard label="Credit purchases · 30d" value={`$${usd(revenue.gmvNano)}`} icon={TrendingUp} hint={`ARPU $${usd(revenue.arpuNano)}`} />
+            <StatCard label="Usage revenue · 30d" value={`₹${rupees(revenue.revenueNano)}`} icon={Coins} tone="accent" hint={`${formatCompact(revenue.requests)} requests`} />
+            <StatCard label="Provider cost · 30d" value={`₹${rupees(revenue.providerCostNano)}`} icon={Server} />
+            <StatCard label="Gross margin" value={revenue.marginPct === null ? "—" : `${revenue.marginPct.toFixed(1)}%`} icon={Percent} hint={`₹${rupees(revenue.grossProfitNano)} gross profit`} />
+            <StatCard label="Credit purchases · 30d" value={`₹${rupees(revenue.gmvNano)}`} icon={TrendingUp} hint={`ARPU ₹${rupees(revenue.arpuNano)}`} />
           </div>
           <div className="mt-6 grid gap-6 xl:grid-cols-3">
             <Section title="Usage revenue" description="Charged to customers per day (excludes demo data)" className="xl:col-span-2">
-              <MetricAreaChart data={points} metric="spendUsd" />
+              <MetricAreaChart data={points} metric="spendInr" />
             </Section>
             <Section title="FinOps alerts" contentClassName={alerts.length ? "p-0" : undefined} actions={<Link href="/admin/revenue" className="text-[13px] text-accent hover:underline">Revenue →</Link>}>
               {alerts.length ? (
@@ -69,7 +69,7 @@ export default async function AdminOverview() {
                   ))}
                 </ul>
               ) : (
-                <p className="text-sm text-fg-subtle">No alerts. Thresholds: FINOPS_PROVIDER_DAILY_SPEND_ALERT_USD, FINOPS_MIN_MARGIN_PCT.</p>
+                <p className="text-sm text-fg-subtle">No alerts. Thresholds: FINOPS_PROVIDER_DAILY_SPEND_ALERT_INR, FINOPS_MIN_MARGIN_PCT.</p>
               )}
             </Section>
           </div>

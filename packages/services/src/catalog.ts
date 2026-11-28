@@ -1,8 +1,9 @@
 import { prisma, type Prisma } from "@inrent/db";
-import { customerPricePerMTok, evaluateServing, type IntegrationMode, type ModelStatus, type VerificationStatus } from "@inrent/core";
+import { convertDecimal, customerPricePerMTok, evaluateServing, type IntegrationMode, type ModelStatus, type VerificationStatus } from "@inrent/core";
 import { envSecretResolver } from "@inrent/providers";
 import { getServerEnv } from "./env";
 import { isFeatureEnabled } from "./flags";
+import { cachedUsdInrRate, getUsdInrRate } from "./fx";
 
 const servingInclude = {
   endpoints: {
@@ -18,22 +19,29 @@ export type ServingEndpoint = ServingModel["endpoints"][number];
 
 /** Full catalog with endpoints, providers and active prices — consumed by the gateway (cached there). */
 export async function loadServingCatalog(): Promise<ServingModel[]> {
+  await getUsdInrRate(); // refresh the rate priceToConfig converts with
   return prisma.model.findMany({
     where: { status: { not: "DISABLED" }, verificationStatus: { not: "DISABLED" } },
     include: servingInclude,
   });
 }
 
-export function priceToConfig(price: ServingEndpoint["prices"][number] | undefined) {
+/**
+ * Active catalog price as the pricing engine's config, in rupees. Catalog prices are provider list
+ * prices in US dollars (ModelPrice.currency "USD"); they are converted at the platform USD→INR rate
+ * and rounded up (per-1M-token prices to 6 decimals, per-image and per-request prices to 9).
+ */
+export function priceToConfig(price: ServingEndpoint["prices"][number] | undefined, usdInrRate: string = cachedUsdInrRate()) {
   if (!price) return null;
-  const s = (d: Prisma.Decimal | null) => (d === null ? null : d.toString());
+  const rate = price.currency.toUpperCase() === "INR" ? "1" : usdInrRate;
+  const conv = (d: Prisma.Decimal | null, scale: number) => (d === null ? null : convertDecimal(d.toFixed(), rate, scale));
   return {
-    inputPerMTok: s(price.inputPerMTok),
-    outputPerMTok: s(price.outputPerMTok),
-    cachedInputPerMTok: s(price.cachedInputPerMTok),
-    reasoningPerMTok: s(price.reasoningPerMTok),
-    perImage: s(price.perImage),
-    perRequest: s(price.perRequest),
+    inputPerMTok: conv(price.inputPerMTok, 6),
+    outputPerMTok: conv(price.outputPerMTok, 6),
+    cachedInputPerMTok: conv(price.cachedInputPerMTok, 6),
+    reasoningPerMTok: conv(price.reasoningPerMTok, 6),
+    perImage: conv(price.perImage, 9),
+    perRequest: conv(price.perRequest, 9),
     platformMarkupPct: price.platformMarkupPct.toString(),
   };
 }
@@ -198,6 +206,7 @@ async function betaEnabled(): Promise<boolean> {
 
 export async function listPublicModels(): Promise<PublicModel[]> {
   const env = getServerEnv();
+  await getUsdInrRate();
   const models = await prisma.model.findMany({
     where: {
       isPublic: true,
@@ -214,6 +223,7 @@ export async function listPublicModels(): Promise<PublicModel[]> {
 
 export async function getPublicModel(slug: string): Promise<PublicModel | null> {
   const env = getServerEnv();
+  await getUsdInrRate();
   const model = await prisma.model.findUnique({ where: { slug }, include: servingInclude });
   if (!model || !model.isPublic || model.status === "DISABLED" || model.verificationStatus === "DISABLED") return null;
   if (model.isDevOnly && env.runtime === "production") return null;

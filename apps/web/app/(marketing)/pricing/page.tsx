@@ -47,7 +47,7 @@ export default async function PricingPage() {
         {plans.length ? (
           <div className="mt-14 grid gap-4 md:grid-cols-2 xl:grid-cols-5">
             {plans.map((p) => {
-              const price = p.contactSales ? "Custom" : p.priceMonthlyCents === 0 ? (p.isPayAsYouGo ? "Usage" : "$0") : p.priceMonthlyCents ? `$${(p.priceMonthlyCents / 100).toFixed(0)}` : "—";
+              const price = p.contactSales ? "Custom" : p.priceMonthlyCents === 0 ? (p.isPayAsYouGo ? "Usage" : "₹0") : p.priceMonthlyCents ? `₹${(p.priceMonthlyCents / 100).toLocaleString("en-IN")}` : "—";
               return (
                 <div key={p.id} className={cn("panel relative flex flex-col rounded-2xl p-6", p.highlighted && "border-accent/45 shadow-glow")}>
                   {p.highlighted ? <Badge variant="accent" className="absolute -top-2.5 left-6">Most popular</Badge> : null}
@@ -92,11 +92,11 @@ export default async function PricingPage() {
         <p className="mt-6 text-center text-xs text-fg-subtle">Limits shown are defaults per plan and can be raised on request. Subscriptions and invoicing for Pro and Team are on the roadmap; today all plans bill usage from prepaid credits.</p>
 
         <section className="mt-24 grid gap-10 lg:grid-cols-[0.8fr_1.2fr]">
-          <SectionHeading eyebrow="Credits" title="How credits work" description="Buy credits in any amount from $5. Every request is metered on the server and deducted from your balance — never estimated in the browser." />
+          <SectionHeading eyebrow="Credits" title="How credits work" description="Buy credits in any amount from ₹100. Every request is metered on the server and deducted from your balance — never estimated in the browser." />
           <div className="grid gap-3 sm:grid-cols-2">
             {[
-              ["Top up", "Choose $5, $10, $25, $50, $100 or a custom amount. Payments are processed by Stripe (Razorpay for India where enabled)."],
-              ["Metered per token", "Input, output and cached tokens are charged at the model's published rate. Costs are exact to a billionth of a dollar."],
+              ["Top up", "Choose ₹500, ₹1,000, ₹2,500, ₹5,000, ₹10,000 or a custom amount. Pay with UPI, cards or netbanking through Razorpay."],
+              ["Metered per token", "Input, output and cached tokens are charged at the model's published rate. Costs are exact to a billionth of a rupee."],
               ["Spend controls", "Organization caps, project budgets and key limits stop spending before it happens."],
               ["Auto-recharge (opt-in)", "Set a threshold and amount; we only charge your saved card when you have explicitly enabled it."],
             ].map(([t, d]) => (

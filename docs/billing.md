@@ -1,12 +1,12 @@
 # Billing
 
-INRENT uses **prepaid credits** denominated in USD. Platform-funded requests are charged per request at the model's published price. BYOK requests are billed by the customer's own provider, and INRENT charges only the optional `BYOK_FEE_PCT` (0 by default).
+INRENT uses **prepaid credits** denominated in Indian rupees (INR). Platform-funded requests are charged per request at the model's published price. BYOK requests are billed by the customer's own provider, and INRENT charges only the optional `BYOK_FEE_PCT` (0 by default).
 
 ## Units and arithmetic
 
-- Every amount is an integer number of **nano-USD** (`bigint`; 1 USD = 1,000,000,000).
-- Prices are stored as `Decimal` USD per 1M tokens (or per image or request). $X per 1M tokens is X × 10⁶ pico-USD per token, which is exact.
-- A request's charge is `Σ tokens × price × (1 + markup%) × provider costMultiplier`, computed in pico-USD and **rounded up** to the nano. Provider cost and margin are recorded alongside the charge on every `Request` row.
+- Every amount is an integer number of **nano-rupees** (`bigint`; ₹1 = 1,000,000,000). Minor-unit columns named `...Cents` hold paise.
+- Catalog prices are stored as `Decimal` USD per 1M tokens (or per image or request), exactly as providers list them (`ModelPrice.currency = "USD"`). `priceToConfig` converts them to rupees at the platform USD→INR rate (setting `fx.usd_inr`, default 90, edited in Admin → Billing), rounding up to 6 decimals (9 for per-image/per-request). ₹X per 1M tokens is X × 10⁶ pico-rupees per token, which is exact.
+- A request's charge is `Σ tokens × price × (1 + markup%) × provider costMultiplier`, computed in pico-rupees and **rounded up** to the nano. Provider cost and margin are recorded alongside the charge on every `Request` row.
 - No floating point is used anywhere on the money path (`packages/core/src/money.ts`, `pricing.ts`).
 
 ## Prices
@@ -34,9 +34,9 @@ Because pre-flight doesn't hold a reservation, many concurrent requests can push
 | Provider | Use                                          | Flow                                                                                                                                                       |
 | -------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Stripe   | Cards (global), saved card for auto-recharge | Checkout Session (redirect). Webhooks: `checkout.session.completed` / `async_payment_*` / `expired`, `payment_intent.*` (auto-recharge), `charge.refunded` |
-| Razorpay | India (UPI, cards, netbanking)               | Order + client checkout. Webhooks: `order.paid`, `payment.failed`, `refund.processed`. INR amount computed from `RAZORPAY_USD_INR_RATE`                    |
+| Razorpay | India (UPI, cards, netbanking)               | Order + client checkout. Webhooks: `order.paid`, `payment.failed`, `refund.processed`. Charged in INR one-for-one with credits (no conversion).                    |
 
-1. `startCreditPurchase` validates the amount ($5–$10,000), creates a `PENDING` `Payment` whose credit value is **fixed server-side**, and starts checkout. The client never decides how many credits it receives.
+1. `startCreditPurchase` validates the amount (₹100–₹5,00,000), creates a `PENDING` `Payment` whose credit value is **fixed server-side**, and starts checkout. The client never decides how many credits it receives.
 2. The provider calls `/api/webhooks/{stripe|razorpay}`. The signature is verified on the raw body.
 3. `applyPaymentEvent` deduplicates by `(provider, eventId)` in `PaymentEvent` **in the same transaction** as the ledger grant (idempotency key `payment:<paymentId>`). Duplicates, retries and out-of-order events can't double-credit. A paid amount that doesn't match the payment marks it failed instead of granting. **Full** refunds debit the ledger automatically. Partial refunds are reconciled by an admin adjustment.
 4. The success redirect only shows a message. Credits appear when the webhook is processed, never because the browser says so.

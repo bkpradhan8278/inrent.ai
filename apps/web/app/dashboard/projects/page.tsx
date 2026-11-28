@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { prisma } from "@inrent/db";
 import { currentPeriod } from "@inrent/services";
 import { PageHeader } from "@/components/dashboard/ui";
-import { usd } from "@/lib/dashboard";
+import { rupees, rupeesPlain } from "@/lib/dashboard";
 import { getWorkspace } from "@/lib/session";
 import { ProjectsManager, type ProjectRow } from "./projects-manager";
 
@@ -21,10 +21,10 @@ export default async function ProjectsPage() {
     slug: p.slug,
     description: p.description ?? "",
     isDefault: p.isDefault,
-    budgetUsd: p.monthlyBudgetNano !== null ? usd(p.monthlyBudgetNano) : "",
+    budgetInr: p.monthlyBudgetNano !== null ? rupeesPlain(p.monthlyBudgetNano) : "",
     allowedModels: p.allowedModels,
     keys: keyCounts.find((k) => k.projectId === p.id)?._count ?? 0,
-    monthSpendUsd: usd(spend.find((s) => s.scopeId === p.id)?.spentNano ?? 0n),
+    monthSpendInr: rupees(spend.find((s) => s.scopeId === p.id)?.spentNano ?? 0n),
     createdAt: p.createdAt.toISOString(),
   }));
   return (

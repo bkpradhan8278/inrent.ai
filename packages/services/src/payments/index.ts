@@ -1,5 +1,5 @@
 import { prisma, type PaymentProviderType } from "@inrent/db";
-import { centsToNano, formatUsd } from "@inrent/core";
+import { paiseToNano, formatMoney } from "@inrent/core";
 import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
 import { applyLedgerEntry, grantCredits } from "../billing";
@@ -15,9 +15,11 @@ import { PaymentProviderNotConfiguredError, type PaymentProvider, type PaymentWe
 export * from "./types";
 export { StripePaymentProvider, RazorpayPaymentProvider };
 
-export const CREDIT_PRESETS_USD = [5, 10, 25, 50, 100] as const;
-export const MIN_PURCHASE_CENTS = 500;
-export const MAX_PURCHASE_CENTS = 1_000_000;
+/** Top-up presets in rupees. Credits are rupees one-for-one: paying ₹1,000 adds ₹1,000 to the wallet. */
+export const CREDIT_PRESETS_INR = [500, 1000, 2500, 5000, 10000] as const;
+/** Purchase limits in paise: ₹100 to ₹5,00,000 per payment. */
+export const MIN_PURCHASE_PAISE = 10_000;
+export const MAX_PURCHASE_PAISE = 50_000_000;
 
 const providers = new Map<PaymentProviderType, PaymentProvider>();
 
@@ -58,23 +60,18 @@ export function getPaymentProvider(name: PaymentProviderType): PaymentProvider {
  * Starts a credit purchase. The amount is validated and the credit value fixed server-side
  * before the customer is sent to the payment provider; the client never decides credits.
  */
-export async function startCreditPurchase(userId: string, organizationId: string, input: { amountCents: number; provider?: PaymentProviderType }) {
+export async function startCreditPurchase(userId: string, organizationId: string, input: { amountPaise: number; provider?: PaymentProviderType }) {
   await requireOrgPermission(userId, organizationId, "billing:manage");
-  if (!Number.isInteger(input.amountCents) || input.amountCents < MIN_PURCHASE_CENTS || input.amountCents > MAX_PURCHASE_CENTS) {
-    throw new ValidationError("Choose an amount between $5 and $10,000.");
+  if (!Number.isInteger(input.amountPaise) || input.amountPaise < MIN_PURCHASE_PAISE || input.amountPaise > MAX_PURCHASE_PAISE) {
+    throw new ValidationError("Choose an amount between ₹100 and ₹5,00,000.");
   }
-  const providerName = input.provider ?? "STRIPE";
+  const providerName = input.provider ?? "RAZORPAY";
   const provider = getPaymentProvider(providerName);
   const org = await prisma.organization.findUniqueOrThrow({ where: { id: organizationId } });
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
-  // Razorpay settles in INR; credits are USD-denominated, so INR checkout needs a configured FX rate.
-  const currency = providerName === "RAZORPAY" ? "inr" : "usd";
-  let chargeAmount = input.amountCents;
-  if (currency === "inr") {
-    const rate = Number(process.env.RAZORPAY_USD_INR_RATE);
-    if (!Number.isFinite(rate) || rate <= 0) throw new PaymentProviderNotConfiguredError("RAZORPAY (RAZORPAY_USD_INR_RATE)");
-    chargeAmount = Math.round(input.amountCents * rate);
-  }
+  // The wallet is in rupees, so every provider is charged in INR and credits equal the amount paid.
+  const currency = "inr";
+  const chargeAmount = input.amountPaise;
   const payment = await prisma.payment.create({
     data: {
       organizationId,
@@ -82,7 +79,7 @@ export async function startCreditPurchase(userId: string, organizationId: string
       providerPaymentId: `pending:${crypto.randomUUID()}`,
       amountCents: chargeAmount,
       currency,
-      creditsNano: centsToNano(input.amountCents),
+      creditsNano: paiseToNano(input.amountPaise),
       status: "PENDING",
       createdById: userId,
     },
@@ -93,7 +90,7 @@ export async function startCreditPurchase(userId: string, organizationId: string
     organizationId,
     amountCents: chargeAmount,
     currency,
-    description: `${formatUsd(centsToNano(input.amountCents))} of INRENT credits`,
+    description: `${formatMoney(paiseToNano(input.amountPaise))} of INRENT credits`,
     customerEmail: org.billingEmail ?? user.email,
     customerRef: org.billingProvider === providerName ? org.billingCustomerRef : null,
     saveForAutoRecharge: provider.supportsAutoRecharge && org.autoRechargeEnabled,
@@ -104,7 +101,7 @@ export async function startCreditPurchase(userId: string, organizationId: string
   if (checkout.kind === "redirect" && checkout.customerRef && checkout.customerRef !== org.billingCustomerRef) {
     await prisma.organization.update({ where: { id: organizationId }, data: { billingCustomerRef: checkout.customerRef, billingProvider: providerName } });
   }
-  await recordAudit({ organizationId, actorType: "USER", actorId: userId, action: "billing.checkout_started", targetType: "payment", targetId: payment.id, metadata: { amountCents: input.amountCents, provider: providerName } });
+  await recordAudit({ organizationId, actorType: "USER", actorId: userId, action: "billing.checkout_started", targetType: "payment", targetId: payment.id, metadata: { amountPaise: input.amountPaise, provider: providerName } });
   return { paymentId: payment.id, checkout };
 }
 
@@ -150,7 +147,7 @@ export async function applyPaymentEvent(providerName: PaymentProviderType, event
           organizationId: current.organizationId,
           type: current.isAutoRecharge ? "AUTO_RECHARGE" : "PURCHASE",
           amountNano: current.creditsNano,
-          description: `${current.isAutoRecharge ? "Auto-recharge" : "Credit purchase"} — ${formatUsd(current.creditsNano)}`,
+          description: `${current.isAutoRecharge ? "Auto-recharge" : "Credit purchase"} — ${formatMoney(current.creditsNano)}`,
           idempotencyKey: `payment:${current.id}`,
           paymentId: current.id,
         },
@@ -186,7 +183,7 @@ export async function applyPaymentEvent(providerName: PaymentProviderType, event
         organizationId: fresh.organizationId,
         type,
         title: type === "payment.success" ? "Payment received" : "Payment failed",
-        body: type === "payment.success" ? `${formatUsd(fresh.creditsNano)} in credits were added.` : `Your payment could not be completed${fresh.failureReason ? `: ${fresh.failureReason}` : "."}`,
+        body: type === "payment.success" ? `${formatMoney(fresh.creditsNano)} in credits were added.` : `Your payment could not be completed${fresh.failureReason ? `: ${fresh.failureReason}` : "."}`,
         link: "/dashboard/billing",
         dedupeKey: `${type}:${fresh.id}`,
       }).catch(() => undefined);
@@ -213,14 +210,14 @@ export async function runAutoRecharge(organizationId: string): Promise<"charged"
   if (recent) return "skipped";
   const provider = getPaymentProvider(org.billingProvider as PaymentProviderType);
   if (!provider.chargeOffSession) return "skipped";
-  const amountCents = Number(org.autoRechargeAmountNano / 10_000_000n);
+  const amountCents = Number(org.autoRechargeAmountNano / 10_000_000n); // paise
   const payment = await prisma.payment.create({
     data: {
       organizationId,
       provider: org.billingProvider as PaymentProviderType,
       providerPaymentId: `pending:${crypto.randomUUID()}`,
       amountCents,
-      currency: "usd",
+      currency: "inr",
       creditsNano: org.autoRechargeAmountNano,
       status: "PENDING",
       isAutoRecharge: true,
@@ -230,7 +227,7 @@ export async function runAutoRecharge(organizationId: string): Promise<"charged"
     paymentId: payment.id,
     customerRef: org.billingCustomerRef,
     amountCents,
-    currency: "usd",
+    currency: "inr",
     description: "INRENT auto-recharge",
   });
   if (result.status === "failed") {

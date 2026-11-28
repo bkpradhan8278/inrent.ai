@@ -4,7 +4,7 @@ import { AdminSearch, Pager } from "@/components/admin/search";
 import { PageHeader } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { usd } from "@/lib/dashboard";
+import { rupees } from "@/lib/dashboard";
 import { formatDate } from "@/lib/format";
 import { requireAdmin } from "@/lib/session";
 import { NativeSelect } from "@/components/ui/input";
@@ -70,7 +70,7 @@ export default async function AdminOrgs({ searchParams }: { searchParams: Promis
                   </div>
                 </TD>
                 <TD>{o.plan?.name ?? "—"}</TD>
-                <TD className="text-right font-mono tabular-nums text-fg">${usd(o.creditBalance?.balanceNano ?? 0n)}</TD>
+                <TD className="text-right font-mono tabular-nums text-fg">₹{rupees(o.creditBalance?.balanceNano ?? 0n)}</TD>
                 <TD className="tabular-nums">{o._count.memberships}</TD>
                 <TD className="tabular-nums">{o._count.apiKeys}</TD>
                 <TD className="whitespace-nowrap text-[12.5px]">{formatDate(o.createdAt)}</TD>

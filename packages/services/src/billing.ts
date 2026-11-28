@@ -1,8 +1,9 @@
 import { Prisma, prisma, type CreditTransactionType, type TransactionClient } from "@inrent/db";
-import { formatUsd } from "@inrent/core";
+import { formatMoney } from "@inrent/core";
 import { recordAudit } from "./audit";
 import { requireAdminPermission, requireOrgPermission } from "./authz";
 import { ValidationError } from "./errors";
+import { notify } from "./notifications";
 
 /**
  * Credit ledger.
@@ -181,8 +182,29 @@ export async function adjustCredits(adminUserId: string, input: { organizationId
     action: "billing.credits_adjusted",
     targetType: "organization",
     targetId: input.organizationId,
-    metadata: { amount: formatUsd(input.amountNano), reason: input.reason, duplicate: result.duplicate },
+    metadata: { amount: formatMoney(input.amountNano), reason: input.reason, duplicate: result.duplicate },
   });
+  if (!result.duplicate) {
+    const amount = formatMoney(input.amountNano < 0n ? -input.amountNano : input.amountNano);
+    const type = input.type ?? "ADJUSTMENT";
+    const title =
+      input.amountNano < 0n
+        ? `${amount} was deducted from your wallet`
+        : type === "PROMO"
+          ? `You received ${amount} in promotional credit`
+          : type === "REFUND"
+            ? `${amount} was refunded to your wallet`
+            : `${amount} was added to your wallet`;
+    await notify({
+      organizationId: input.organizationId,
+      type: input.amountNano < 0n ? "credit.deducted" : "credit.added",
+      title,
+      body: `Reason: ${input.reason.trim()}. It is already in your balance and can be used for AI API requests and Cloud VPS servers.`,
+      link: "/dashboard/billing",
+      dedupeKey: `credit-adjust:${input.organizationId}:${input.idempotencyKey}`,
+      email: { audience: "billing", actionLabel: "View wallet" },
+    }).catch(() => undefined);
+  }
   return result;
 }
 

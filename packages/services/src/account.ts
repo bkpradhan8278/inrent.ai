@@ -1,5 +1,5 @@
 import { Prisma, prisma } from "@inrent/db";
-import { formatUsd, nanoToUsdString } from "@inrent/core";
+import { formatMoney, nanoToDecimalString } from "@inrent/core";
 import { recordAudit } from "./audit";
 import { requireOrgPermission } from "./authz";
 import { ValidationError } from "./errors";
@@ -37,7 +37,7 @@ export async function exportOrganizationData(userId: string, organizationId: str
       http_status: r.httpStatus,
       input_tokens: r.inputTokens,
       output_tokens: r.outputTokens,
-      cost_usd: nanoToUsdString(r.userChargeNano, 9),
+      cost_inr: nanoToDecimalString(r.userChargeNano, 9),
       latency_ms: r.latencyMs,
       api_key: r.apiKey?.displayPrefix ?? "",
       project: r.project.name,
@@ -56,7 +56,7 @@ export async function exportOrganizationData(userId: string, organizationId: str
       errors: u.errors,
       input_tokens: u.inputTokens.toString(),
       output_tokens: u.outputTokens.toString(),
-      cost_usd: nanoToUsdString(u.userChargeNano, 9),
+      cost_inr: nanoToDecimalString(u.userChargeNano, 9),
     }));
   } else if (kind === "billing") {
     const txns = await prisma.creditTransaction.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 50_000 });
@@ -64,8 +64,8 @@ export async function exportOrganizationData(userId: string, organizationId: str
       id: t.id,
       created_at: t.createdAt,
       type: t.type,
-      amount_usd: nanoToUsdString(t.amountNano, 9),
-      balance_after_usd: nanoToUsdString(t.balanceAfterNano, 9),
+      amount_inr: nanoToDecimalString(t.amountNano, 9),
+      balance_after_inr: nanoToDecimalString(t.balanceAfterNano, 9),
       description: t.description,
       request_id: t.requestId ?? "",
     }));
@@ -126,5 +126,5 @@ export async function deleteUserAccount(userId: string, confirmation: { email: s
 }
 
 export function describeBalance(nano: bigint): string {
-  return formatUsd(nano);
+  return formatMoney(nano);
 }

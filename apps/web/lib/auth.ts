@@ -6,7 +6,7 @@ import { prismaAdapter } from "better-auth/adapters/prisma";
 import { nextCookies } from "better-auth/next-js";
 import { emailOTP, genericOAuth, magicLink, phoneNumber } from "better-auth/plugins";
 import { prisma } from "@inrent/db";
-import { isFeatureEnabled, provisionPersonalWorkspace, recordAudit } from "@inrent/services";
+import { isFeatureEnabled, provisionPersonalWorkspace, recordAudit, sendPasswordChangedEmail, sendSignInAlert } from "@inrent/services";
 import { sendTemplateEmail } from "@inrent/services/email";
 import { consumeSignInCodeQuota, getSmsProvider, isAllowedSignInPhoneNumber, placeholderEmailForPhone, placeholderNameForPhone, sendSignInCodeSms } from "@inrent/services/sms";
 import { sendEmailOtp, sendWelcomeEmailOnce } from "@/lib/auth-emails";
@@ -117,6 +117,9 @@ export const auth = betterAuth({
         footer: "If you didn't request this, you can ignore this email — your password won't change.",
       });
     },
+    onPasswordReset: async ({ user }) => {
+      await sendPasswordChangedEmail(user);
+    },
   },
   emailVerification: {
     sendOnSignUp: true,
@@ -216,6 +219,7 @@ export const auth = betterAuth({
       create: {
         after: async (session) => {
           await recordAudit({ actorType: "USER", actorId: session.userId, action: "user.signed_in", targetType: "session", targetId: session.id });
+          await sendSignInAlert(session);
         },
       },
     },

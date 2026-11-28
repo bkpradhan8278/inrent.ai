@@ -358,15 +358,15 @@ export interface FinOpsAlert {
 /** Internal cost controls surfaced in the admin console and by the worker. */
 export async function computeFinOpsAlerts(): Promise<FinOpsAlert[]> {
   const alerts: FinOpsAlert[] = [];
-  const spendThresholdUsd = Number(process.env.FINOPS_PROVIDER_DAILY_SPEND_ALERT_USD ?? "500");
+  const spendThresholdInr = Number(process.env.FINOPS_PROVIDER_DAILY_SPEND_ALERT_INR ?? "45000");
   const minMarginPct = Number(process.env.FINOPS_MIN_MARGIN_PCT ?? "2");
 
   const spend = await prisma.$queryRaw<Array<{ provider: string | null; cost: bigint | null }>>`
     SELECT "providerSlug" AS provider, sum("providerCostNano")::bigint AS cost FROM "Request"
     WHERE "createdAt" >= now() - interval '1 day' AND NOT "isDemo" GROUP BY 1`;
   for (const s of spend) {
-    const usd = Number(s.cost ?? 0n) / 1e9;
-    if (usd > spendThresholdUsd) alerts.push({ kind: "provider_spend", severity: "warning", subject: s.provider ?? "unknown", message: `Provider spend in the last 24h is $${usd.toFixed(2)} (threshold $${spendThresholdUsd}).` });
+    const inr = Number(s.cost ?? 0n) / 1e9;
+    if (inr > spendThresholdInr) alerts.push({ kind: "provider_spend", severity: "warning", subject: s.provider ?? "unknown", message: `Provider spend in the last 24h is ₹${inr.toFixed(2)} (threshold ₹${spendThresholdInr}).` });
   }
 
   const margins = await prisma.$queryRaw<Array<{ model: string | null; revenue: bigint | null; cost: bigint | null }>>`

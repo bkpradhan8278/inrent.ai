@@ -57,7 +57,7 @@ describe("helpers", () => {
   });
 
   it("builds webhook events and backoff", () => {
-    const evt = buildWebhookEvent("credit.low", "org-1", { balance_usd: "1.00" }, new Date(1_700_000_000_000));
+    const evt = buildWebhookEvent("credit.low", "org-1", { balance_inr: "1.00" }, new Date(1_700_000_000_000));
     expect(evt.id).toMatch(/^evt_/);
     expect(evt.created).toBe(1_700_000_000);
     expect(webhookRetryDelayMs(1)).toBeLessThan(webhookRetryDelayMs(3));

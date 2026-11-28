@@ -1,4 +1,27 @@
-import { Prisma, prisma } from "@inrent/db";
+import { createHash } from "node:crypto";
+import { Prisma, prisma, type MemberRole } from "@inrent/db";
+import { dashboardUrl } from "./dashboardUrl";
+import { enqueueEmail } from "./queue";
+
+/**
+ * Who gets the email copy of a notification:
+ * - "admins": workspace owners and admins (servers, security, account changes)
+ * - "billing": owners, admins and billing members (money: payments, credits, low balance)
+ * - "user": only NotifyInput.userId (e.g. a sign-in alert)
+ */
+export type NotifyAudience = "admins" | "billing" | "user";
+
+export interface NotifyEmail {
+  audience: NotifyAudience;
+  /** Defaults to the notification title. */
+  subject?: string;
+  /** Extra paragraphs under the notification body. */
+  lines?: string[];
+  /** Button text; the button opens the notification's link. */
+  actionLabel?: string;
+  /** Small print at the end of the email. */
+  note?: string;
+}
 
 export interface NotifyInput {
   organizationId: string;
@@ -9,7 +32,14 @@ export interface NotifyInput {
   link?: string;
   /** Prevents duplicate notifications for the same underlying event. */
   dedupeKey?: string;
+  /** Also email it. Sent once per new notification: a deduplicated repeat sends nothing. */
+  email?: NotifyEmail;
 }
+
+const AUDIENCE_ROLES: Record<Exclude<NotifyAudience, "user">, MemberRole[]> = {
+  admins: ["OWNER", "ADMIN"],
+  billing: ["OWNER", "ADMIN", "BILLING"],
+};
 
 export async function notify(input: NotifyInput): Promise<boolean> {
   try {
@@ -24,10 +54,60 @@ export async function notify(input: NotifyInput): Promise<boolean> {
         dedupeKey: input.dedupeKey,
       },
     });
-    return true;
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return false;
     throw e;
+  }
+  if (input.email) {
+    // Best effort: an email problem must never fail the action that produced the notification.
+    await emailNotification(input, input.email).catch((err) => console.error(`Could not email notification "${input.type}": ${err instanceof Error ? err.message : String(err)}`));
+  }
+  return true;
+}
+
+/** "/dashboard/billing" or "/billing" → absolute console URL. */
+function linkUrl(link: string | undefined): string {
+  const path = (link ?? "/").replace(/^\/dashboard(?=\/|$)/, "") || "/";
+  return dashboardUrl((path.startsWith("/") ? path : `/${path}`) as `/${string}`);
+}
+
+async function recipients(organizationId: string, audience: NotifyAudience, userId?: string | null) {
+  if (audience === "user") {
+    if (!userId) return [];
+    const u = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, email: true, name: true, emailVerified: true } });
+    return u?.emailVerified ? [u] : [];
+  }
+  const members = await prisma.membership.findMany({
+    where: { organizationId, role: { in: AUDIENCE_ROLES[audience] }, user: { emailVerified: true } },
+    select: { user: { select: { id: true, email: true, name: true } } },
+    take: 50,
+  });
+  return members.map((m) => m.user);
+}
+
+async function emailNotification(input: NotifyInput, email: NotifyEmail) {
+  const [org, people] = await Promise.all([
+    prisma.organization.findUnique({ where: { id: input.organizationId }, select: { name: true } }),
+    recipients(input.organizationId, email.audience, input.userId),
+  ]);
+  const key = createHash("sha256").update(input.dedupeKey ?? `${input.type}-${Date.now()}-${Math.random()}`).digest("hex").slice(0, 24);
+  const workspace = org?.name ? `Workspace: ${org.name}` : undefined;
+  for (const person of people) {
+    await enqueueEmail(
+      person.email,
+      "notification",
+      {
+        name: person.name?.split(" ")[0] ?? "",
+        subject: email.subject ?? input.title,
+        title: input.title,
+        intro: input.body,
+        body: [...(email.lines ?? []), ...(email.audience === "user" ? [] : workspace ? [workspace] : [])].join("\n") || undefined,
+        actionLabel: email.actionLabel ?? "Open INRENT",
+        actionUrl: linkUrl(input.link),
+        note: email.note ?? "You get this email because you are a member of this INRENT workspace.",
+      },
+      { jobId: `email:notify-${key}-${person.id}` },
+    );
   }
 }
 

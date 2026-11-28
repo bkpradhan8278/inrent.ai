@@ -32,21 +32,19 @@ function loadRazorpay(): Promise<void> {
 }
 
 export function BuyCredits({ presets, providers }: { presets: number[]; providers: Provider[] }) {
-  const [amount, setAmount] = React.useState<number>(presets[2] ?? 25);
+  const [amount, setAmount] = React.useState<number>(presets[1] ?? 1000);
   const [custom, setCustom] = React.useState("");
-  const [provider, setProvider] = React.useState<Provider>(providers[0] ?? "STRIPE");
+  const [provider, setProvider] = React.useState<Provider>(providers.includes("RAZORPAY") ? "RAZORPAY" : (providers[0] ?? "RAZORPAY"));
   const [busy, setBusy] = React.useState(false);
   const router = useRouter();
   const value = custom ? Number(custom) : amount;
-  const valid = Number.isFinite(value) && value >= 5 && value <= 10000 && Math.round(value * 100) === value * 100;
+  const valid = Number.isFinite(value) && value >= 100 && value <= 500000 && Math.round(value * 100) === value * 100;
 
   if (!providers.length) {
     return (
       <div className="rounded-lg border border-border bg-surface p-4 text-sm text-fg-muted">
-        <div className="font-medium text-fg">Payments aren&apos;t configured on this deployment.</div>
-        <p className="mt-1">
-          Set <code className="font-mono text-[12.5px]">STRIPE_SECRET_KEY</code> and <code className="font-mono text-[12.5px]">STRIPE_WEBHOOK_SECRET</code> (or the Razorpay equivalents) to enable checkout. No charges can be made until then.
-        </p>
+        <div className="font-medium text-fg">Online payments aren&apos;t switched on yet.</div>
+        <p className="mt-1">You can&apos;t add credits from this page right now, and nothing can be charged. Contact support if you need credits added.</p>
       </div>
     );
   }
@@ -95,17 +93,17 @@ export function BuyCredits({ presets, providers }: { presets: number[]; provider
             aria-pressed={!custom && amount === p}
             className={cn("h-11 rounded-lg border font-mono text-sm transition-colors", !custom && amount === p ? "border-accent bg-accent-soft text-accent" : "border-border bg-surface text-fg hover:border-border-strong")}
           >
-            ${p}
+            ₹{p.toLocaleString("en-IN")}
           </button>
         ))}
-        <Input aria-label="Custom amount in USD" inputMode="decimal" placeholder="Custom" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^\d.]/g, ""))} className={cn("h-11 text-center font-mono", custom && "border-accent")} />
+        <Input aria-label="Custom amount in rupees" inputMode="decimal" placeholder="Custom" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^\d.]/g, ""))} className={cn("h-11 text-center font-mono", custom && "border-accent")} />
       </div>
       {providers.length > 1 ? (
         <div className="flex flex-wrap items-center gap-2 text-[13px]">
           <span className="text-fg-subtle">Pay with</span>
           {providers.map((p) => (
             <button key={p} type="button" onClick={() => setProvider(p)} aria-pressed={provider === p} className={cn("rounded-md border px-3 py-1.5", provider === p ? "border-accent text-fg" : "border-border text-fg-muted")}>
-              {p === "STRIPE" ? "Card (Stripe)" : "UPI / Cards — India (Razorpay)"}
+              {p === "STRIPE" ? "International card (Stripe)" : "UPI, cards, netbanking (Razorpay)"}
             </button>
           ))}
         </div>
@@ -114,10 +112,10 @@ export function BuyCredits({ presets, providers }: { presets: number[]; provider
         <p className="text-[13px] text-fg-muted">
           {valid ? (
             <>
-              You&apos;ll receive <span className="font-mono text-fg">${value.toFixed(2)}</span> in credits. Taxes may apply at checkout.
+              You&apos;ll receive <span className="font-mono text-fg">₹{value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span> in credits. Taxes may apply at checkout.
             </>
           ) : (
-            <span className="text-danger">Enter an amount between $5 and $10,000.</span>
+            <span className="text-danger">Enter an amount between ₹100 and ₹5,00,000.</span>
           )}
         </p>
         <Button onClick={checkout} disabled={!valid || busy}>
@@ -129,11 +127,11 @@ export function BuyCredits({ presets, providers }: { presets: number[]; provider
 }
 
 interface Controls {
-  monthlyCapUsd: string;
-  lowBalanceUsd: string;
+  monthlyCapInr: string;
+  lowBalanceInr: string;
   autoRecharge: boolean;
-  thresholdUsd: string;
-  amountUsd: string;
+  thresholdInr: string;
+  amountInr: string;
 }
 
 export function SpendControlsForm({ initial, disabled, autoRechargeAvailable }: { initial: Controls; disabled: boolean; autoRechargeAvailable: boolean }) {
@@ -151,13 +149,13 @@ export function SpendControlsForm({ initial, disabled, autoRechargeAvailable }: 
       <fieldset disabled={disabled} className="grid gap-5 disabled:opacity-70">
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-1.5">
-            <Label htmlFor="cap">Monthly spend cap (USD)</Label>
-            <Input id="cap" inputMode="decimal" pattern={money} value={v.monthlyCapUsd} onChange={(e) => setV({ ...v, monthlyCapUsd: e.target.value })} placeholder="No cap" />
+            <Label htmlFor="cap">Monthly spend cap (₹)</Label>
+            <Input id="cap" inputMode="decimal" pattern={money} value={v.monthlyCapInr} onChange={(e) => setV({ ...v, monthlyCapInr: e.target.value })} placeholder="No cap" />
             <FieldHint>Hard stop for AI API usage. Cloud VPS servers are each capped at their monthly price.</FieldHint>
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor="low">Low-balance alert (USD)</Label>
-            <Input id="low" inputMode="decimal" pattern={money} value={v.lowBalanceUsd} onChange={(e) => setV({ ...v, lowBalanceUsd: e.target.value })} placeholder="Off" />
+            <Label htmlFor="low">Low-balance alert (₹)</Label>
+            <Input id="low" inputMode="decimal" pattern={money} value={v.lowBalanceInr} onChange={(e) => setV({ ...v, lowBalanceInr: e.target.value })} placeholder="Off" />
             <FieldHint>Email + in-app notification.</FieldHint>
           </div>
         </div>
@@ -174,11 +172,11 @@ export function SpendControlsForm({ initial, disabled, autoRechargeAvailable }: 
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <div className="grid gap-1.5">
                 <Label htmlFor="thr">When balance falls below</Label>
-                <Input id="thr" inputMode="decimal" pattern={money} value={v.thresholdUsd} onChange={(e) => setV({ ...v, thresholdUsd: e.target.value })} required />
+                <Input id="thr" inputMode="decimal" pattern={money} value={v.thresholdInr} onChange={(e) => setV({ ...v, thresholdInr: e.target.value })} required />
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="amt">Add this amount</Label>
-                <Input id="amt" inputMode="decimal" pattern={money} value={v.amountUsd} onChange={(e) => setV({ ...v, amountUsd: e.target.value })} required />
+                <Input id="amt" inputMode="decimal" pattern={money} value={v.amountInr} onChange={(e) => setV({ ...v, amountInr: e.target.value })} required />
               </div>
               <p className="text-[12px] text-fg-subtle sm:col-span-2">A card is saved the next time you buy credits with auto-recharge on.</p>
             </div>

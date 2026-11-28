@@ -1,4 +1,4 @@
-import { Errors, estimateMaxCharge, formatUsd, type InrentError, type RouteCandidate } from "@inrent/core";
+import { Errors, estimateMaxCharge, formatMoney, type InrentError, type RouteCandidate } from "@inrent/core";
 import { getSpendState, type SpendState } from "@inrent/services";
 import type { GatewayAuth, GatewayDeps } from "../types";
 import type { CandidateMeta } from "./candidates";
@@ -11,16 +11,16 @@ function exceeds(spent: bigint, estimate: bigint, limit: bigint | null): boolean
 
 export function budgetViolation(auth: GatewayAuth, spend: SpendState, estimate: bigint): InrentError | null {
   if (exceeds(spend.keyTotalNano, estimate, auth.keySpendLimitNano)) {
-    return Errors.budgetExceeded("api_key", { limit_usd: formatUsd(auth.keySpendLimitNano!), spent_usd: formatUsd(spend.keyTotalNano) });
+    return Errors.budgetExceeded("api_key", { limit_inr: formatMoney(auth.keySpendLimitNano!), spent_inr: formatMoney(spend.keyTotalNano) });
   }
   if (exceeds(spend.projectMonthNano, estimate, auth.projectBudgetNano)) {
-    return Errors.budgetExceeded("project", { limit_usd: formatUsd(auth.projectBudgetNano!), spent_usd: formatUsd(spend.projectMonthNano) });
+    return Errors.budgetExceeded("project", { limit_inr: formatMoney(auth.projectBudgetNano!), spent_inr: formatMoney(spend.projectMonthNano) });
   }
   if (exceeds(spend.orgMonthNano, estimate, auth.orgMonthlyCapNano)) {
-    return Errors.budgetExceeded("organization", { limit_usd: formatUsd(auth.orgMonthlyCapNano!), spent_usd: formatUsd(spend.orgMonthNano) });
+    return Errors.budgetExceeded("organization", { limit_inr: formatMoney(auth.orgMonthlyCapNano!), spent_inr: formatMoney(spend.orgMonthNano) });
   }
   if (spend.balanceNano <= 0n || spend.balanceNano < estimate) {
-    return Errors.insufficientCredits({ balance_usd: formatUsd(spend.balanceNano), estimated_cost_usd: formatUsd(estimate, { precise: true }) });
+    return Errors.insufficientCredits({ balance_inr: formatMoney(spend.balanceNano), estimated_cost_inr: formatMoney(estimate, { precise: true }) });
   }
   return null;
 }
@@ -63,7 +63,7 @@ export async function preflight(
   if (!violation) {
     if (byokFee && spend.balanceNano <= 0n) {
       const platformOnly = ranked.filter((c) => c.billingMode === "PLATFORM");
-      if (!platformOnly.length) throw Errors.insufficientCredits({ balance_usd: formatUsd(spend.balanceNano) });
+      if (!platformOnly.length) throw Errors.insufficientCredits({ balance_inr: formatMoney(spend.balanceNano) });
       return { ranked: platformOnly, spend, estimateNano: estimate };
     }
     return { ranked, spend, estimateNano: estimate };

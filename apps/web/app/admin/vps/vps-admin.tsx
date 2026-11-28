@@ -388,9 +388,9 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
       {/* ── Plans ── */}
       <TabsContent value="plans">
         <p className="mb-4 text-[13px] text-fg-muted">
-          Prices are in US dollars per month, charged hourly from the customer&apos;s wallet
-          (monthly ÷ 730), capped at the monthly price. Existing servers keep the price they were
-          ordered at.
+          Prices are in rupees and charged hourly from the customer&apos;s wallet at the hourly price
+          (or monthly ÷ 730 when no hourly price is set), never more than the monthly price in a
+          calendar month. Existing servers keep the price they were ordered at.
         </p>
         <div className="panel overflow-x-auto rounded-xl">
           <Table>
@@ -398,7 +398,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
               <TR>
                 <TH>Plan</TH>
                 <TH>Size</TH>
-                <TH>Monthly price (USD)</TH>
+                <TH>Price (₹)</TH>
                 <TH>Servers</TH>
                 <TH>On sale</TH>
               </TR>
@@ -542,11 +542,14 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
 
 function PlanRow({ plan, canWrite }: { plan: Data["plans"][number]; canWrite: boolean }) {
   const { pending, run } = useAction();
-  const [price, setPrice] = React.useState(
-    plan.priceMonthlyCents === null ? "" : (plan.priceMonthlyCents / 100).toFixed(2),
-  );
-  const cents = price.trim() === "" ? null : Math.round(Number(price) * 100);
-  const dirty = cents !== plan.priceMonthlyCents && (cents === null || Number.isFinite(cents));
+  const toText = (paise: number | null) => (paise === null ? "" : (paise / 100).toFixed(2));
+  const toPaise = (text: string) => (text.trim() === "" ? null : Math.round(Number(text) * 100));
+  const [price, setPrice] = React.useState(toText(plan.priceMonthlyCents));
+  const [hourly, setHourly] = React.useState(toText(plan.priceHourlyCents));
+  const cents = toPaise(price);
+  const hourlyCents = toPaise(hourly);
+  const valid = (cents === null || Number.isFinite(cents)) && (hourlyCents === null || Number.isFinite(hourlyCents));
+  const dirty = valid && (cents !== plan.priceMonthlyCents || hourlyCents !== plan.priceHourlyCents);
   return (
     <TR>
       <TD>
@@ -559,8 +562,8 @@ function PlanRow({ plan, canWrite }: { plan: Data["plans"][number]; canWrite: bo
         {plan.vcpu} vCPU · {formatRam(plan.ramMb)} · {plan.diskGb} GB
       </TD>
       <TD>
-        <div className="flex items-center gap-2">
-          <span className="text-fg-subtle">$</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-fg-subtle">₹</span>
           <Input
             value={price}
             onChange={(e) => setPrice(e.target.value)}
@@ -568,14 +571,25 @@ function PlanRow({ plan, canWrite }: { plan: Data["plans"][number]; canWrite: bo
             inputMode="decimal"
             className="h-8 w-28"
             disabled={!canWrite}
-            aria-label={`${plan.name} monthly price`}
+            aria-label={`${plan.name} monthly price in rupees`}
           />
+          <span className="text-[12px] text-fg-subtle">/mo · ₹</span>
+          <Input
+            value={hourly}
+            onChange={(e) => setHourly(e.target.value)}
+            placeholder="÷ 730"
+            inputMode="decimal"
+            className="h-8 w-20"
+            disabled={!canWrite}
+            aria-label={`${plan.name} hourly price in rupees`}
+          />
+          <span className="text-[12px] text-fg-subtle">/h</span>
           {canWrite && dirty ? (
             <Button
               size="sm"
               disabled={pending}
               onClick={() =>
-                run(() => updatePlanAction(plan.id, { priceMonthlyCents: cents }), {
+                run(() => updatePlanAction(plan.id, { priceMonthlyCents: cents, priceHourlyCents: hourlyCents }), {
                   success: "Price saved",
                 })
               }

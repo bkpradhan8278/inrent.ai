@@ -515,7 +515,8 @@ export async function resizeOptions(organizationId: string, id: string) {
       diskGb: p.diskGb,
       bandwidthGb: p.bandwidthGb,
       priceMonthlyCents: p.priceMonthlyCents!,
-      hourlyNano: hourlyNano(p.priceMonthlyCents!).toString(),
+      priceHourlyCents: p.priceHourlyCents,
+      hourlyNano: hourlyNano({ priceMonthlyCents: p.priceMonthlyCents!, priceHourlyCents: p.priceHourlyCents }).toString(),
     }));
 }
 
@@ -576,6 +577,7 @@ export async function resizeInstance(
         diskGb: plan.diskGb,
         bandwidthGb: plan.bandwidthGb,
         priceMonthlyCents: plan.priceMonthlyCents!,
+        priceHourlyCents: plan.priceHourlyCents,
       },
     });
     await tx.vpsJob.create({

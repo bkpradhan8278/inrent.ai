@@ -6,7 +6,7 @@ import { currentPeriod } from "@inrent/services";
 import { PageHeader, Section } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { usd } from "@/lib/dashboard";
+import { rupees } from "@/lib/dashboard";
 import { formatNumber } from "@/lib/format";
 import { getWorkspace } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -19,8 +19,8 @@ function Meter({ used, limit }: { used: bigint; limit: bigint | null }) {
   return (
     <div className="min-w-36">
       <div className="flex justify-between text-[11.5px] text-fg-subtle">
-        <span className="font-mono">${usd(used)}</span>
-        <span className="font-mono">${usd(limit)}</span>
+        <span className="font-mono">₹{rupees(used)}</span>
+        <span className="font-mono">₹{rupees(limit)}</span>
       </div>
       <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-3">
         <div className={cn("h-full rounded-full", share > 0.9 ? "bg-danger" : share > 0.75 ? "bg-amber" : "bg-accent")} style={{ width: `${Math.max(share * 100, 1)}%` }} />
@@ -74,7 +74,7 @@ export default async function LimitsPage() {
           <Meter used={orgCounter?.spentNano ?? 0n} limit={ws.org.monthlySpendCapNano} />
           <p className="mt-3 text-[12.5px] text-fg-muted">
             When the cap is reached, requests fail with <code className="font-mono">402 organization_budget_exceeded</code> until the next month or until the cap is raised. Low balance alerts:{" "}
-            {ws.org.lowBalanceThresholdNano !== null ? <span className="font-mono text-fg">${usd(ws.org.lowBalanceThresholdNano)}</span> : "off"}.
+            {ws.org.lowBalanceThresholdNano !== null ? <span className="font-mono text-fg">₹{rupees(ws.org.lowBalanceThresholdNano)}</span> : "off"}.
           </p>
           <p className="mt-2 text-[12.5px] text-fg-subtle">This cap counts AI API usage. Cloud VPS servers are billed separately from the same wallet, and each is capped at its monthly price.</p>
         </Section>

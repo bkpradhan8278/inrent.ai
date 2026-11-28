@@ -24,7 +24,7 @@ function toApi(m: PublicModel) {
     modalities: { input: m.modalitiesIn, output: m.modalitiesOut },
     status: m.status.toLowerCase(),
     availability: m.availability,
-    pricing: m.pricing ? { currency: "USD", unit: "per_1m_tokens", input: m.pricing.input, output: m.pricing.output, cached_input: m.pricing.cachedInput } : null,
+    pricing: m.pricing ? { currency: "INR", unit: "per_1m_tokens", input: m.pricing.input, output: m.pricing.output, cached_input: m.pricing.cachedInput } : null,
     providers: m.providers.filter((p) => p.enabled).map((p) => p.slug),
     ...(m.isDevOnly ? { dev_only: true } : {}),
   };

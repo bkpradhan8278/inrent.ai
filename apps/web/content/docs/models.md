@@ -24,7 +24,7 @@ Example response shape (values are illustrative):
       "context_length": 128000,
       "capabilities": ["chat", "tools", "structured_output", "streaming"],
       "availability": "platform",
-      "pricing": { "currency": "USD", "unit": "per_1m_tokens", "input": "0.50", "output": "1.50" }
+      "pricing": { "currency": "INR", "unit": "per_1m_tokens", "input": "0.50", "output": "1.50" }
     }
   ]
 }

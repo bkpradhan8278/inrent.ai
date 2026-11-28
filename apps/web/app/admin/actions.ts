@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { usdToNano, type AdminPermission } from "@inrent/core";
+import { rupeesToNano, type AdminPermission } from "@inrent/core";
 import type { HealthStatus, IntegrationMode, ModelStatus, PlatformRole, VerificationStatus } from "@inrent/db";
 import {
   addModelEndpoint,
@@ -12,6 +12,7 @@ import {
   setEndpointPrice,
   setFeatureFlag,
   setOrganizationPlan,
+  setUsdInrRate,
   setOrganizationSuspended,
   setPlatformRole,
   updateEndpoint,
@@ -98,18 +99,24 @@ export async function setOrgPlanAction(orgId: string, plan: string) {
 }
 
 /** Credit adjustments carry a client-generated idempotency key so a double submit can't apply twice. */
-export async function adjustCreditsAction(input: { orgId: string; amountUsd: string; reason: string; type: "ADJUSTMENT" | "REFUND" | "PROMO"; idempotencyKey: string }) {
+export async function adjustCreditsAction(input: { orgId: string; amountInr: string; reason: string; type: "ADJUSTMENT" | "REFUND" | "PROMO"; idempotencyKey: string }) {
   return run("refunds:write", async (adminId) => {
     if (!/^[A-Za-z0-9-]{16,64}$/.test(input.idempotencyKey)) throw new ServiceError("validation_error", "Invalid idempotency key.");
-    const negative = input.amountUsd.trim().startsWith("-");
+    const negative = input.amountInr.trim().startsWith("-");
     let magnitude: bigint;
     try {
-      magnitude = usdToNano(input.amountUsd.trim().replace(/^-/, ""));
+      magnitude = rupeesToNano(input.amountInr.trim().replace(/^-/, ""));
     } catch {
-      throw new ServiceError("validation_error", "Enter a valid USD amount, e.g. 10 or -2.50.");
+      throw new ServiceError("validation_error", "Enter a valid amount in rupees, e.g. 100 or -25.50.");
     }
     await adjustCredits(adminId, { organizationId: input.orgId, amountNano: negative ? -magnitude : magnitude, reason: input.reason, type: input.type, idempotencyKey: `admin:${input.idempotencyKey}` });
   }, "/admin/organizations");
+}
+
+export async function setFxRateAction(rate: string) {
+  return run("pricing:write", async (adminId) => {
+    await setUsdInrRate(adminId, rate);
+  }, "/admin/billing");
 }
 
 export async function setFlagAction(key: string, input: { enabled?: boolean; orgAllowlist?: string[] }) {

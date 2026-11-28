@@ -1,6 +1,6 @@
 import { FlaskConical, KeyRound, Plus, Server } from "lucide-react";
 import type { Metadata } from "next";
-import { formatUsd } from "@inrent/core";
+import { formatMoney } from "@inrent/core";
 import { listInstances, vpsSpendSummary } from "@inrent/services/vps";
 import { EmptyState, PageHeader, StatCard } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
@@ -46,7 +46,7 @@ export default async function VpsPage() {
 
       <div className="mb-6 grid gap-3 sm:grid-cols-3">
         <StatCard label="Servers" value={servers.length} hint={`${servers.filter((s) => s.status === "RUNNING").length} running`} icon={Server} />
-        <StatCard label="Spent this month" value={formatUsd(spend.monthToDateNano)} hint="From your wallet, alongside AI usage" tone="accent" />
+        <StatCard label="Spent this month" value={formatMoney(spend.monthToDateNano)} hint="From your wallet, alongside AI usage" tone="accent" />
         <StatCard label="Monthly run-rate" value={formatCents(spend.monthlyRunRateCents)} hint="If every server keeps running all month" />
       </div>
 

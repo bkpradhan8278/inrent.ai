@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { API_KEY_PERMISSIONS, describeZodError, Errors, nanoToUsdString, usdToNano, type ApiKeyPermission } from "@inrent/core";
+import { API_KEY_PERMISSIONS, describeZodError, Errors, nanoToDecimalString, rupeesToNano, type ApiKeyPermission } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import {
   createApiKey,
@@ -23,7 +23,7 @@ const createKeySchema = z.object({
   project_id: z.string().uuid().optional(),
   permissions: z.array(z.enum(API_KEY_PERMISSIONS)).max(API_KEY_PERMISSIONS.length).optional(),
   allowed_models: z.array(z.string().max(128)).max(100).optional(),
-  spend_limit_usd: z.string().regex(/^\d+(\.\d{1,6})?$/).optional(),
+  spend_limit_inr: z.string().regex(/^\d+(\.\d{1,6})?$/).optional(),
   rpm_limit: z.number().int().min(1).optional(),
   tpm_limit: z.number().int().min(1).optional(),
   expires_at: z.string().datetime().optional(),
@@ -39,7 +39,7 @@ function keyJson(k: Awaited<ReturnType<typeof listApiKeys>>[number]) {
     project: { id: k.project.id, name: k.project.name },
     permissions: k.permissions,
     allowed_models: k.allowedModels,
-    spend_limit_usd: k.spendLimitNano === null ? null : nanoToUsdString(k.spendLimitNano, 6),
+    spend_limit_inr: k.spendLimitNano === null ? null : nanoToDecimalString(k.spendLimitNano, 6),
     rpm_limit: k.rpmLimit,
     tpm_limit: k.tpmLimit,
     expires_at: k.expiresAt,
@@ -83,12 +83,12 @@ export function registerManagementRoutes(app: Hono<GatewayEnv>, deps: GatewayDep
         project: key.project,
         permissions: key.permissions,
         limits: {
-          spend_limit_usd: key.spendLimitNano === null ? null : nanoToUsdString(key.spendLimitNano, 6),
+          spend_limit_inr: key.spendLimitNano === null ? null : nanoToDecimalString(key.spendLimitNano, 6),
           rpm: auth.keyRpm ?? auth.planRpm,
           tpm: auth.keyTpm ?? auth.planTpm,
         },
-        usage: { spent_usd: nanoToUsdString(spend.keyTotalNano, 6) },
-        balance_usd: nanoToUsdString(spend.balanceNano, 6),
+        usage: { spent_inr: nanoToDecimalString(spend.keyTotalNano, 6) },
+        balance_inr: nanoToDecimalString(spend.balanceNano, 6),
         expires_at: key.expiresAt,
       },
     });
@@ -139,7 +139,7 @@ export function registerManagementRoutes(app: Hono<GatewayEnv>, deps: GatewayDep
           environment: body.environment.toUpperCase() as "DEVELOPMENT" | "STAGING" | "PRODUCTION",
           permissions,
           allowedModels: body.allowed_models,
-          spendLimitNano: body.spend_limit_usd ? usdToNano(body.spend_limit_usd) : null,
+          spendLimitNano: body.spend_limit_inr ? rupeesToNano(body.spend_limit_inr) : null,
           rpmLimit: body.rpm_limit ?? null,
           tpmLimit: body.tpm_limit ?? null,
           expiresAt: body.expires_at ? new Date(body.expires_at) : null,
@@ -169,11 +169,11 @@ export function registerManagementRoutes(app: Hono<GatewayEnv>, deps: GatewayDep
     return c.json({
       data: {
         days: o.days,
-        balance_usd: nanoToUsdString(balance, 6),
-        totals: { ...o.totals, spend_usd: nanoToUsdString(o.totals.spendNano, 6), spendNano: undefined },
-        daily: o.series.map((d) => ({ date: d.date, requests: d.requests, errors: d.errors, input_tokens: d.inputTokens, output_tokens: d.outputTokens, spend_usd: nanoToUsdString(d.spendNano, 6) })),
-        by_model: o.byModel.map((m) => ({ model: m.model, requests: m.requests, tokens: m.tokens, spend_usd: nanoToUsdString(m.spendNano, 6) })),
-        by_provider: o.byProvider.map((p) => ({ provider: p.provider, requests: p.requests, errors: p.errors, avg_latency_ms: p.avgLatencyMs, spend_usd: nanoToUsdString(p.spendNano, 6) })),
+        balance_inr: nanoToDecimalString(balance, 6),
+        totals: { ...o.totals, spend_inr: nanoToDecimalString(o.totals.spendNano, 6), spendNano: undefined },
+        daily: o.series.map((d) => ({ date: d.date, requests: d.requests, errors: d.errors, input_tokens: d.inputTokens, output_tokens: d.outputTokens, spend_inr: nanoToDecimalString(d.spendNano, 6) })),
+        by_model: o.byModel.map((m) => ({ model: m.model, requests: m.requests, tokens: m.tokens, spend_inr: nanoToDecimalString(m.spendNano, 6) })),
+        by_provider: o.byProvider.map((p) => ({ provider: p.provider, requests: p.requests, errors: p.errors, avg_latency_ms: p.avgLatencyMs, spend_inr: nanoToDecimalString(p.spendNano, 6) })),
         demo_data: o.hasDemoData,
       },
     });
@@ -201,7 +201,7 @@ export function registerManagementRoutes(app: Hono<GatewayEnv>, deps: GatewayDep
         error_code: r.errorCode,
         input_tokens: r.inputTokens,
         output_tokens: r.outputTokens,
-        cost_usd: nanoToUsdString(r.userChargeNano, 9),
+        cost_inr: nanoToDecimalString(r.userChargeNano, 9),
         latency_ms: r.latencyMs,
         ttft_ms: r.ttftMs,
         fallbacks: r.fallbackCount,
@@ -230,7 +230,7 @@ export function registerManagementRoutes(app: Hono<GatewayEnv>, deps: GatewayDep
         http_status: r.httpStatus,
         error: r.errorCode ? { type: r.errorType, code: r.errorCode, message: r.errorMessage } : null,
         usage: { input_tokens: r.inputTokens, output_tokens: r.outputTokens, cached_tokens: r.cachedTokens, estimated: r.usageEstimated },
-        cost_usd: nanoToUsdString(r.userChargeNano, 9),
+        cost_inr: nanoToDecimalString(r.userChargeNano, 9),
         latency_ms: r.latencyMs,
         ttft_ms: r.ttftMs,
         routing: r.routing,

@@ -328,6 +328,6 @@ export function responseHeaders(c: Context<GatewayEnv>, extra: { candidate?: Rou
     h["x-inrent-billing-mode"] = extra.candidate.billingMode.toLowerCase();
   }
   if (extra.attempts) h["x-inrent-fallbacks"] = String(Math.max(0, extra.attempts.filter((a) => a.outcome !== "success").length));
-  if (extra.chargeNano !== undefined && extra.chargeNano !== null) h["x-inrent-cost-usd"] = (Number(extra.chargeNano) / 1e9).toFixed(9);
+  if (extra.chargeNano !== undefined && extra.chargeNano !== null) h["x-inrent-cost-inr"] = (Number(extra.chargeNano) / 1e9).toFixed(9);
   return h;
 }

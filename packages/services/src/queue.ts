@@ -30,6 +30,8 @@ export interface EmailTemplateData {
   api_key_created: { name: string; keyName: string; keyPrefix: string; workspaceName: string; createdAtIso: string; manageUrl: string; rotated?: boolean };
   payment_receipt: { name: string; amountFormatted: string; creditsFormatted?: string; method?: string; reference: string; paidAtIso: string; workspaceName: string; billingUrl: string };
   payment_failed: { name: string; amountFormatted?: string; reason?: string; workspaceName: string; billingUrl: string };
+  /** Email copy of an in-app notification (see notify). `body` paragraphs are separated by "\n". */
+  notification: { name: string; subject: string; title: string; intro: string; body?: string; actionLabel: string; actionUrl: string; note?: string };
 }
 
 export type EmailTemplateName = keyof EmailTemplateData;
@@ -159,6 +161,17 @@ export function emailFromJob(job: Pick<EmailJob, "template" | "data">): Template
         workspaceName: d.workspaceName!,
         billingUrl: d.billingUrl!,
       });
+    case "notification":
+      need("subject", "title", "intro", "actionUrl");
+      return {
+        subject: d.subject!,
+        title: d.title!,
+        preheader: d.intro!.slice(0, 140),
+        intro: d.name ? `Hi ${d.name}, ${d.intro!.charAt(0).toLowerCase()}${d.intro!.slice(1)}` : d.intro!,
+        body: d.body ? d.body.split("\n").filter(Boolean) : undefined,
+        action: { label: d.actionLabel || "Open INRENT", url: d.actionUrl! },
+        note: d.note || undefined,
+      };
     default:
       return {
         subject: d.subject ?? "INRENT",

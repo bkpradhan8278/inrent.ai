@@ -160,7 +160,7 @@ export default async function VpsMarketingPage() {
               </div>
             ))}
             <p className="max-w-3xl text-xs leading-relaxed text-fg-subtle">
-              Prices in US dollars, charged by the hour from your INRENT wallet and never more than the monthly price in a calendar month. Daily backups add {BACKUP_SURCHARGE_PCT}% while they are on. Creating a server needs one day of its price in your wallet. {orderable ? "Which sizes can be created depends on capacity in each region, shown in the console when you order." : "Ordering opens as capacity comes online; until then these sizes cannot be created."}
+              Prices in Indian rupees, charged by the hour from your INRENT wallet and never more than the monthly price in a calendar month. Daily backups add {BACKUP_SURCHARGE_PCT}% while they are on. Creating a server needs one day of its price in your wallet. {orderable ? "Which sizes can be created depends on capacity in each region, shown in the console when you order." : "Ordering opens as capacity comes online; until then these sizes cannot be created."}
             </p>
           </div>
         ) : (

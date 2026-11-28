@@ -78,7 +78,7 @@ Servers belong to the organization, not to the key's project, and are billed hou
 - Lists: `{"object":"list","data":[…]}`. Single objects: `{"data":{…}}` (create and reinstall add a top-level `warning`). Errors: the standard envelope above. The OpenAPI document (`packages/core/src/openapi.ts`) declares these envelopes and every returned field; `apps/gateway/test/unit/compute-routes.test.ts` checks each route's real response against it.
 - Ids are UUIDs. A malformed id, or an id from another organization, returns `404 not_found`.
 - Operations are asynchronous. `POST /servers` returns `201` with `status: "provisioning"`; actions, snapshots, backups, resize and delete return `202`. Poll `GET /servers/{id}` until `pending_action` is `null`, or poll `GET /servers/{id}/actions/{action_id}`. Only one operation runs at a time per server; a second one gets `409 conflict`.
-- Prices are strings in USD (`"4.00"`, hourly `"0.005479"`).
+- Prices are strings in Indian rupees (`"529.00"`, hourly `"0.980000"`).
 - `simulated: true` marks servers and regions on the simulator driver (development and staging only): no real machine exists.
 
 ### Secrets
@@ -189,7 +189,7 @@ Optional, and ignored by other OpenAI-compatible servers:
 | `x-inrent-provider`, `x-inrent-model`                                   | What actually served the request                                            |
 | `x-inrent-fallbacks`                                                    | Number of failed attempts before success                                    |
 | `x-inrent-billing-mode`                                                 | `platform` or `byok`                                                        |
-| `x-inrent-cost-usd`                                                     | Amount charged (non-streaming responses)                                    |
+| `x-inrent-cost-inr`                                                     | Amount charged (non-streaming responses)                                    |
 | `x-ratelimit-limit-*`, `x-ratelimit-remaining-*`, `x-ratelimit-reset-*` | Rate-limit state; `retry-after` on 429                                      |
 
 ## Errors

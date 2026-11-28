@@ -1,5 +1,5 @@
 import { prisma, type Prisma } from "@inrent/db";
-import { usdToNano } from "@inrent/core";
+import { rupeesToNano } from "@inrent/core";
 import { recordAudit } from "./audit";
 import { requireOrgPermission, requireProjectInOrg } from "./authz";
 import { NotFoundError, ValidationError } from "./errors";
@@ -15,7 +15,7 @@ export interface AgentVersionInput {
   systemPrompt: string;
   temperature?: number;
   maxSteps?: number;
-  budgetUsd?: string | null;
+  budgetInr?: string | null;
   mcpServerIds?: string[];
   memoryEnabled?: boolean;
   tools?: Prisma.InputJsonValue;
@@ -55,7 +55,7 @@ export async function createAgent(userId: string, organizationId: string, input:
           systemPrompt: input.systemPrompt,
           temperature: input.temperature ?? 0.7,
           maxSteps: input.maxSteps ?? 8,
-          budgetNano: input.budgetUsd ? usdToNano(input.budgetUsd) : null,
+          budgetNano: input.budgetInr ? rupeesToNano(input.budgetInr) : null,
           mcpServerIds,
           memoryEnabled: input.memoryEnabled ?? false,
           tools: input.tools,
@@ -82,7 +82,7 @@ export async function createAgentVersion(userId: string, organizationId: string,
       systemPrompt: input.systemPrompt,
       temperature: input.temperature ?? 0.7,
       maxSteps: input.maxSteps ?? 8,
-      budgetNano: input.budgetUsd ? usdToNano(input.budgetUsd) : null,
+      budgetNano: input.budgetInr ? rupeesToNano(input.budgetInr) : null,
       mcpServerIds,
       memoryEnabled: input.memoryEnabled ?? false,
       tools: input.tools,

@@ -51,7 +51,7 @@ export interface KeyRow {
   projectName: string;
   permissions: string[];
   allowedModels: string[];
-  spendLimitUsd: string;
+  spendLimitInr: string;
   rpmLimit: number | null;
   tpmLimit: number | null;
   expiresAt: string | null;
@@ -186,13 +186,13 @@ function KeyForm({
         </FieldHint>
       </div>
       <div className="grid gap-1.5">
-        <Label htmlFor="key-limit">Spend limit (USD)</Label>
+        <Label htmlFor="key-limit">Spend limit (₹)</Label>
         <Input
           id="key-limit"
           inputMode="decimal"
           pattern="^\d+(\.\d{1,6})?$"
-          value={v.spendLimitUsd}
-          onChange={(e) => set("spendLimitUsd", e.target.value)}
+          value={v.spendLimitInr}
+          onChange={(e) => set("spendLimitInr", e.target.value)}
           placeholder="No limit"
           aria-describedby="key-limit-hint"
         />
@@ -285,7 +285,7 @@ export function KeysManager({
     environment: "DEVELOPMENT",
     permissions: ["inference"],
     allowedModels: "",
-    spendLimitUsd: "",
+    spendLimitInr: "",
     rpmLimit: "",
     tpmLimit: "",
     expiresAt: "",
@@ -360,7 +360,7 @@ export function KeysManager({
                     </TD>
                     <TD className="text-[12.5px]">
                       {[
-                        k.spendLimitUsd ? `$${k.spendLimitUsd}` : null,
+                        k.spendLimitInr ? `₹₹{k.spendLimitInr}` : null,
                         k.rpmLimit ? `${k.rpmLimit} rpm` : null,
                         k.allowedModels.length ? `${k.allowedModels.length} models` : null,
                       ]
@@ -465,7 +465,7 @@ export function KeysManager({
                   (API_KEY_PERMISSIONS as readonly string[]).includes(p),
                 ),
                 allowedModels: editing.allowedModels.join(", "),
-                spendLimitUsd: editing.spendLimitUsd,
+                spendLimitInr: editing.spendLimitInr,
                 rpmLimit: editing.rpmLimit ? String(editing.rpmLimit) : "",
                 tpmLimit: editing.tpmLimit ? String(editing.tpmLimit) : "",
                 expiresAt: editing.expiresAt?.slice(0, 10) ?? "",

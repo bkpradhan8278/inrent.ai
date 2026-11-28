@@ -22,7 +22,7 @@ export interface RouteCandidate {
   health: HealthStatus;
   latencyP50Ms: number | null;
   ttftP50Ms: number | null;
-  /** Customer-facing price in pico-USD per token, null when not configured. */
+  /** Customer-facing price in pico-rupees per token, null when not configured. */
   inputPicoPerToken: bigint | null;
   outputPicoPerToken: bigint | null;
   qualityTier: number;

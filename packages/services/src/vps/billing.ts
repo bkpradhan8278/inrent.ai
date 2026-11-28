@@ -1,8 +1,8 @@
-import { formatUsd } from "@inrent/core";
+import { formatMoney } from "@inrent/core";
 import { prisma, type VpsInstanceStatus } from "@inrent/db";
 import { applyLedgerEntry } from "../billing";
 import { notify } from "../notifications";
-import { accrue, effectiveMonthlyCents, hourlyNano } from "./pricing";
+import { accrue, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pricing";
 
 /**
  * Cloud VPS billing — paid from the organization's one wallet (CreditBalance), like AI usage.
@@ -41,6 +41,7 @@ export async function settleInstance(
       name: true,
       status: true,
       priceMonthlyCents: true,
+      priceHourlyCents: true,
       backupsEnabled: true,
       billedThrough: true,
       deletedAt: true,
@@ -50,7 +51,7 @@ export async function settleInstance(
     return { chargedNano: 0n, hours: 0 };
   const now = opts.now ?? new Date();
   const preview = accrue({
-    priceMonthlyCents: effectiveMonthlyCents(inst),
+    ...effectivePrice(inst),
     from: inst.billedThrough,
     to: now,
     final: opts.final,
@@ -62,7 +63,7 @@ export async function settleInstance(
   });
   const spentByPeriod = Object.fromEntries(counters.map((c) => [c.period, c.spentNano]));
   const bill = accrue({
-    priceMonthlyCents: effectiveMonthlyCents(inst),
+    ...effectivePrice(inst),
     from: inst.billedThrough,
     to: now,
     final: opts.final,
@@ -152,12 +153,13 @@ export async function enforceVpsBalances(): Promise<{ suspended: number; resumed
       select: {
         id: true,
         priceMonthlyCents: true,
+        priceHourlyCents: true,
         backupsEnabled: true,
         jobs: { where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } },
       },
     });
     // Grace: one day of what these servers cost.
-    const grace = servers.reduce((s, x) => s + hourlyNano(effectiveMonthlyCents(x)) * 24n, 0n);
+    const grace = servers.reduce((s, x) => s + hourlyNano(effectivePrice(x)) * 24n, 0n);
     if (-d.balanceNano <= grace) continue;
     for (const s of servers) {
       if (s.jobs.length) continue;
@@ -177,9 +179,10 @@ export async function enforceVpsBalances(): Promise<{ suspended: number; resumed
         organizationId: d.organizationId,
         type: "vps.suspended",
         title: "Servers suspended: wallet is empty",
-        body: `Your balance is ${formatUsd(d.balanceNano)}. Your Cloud VPS servers were powered off; their disks are kept. Add credits and they start again automatically.`,
+        body: `Your balance is ${formatMoney(d.balanceNano)}. Your Cloud VPS servers were powered off; their disks are kept. Add credits and they start again automatically.`,
         link: "/dashboard/billing",
         dedupeKey: `vps-suspended:${d.organizationId}:${new Date().toISOString().slice(0, 10)}`,
+        email: { audience: "billing", subject: "Action needed: your INRENT servers were suspended", actionLabel: "Add credits" },
       });
     }
   }

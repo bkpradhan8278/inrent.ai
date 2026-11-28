@@ -1,10 +1,19 @@
 import "server-only";
-import { nanoToUsdString } from "@inrent/core";
+import { groupIndian, nanoToDecimalString } from "@inrent/core";
 import { Prisma } from "@inrent/db";
 import type { UsageOverview } from "@inrent/services";
 import type { ChartPoint } from "@/components/dashboard/charts";
 
-export const usd = (nano: bigint | null | undefined, digits = 2) => nanoToUsdString(nano ?? 0n, digits);
+/** Rupee amount for display, with Indian digit grouping: "12,34,567.89" (prefix it with ₹). */
+export const rupees = (nano: bigint | null | undefined, digits = 2) => {
+  const s = nanoToDecimalString(nano ?? 0n, digits);
+  const negative = s.startsWith("-");
+  const [whole = "0", frac] = s.replace("-", "").split(".");
+  return `${negative ? "-" : ""}${groupIndian(whole)}${frac !== undefined ? `.${frac}` : ""}`;
+};
+
+/** Plain decimal rupee string for form inputs ("1234.50", no grouping). */
+export const rupeesPlain = (nano: bigint | null | undefined, digits = 2) => nanoToDecimalString(nano ?? 0n, digits);
 
 export function toChartPoints(overview: UsageOverview): ChartPoint[] {
   return overview.series.map((p) => ({
@@ -12,7 +21,7 @@ export function toChartPoints(overview: UsageOverview): ChartPoint[] {
     requests: p.requests,
     errors: p.errors,
     tokens: p.inputTokens + p.outputTokens,
-    spendUsd: Number(nanoToUsdString(p.spendNano, 6)),
+    spendInr: Number(nanoToDecimalString(p.spendNano, 6)),
     latencyMs: p.avgLatencyMs,
   }));
 }

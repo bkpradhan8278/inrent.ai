@@ -4,7 +4,7 @@ import { AdminSearch, Pager } from "@/components/admin/search";
 import { PageHeader, StatusPill } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { usd } from "@/lib/dashboard";
+import { rupees } from "@/lib/dashboard";
 import { formatDateTime, formatMs, formatNumber } from "@/lib/format";
 import { NativeSelect } from "@/components/ui/input";
 import { requireAdmin } from "@/lib/session";
@@ -75,8 +75,8 @@ export default async function AdminRequests({ searchParams }: { searchParams: Pr
                   {r.errorCode ? <div className="mt-0.5 font-mono text-[11px] text-fg-subtle">{r.httpStatus} {r.errorCode}</div> : null}
                 </TD>
                 <TD className="text-right tabular-nums">{formatNumber(r.totalTokens)}</TD>
-                <TD className="text-right font-mono tabular-nums text-fg">${usd(r.userChargeNano, 6)}</TD>
-                <TD className="text-right font-mono tabular-nums">${usd(r.providerCostNano, 6)}</TD>
+                <TD className="text-right font-mono tabular-nums text-fg">₹{rupees(r.userChargeNano, 6)}</TD>
+                <TD className="text-right font-mono tabular-nums">₹{rupees(r.providerCostNano, 6)}</TD>
                 <TD className="text-right tabular-nums">{formatMs(r.latencyMs)}</TD>
               </TR>
             ))}

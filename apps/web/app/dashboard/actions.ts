@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { revalidatePath } from "next/cache";
-import { usdToNano, type ApiKeyPermission } from "@inrent/core";
+import { rupeesToNano, type ApiKeyPermission } from "@inrent/core";
 import { hashIp } from "@inrent/core/server";
 import { prisma, type KeyEnvironment, type McpServerKind, type McpTransport, type MemberRole, type PaymentProviderType, type PermissionLevel, type Prisma } from "@inrent/db";
 import {
@@ -73,7 +73,7 @@ async function actorMeta() {
   return { ipHash: hashIp(ip, process.env.IP_HASH_SALT ?? "inrent"), userAgent: h.get("user-agent") };
 }
 
-const usdOrNull = (v: string | null | undefined) => (v && v.trim() ? usdToNano(v.trim()) : null);
+const rupeesOrNull = (v: string | null | undefined) => (v && v.trim() ? rupeesToNano(v.trim()) : null);
 
 // ── Workspace selection ──────────────────────────────────────────────────────
 
@@ -124,7 +124,7 @@ export interface KeyFormInput {
   environment: KeyEnvironment;
   permissions: ApiKeyPermission[];
   allowedModels: string;
-  spendLimitUsd: string;
+  spendLimitInr: string;
   rpmLimit: string;
   tpmLimit: string;
   expiresAt: string;
@@ -134,7 +134,7 @@ function parseKeyForm(input: KeyFormInput) {
   return {
     name: input.name,
     allowedModels: input.allowedModels.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
-    spendLimitNano: usdOrNull(input.spendLimitUsd),
+    spendLimitNano: rupeesOrNull(input.spendLimitInr),
     rpmLimit: input.rpmLimit ? Number(input.rpmLimit) : null,
     tpmLimit: input.tpmLimit ? Number(input.tpmLimit) : null,
     expiresAt: input.expiresAt ? new Date(`${input.expiresAt}T23:59:59Z`) : null,
@@ -182,20 +182,20 @@ export async function deleteApiKeyAction(keyId: string): Promise<ActionResult> {
 
 // ── Projects ─────────────────────────────────────────────────────────────────
 
-export async function createProjectAction(input: { name: string; description: string; budgetUsd: string }): Promise<ActionResult> {
+export async function createProjectAction(input: { name: string; description: string; budgetInr: string }): Promise<ActionResult> {
   const ws = await getWorkspace();
   return run(async () => {
-    await createProject(ws.user.id, ws.org.id, { name: input.name, description: input.description, monthlyBudgetNano: usdOrNull(input.budgetUsd) });
+    await createProject(ws.user.id, ws.org.id, { name: input.name, description: input.description, monthlyBudgetNano: rupeesOrNull(input.budgetInr) });
   }, "/dashboard/projects");
 }
 
-export async function updateProjectAction(projectId: string, input: { name: string; description: string; budgetUsd: string; allowedModels: string }): Promise<ActionResult> {
+export async function updateProjectAction(projectId: string, input: { name: string; description: string; budgetInr: string; allowedModels: string }): Promise<ActionResult> {
   const ws = await getWorkspace();
   return run(async () => {
     await updateProject(ws.user.id, ws.org.id, projectId, {
       name: input.name,
       description: input.description || null,
-      monthlyBudgetNano: usdOrNull(input.budgetUsd),
+      monthlyBudgetNano: rupeesOrNull(input.budgetInr),
       allowedModels: input.allowedModels.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
     });
   }, "/dashboard/projects");
@@ -208,23 +208,23 @@ export async function archiveProjectAction(projectId: string): Promise<ActionRes
 
 // ── Billing ──────────────────────────────────────────────────────────────────
 
-export async function startCheckoutAction(amountUsd: number, provider: PaymentProviderType = "STRIPE"): Promise<ActionResult<CheckoutResult>> {
+export async function startCheckoutAction(amountInr: number, provider: PaymentProviderType = "RAZORPAY"): Promise<ActionResult<CheckoutResult>> {
   const ws = await getWorkspace();
   return run(async () => {
-    const r = await startCreditPurchase(ws.user.id, ws.org.id, { amountCents: Math.round(amountUsd * 100), provider });
+    const r = await startCreditPurchase(ws.user.id, ws.org.id, { amountPaise: Math.round(amountInr * 100), provider });
     return r.checkout;
   });
 }
 
-export async function updateSpendControlsAction(input: { monthlyCapUsd: string; lowBalanceUsd: string; autoRecharge: boolean; thresholdUsd: string; amountUsd: string }): Promise<ActionResult> {
+export async function updateSpendControlsAction(input: { monthlyCapInr: string; lowBalanceInr: string; autoRecharge: boolean; thresholdInr: string; amountInr: string }): Promise<ActionResult> {
   const ws = await getWorkspace();
   return run(async () => {
     await updateSpendControls(ws.user.id, ws.org.id, {
-      monthlySpendCapNano: usdOrNull(input.monthlyCapUsd),
-      lowBalanceThresholdNano: usdOrNull(input.lowBalanceUsd),
+      monthlySpendCapNano: rupeesOrNull(input.monthlyCapInr),
+      lowBalanceThresholdNano: rupeesOrNull(input.lowBalanceInr),
       autoRechargeEnabled: input.autoRecharge,
-      autoRechargeThresholdNano: usdOrNull(input.thresholdUsd),
-      autoRechargeAmountNano: usdOrNull(input.amountUsd),
+      autoRechargeThresholdNano: rupeesOrNull(input.thresholdInr),
+      autoRechargeAmountNano: rupeesOrNull(input.amountInr),
     });
   }, ["/dashboard/billing", "/dashboard/limits"]);
 }
@@ -360,17 +360,17 @@ export async function approveMcpToolAction(toolId: string, enabled: boolean): Pr
 
 // ── Agents ───────────────────────────────────────────────────────────────────
 
-export async function createAgentAction(input: { name: string; description: string; modelSlug: string; systemPrompt: string; temperature: number; maxSteps: number; budgetUsd: string; mcpServerIds: string[] }): Promise<ActionResult> {
+export async function createAgentAction(input: { name: string; description: string; modelSlug: string; systemPrompt: string; temperature: number; maxSteps: number; budgetInr: string; mcpServerIds: string[] }): Promise<ActionResult> {
   const ws = await getWorkspace();
   return run(async () => {
-    await createAgent(ws.user.id, ws.org.id, { ...input, budgetUsd: input.budgetUsd || null, projectId: ws.project.id });
+    await createAgent(ws.user.id, ws.org.id, { ...input, budgetInr: input.budgetInr || null, projectId: ws.project.id });
   }, "/dashboard/agents");
 }
 
-export async function createAgentVersionAction(agentId: string, input: { modelSlug: string; systemPrompt: string; temperature: number; maxSteps: number; budgetUsd: string; mcpServerIds: string[] }): Promise<ActionResult> {
+export async function createAgentVersionAction(agentId: string, input: { modelSlug: string; systemPrompt: string; temperature: number; maxSteps: number; budgetInr: string; mcpServerIds: string[] }): Promise<ActionResult> {
   const ws = await getWorkspace();
   return run(async () => {
-    await createAgentVersion(ws.user.id, ws.org.id, agentId, { ...input, budgetUsd: input.budgetUsd || null });
+    await createAgentVersion(ws.user.id, ws.org.id, agentId, { ...input, budgetInr: input.budgetInr || null });
   }, "/dashboard/agents");
 }
 

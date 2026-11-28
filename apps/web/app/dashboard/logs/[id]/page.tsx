@@ -7,7 +7,7 @@ import { PageHeader, Section, StatusPill } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { CodeBlock } from "@/components/ui/code-block";
 import { CopyButton } from "@/components/ui/copy-button";
-import { usd } from "@/lib/dashboard";
+import { rupees } from "@/lib/dashboard";
 import { formatDateTime, formatMs, formatNumber } from "@/lib/format";
 import { requireOrgPermission } from "@/lib/session";
 import { vendorName } from "@/lib/vendors";
@@ -173,7 +173,7 @@ export default async function RequestDetailPage({ params }: { params: Promise<{ 
               {r.cachedTokens ? <Field label="Cached tokens">{formatNumber(r.cachedTokens)}</Field> : null}
               {r.reasoningTokens ? <Field label="Reasoning tokens">{formatNumber(r.reasoningTokens)}</Field> : null}
               <Field label="Charged" mono>
-                ${usd(r.userChargeNano, 9)}
+                ₹{rupees(r.userChargeNano, 9)}
               </Field>
               {r.usageEstimated ? <Field label="Usage">estimated (provider returned no usage)</Field> : null}
             </dl>

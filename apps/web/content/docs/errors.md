@@ -13,7 +13,7 @@ Every error has the same shape:
     "message": "Your organization's credit balance is too low for this request. Add credits or enable auto-recharge.",
     "param": null,
     "request_id": "req_01J9Z4Q3W6M0Y8R2T5V7X9B1C3",
-    "details": { "balance_usd": "$0.02", "estimated_cost_usd": "$0.004500" }
+    "details": { "balance_inr": "₹1.80", "estimated_cost_inr": "₹0.405000" }
   }
 }
 ```

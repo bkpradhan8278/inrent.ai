@@ -175,7 +175,7 @@ export interface Model {
   status: string;
   /** `platform` (INRENT credits), `byok` (needs your provider key) or `unavailable`. */
   availability: "platform" | "byok" | "unavailable";
-  pricing: { currency: "USD"; unit: "per_1m_tokens"; input: string | null; output: string | null; cached_input: string | null } | null;
+  pricing: { currency: "INR"; unit: "per_1m_tokens"; input: string | null; output: string | null; cached_input: string | null } | null;
   providers: string[];
   dev_only?: boolean;
 }
@@ -195,7 +195,7 @@ export interface ApiKey {
   project: { id: string; name: string };
   permissions: string[];
   allowed_models?: string[];
-  spend_limit_usd?: string | null;
+  spend_limit_inr?: string | null;
   rpm_limit?: number | null;
   tpm_limit?: number | null;
   expires_at: string | null;
@@ -215,7 +215,7 @@ export interface KeyCreateParams {
   project_id?: string;
   permissions?: Array<"inference" | "keys:read" | "keys:write" | "usage:read" | "logs:read">;
   allowed_models?: string[];
-  spend_limit_usd?: string;
+  spend_limit_inr?: string;
   rpm_limit?: number;
   tpm_limit?: number;
   expires_at?: string;
@@ -229,19 +229,19 @@ export interface CurrentKey {
   organization_id: string;
   project: { id: string; name: string };
   permissions: string[];
-  limits: { spend_limit_usd: string | null; rpm: number; tpm: number };
-  usage: { spent_usd: string };
-  balance_usd: string;
+  limits: { spend_limit_inr: string | null; rpm: number; tpm: number };
+  usage: { spent_inr: string };
+  balance_inr: string;
   expires_at: string | null;
 }
 
 export interface UsageSummary {
   days: number;
-  balance_usd: string;
-  totals: { requests: number; errors: number; inputTokens: number; outputTokens: number; spend_usd: string; avgLatencyMs: number | null; p95LatencyMs: number | null; avgTtftMs: number | null; errorRate: number; fallbackRate: number };
-  daily: Array<{ date: string; requests: number; errors: number; input_tokens: number; output_tokens: number; spend_usd: string }>;
-  by_model: Array<{ model: string; requests: number; tokens: number; spend_usd: string }>;
-  by_provider: Array<{ provider: string; requests: number; errors: number; avg_latency_ms: number | null; spend_usd: string }>;
+  balance_inr: string;
+  totals: { requests: number; errors: number; inputTokens: number; outputTokens: number; spend_inr: string; avgLatencyMs: number | null; p95LatencyMs: number | null; avgTtftMs: number | null; errorRate: number; fallbackRate: number };
+  daily: Array<{ date: string; requests: number; errors: number; input_tokens: number; output_tokens: number; spend_inr: string }>;
+  by_model: Array<{ model: string; requests: number; tokens: number; spend_inr: string }>;
+  by_provider: Array<{ provider: string; requests: number; errors: number; avg_latency_ms: number | null; spend_inr: string }>;
   demo_data: boolean;
 }
 
@@ -256,7 +256,7 @@ export interface RequestLog {
   error_code: string | null;
   input_tokens: number;
   output_tokens: number;
-  cost_usd: string;
+  cost_inr: string;
   latency_ms: number | null;
   ttft_ms: number | null;
   fallbacks: number;
@@ -277,7 +277,7 @@ export interface RequestDetail {
   http_status: number;
   error: { type: string | null; code: string | null; message: string | null } | null;
   usage: { input_tokens: number; output_tokens: number; cached_tokens: number; estimated: boolean };
-  cost_usd: string;
+  cost_inr: string;
   latency_ms: number | null;
   ttft_ms: number | null;
   routing: unknown;

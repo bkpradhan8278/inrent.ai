@@ -16,7 +16,7 @@ r = client.chat.completions.create(
     messages=[{"role": "user", "content": "Hello"}],
     inrent={"route": "lowest_latency"},
 )
-print(r["choices"][0]["message"]["content"], r.meta["request_id"], r.meta["cost_usd"])
+print(r["choices"][0]["message"]["content"], r.meta["request_id"], r.meta["cost_inr"])
 
 # Streaming
 with client.chat.completions.create(model="inrent/auto", messages=[{"role": "user", "content": "Write a haiku"}], stream=True) as stream:

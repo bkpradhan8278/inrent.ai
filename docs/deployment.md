@@ -50,7 +50,7 @@ Re-run the deploy workflow with `ref` set to the previous good commit. Images ar
 - [ ] Strong random values for `BETTER_AUTH_SECRET`, `API_KEY_PEPPER`, `INTERNAL_SERVICE_SECRET`, `IP_HASH_SALT`, and a 32-byte `INRENT_ENCRYPTION_KEYS` entry.
 - [ ] `TRUST_PROXY=true` only behind your load balancer. `METRICS_TOKEN` set and Prometheus configured with it.
 - [ ] Ingress: response buffering **off** for the API host, read timeout ≥ 600 s, body size ≥ 20 MB.
-- [ ] Payment providers in live mode with webhooks pointing at `https://inrent.ai/api/webhooks/{stripe|razorpay}`. For Razorpay, set `RAZORPAY_USD_INR_RATE` from your FX policy.
+- [ ] Payment providers in live mode with webhooks pointing at `https://inrent.ai/api/webhooks/{stripe|razorpay}`. Credits are in rupees and charged in INR; set the USD→INR rate for AI model prices in Admin → Billing.
 - [ ] Email provider configured (`EMAIL_PROVIDER=resend|sendgrid`, `EMAIL_FROM` on a verified domain).
 - [ ] `SENTRY_DSN` and `OTEL_EXPORTER_OTLP_ENDPOINT` for error reporting and tracing. Alert rules from `infrastructure/prometheus/alerts.yml`.
 - [ ] Database backups with point-in-time recovery, and a tested restore.

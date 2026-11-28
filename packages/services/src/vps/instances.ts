@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { formatUsd } from "@inrent/core";
+import { formatMoney } from "@inrent/core";
 import type { Prisma } from "@inrent/db";
 import { prisma, type TransactionClient, type VpsInstanceStatus } from "@inrent/db";
 import { recordAudit } from "../audit";
@@ -7,7 +7,7 @@ import { requireOrgPermission } from "../authz";
 import { getBalance } from "../billing";
 import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
-import { effectiveMonthlyCents, hourlyNano, orderDepositNano } from "./pricing";
+import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
 import { settleInstance } from "./billing";
 
 /**
@@ -80,7 +80,7 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     backupsEnabled: row.backupsEnabled,
     /** What the server costs per month now, including backups. */
     effectiveMonthlyCents: effectiveMonthlyCents(row),
-    hourlyNano: hourlyNano(effectiveMonthlyCents(row)).toString(),
+    hourlyNano: hourlyNano(effectivePrice(row)).toString(),
     suspendedReason: row.suspendedReason,
     lastError: row.lastError,
     /** True when the server lives on a simulator node: no real machine exists for it. */
@@ -286,7 +286,8 @@ export async function orderCatalog() {
       bandwidthGb: p.bandwidthGb,
       tagline: p.tagline,
       priceMonthlyCents: p.priceMonthlyCents,
-      hourlyNano: p.priceMonthlyCents === null ? null : hourlyNano(p.priceMonthlyCents).toString(),
+      priceHourlyCents: p.priceHourlyCents,
+      hourlyNano: p.priceMonthlyCents === null ? null : hourlyNano({ priceMonthlyCents: p.priceMonthlyCents, priceHourlyCents: p.priceHourlyCents }).toString(),
     })),
   };
 }
@@ -381,16 +382,17 @@ export async function createInstance(
   if (plan.priceMonthlyCents === null && !opts.staffTest)
     throw new UnavailableError(`${plan.name} is not on sale yet.`);
   const priceMonthlyCents = opts.staffTest ? 0 : plan.priceMonthlyCents!;
+  const priceHourlyCents = opts.staffTest ? 0 : plan.priceHourlyCents;
   if (plan.diskGb < image.minDiskGb)
     throw new ValidationError(`${image.name} needs at least ${image.minDiskGb} GB of disk.`);
 
   // One wallet: the server is paid from the same balance as the AI API.
-  const deposit = orderDepositNano(priceMonthlyCents);
+  const deposit = orderDepositNano({ priceMonthlyCents, priceHourlyCents });
   const balance = await getBalance(organizationId);
   if (balance < deposit && !opts.staffTest) {
     throw new ServiceError(
       "insufficient_credits",
-      `Add credits first: a ${plan.name} server needs at least ${formatUsd(deposit)} in the wallet (one day of use). Your balance is ${formatUsd(balance)}.`,
+      `Add credits first: a ${plan.name} server needs at least ${formatMoney(deposit)} in the wallet (one day of use). Your balance is ${formatMoney(balance)}.`,
       402,
     );
   }
@@ -456,6 +458,7 @@ export async function createInstance(
         diskGb: plan.diskGb,
         bandwidthGb: plan.bandwidthGb,
         priceMonthlyCents,
+        priceHourlyCents,
         sshKeys: { create: keys.map((k) => ({ sshKeyId: k.id })) },
         firewall: {
           create: DEFAULT_FIREWALL.map(([protocol, portRange, note], position) => ({

@@ -66,7 +66,7 @@ curl {{API_BASE_URL}}/chat/completions \
   -d '{"model":"inrent/auto","messages":[{"role":"user","content":"Say hello in five languages."}]}'
 ```
 
-The response includes `x-request-id`, `x-inrent-provider` and `x-inrent-cost-usd` headers, and the request appears in **Dashboard → Logs** within seconds.
+The response includes `x-request-id`, `x-inrent-provider` and `x-inrent-cost-inr` headers, and the request appears in **Dashboard → Logs** within seconds.
 
 ## Next steps
 

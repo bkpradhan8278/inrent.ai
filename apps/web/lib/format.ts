@@ -1,4 +1,4 @@
-/** Client-safe formatters. Money values arrive from the server as decimal USD strings. */
+/** Client-safe formatters. Money values arrive from the server as decimal rupee strings. */
 
 export function formatNumber(n: number, opts: Intl.NumberFormatOptions = {}): string {
   return new Intl.NumberFormat("en-US", opts).format(n);
@@ -8,20 +8,22 @@ export function formatCompact(n: number): string {
   return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(n);
 }
 
-export function formatUsdString(usd: string | number | null | undefined, opts: { precise?: boolean } = {}): string {
-  if (usd === null || usd === undefined || usd === "") return "—";
-  const n = Number(usd);
+/** "1234.5" → "₹1,234.50" (Indian digit grouping); amounts under one paisa keep 6 decimals. */
+export function formatRupees(rupees: string | number | null | undefined, opts: { precise?: boolean } = {}): string {
+  if (rupees === null || rupees === undefined || rupees === "") return "—";
+  const n = Number(rupees);
   if (!Number.isFinite(n)) return "—";
   const abs = Math.abs(n);
   const digits = opts.precise || (abs > 0 && abs < 0.01) ? 6 : 2;
-  return `${n < 0 ? "-" : ""}$${abs.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: digits })}`;
+  return `${n < 0 ? "-" : ""}₹${abs.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: digits })}`;
 }
 
 export function formatPerMillion(price: string | null | undefined): string | null {
   if (price === null || price === undefined) return null;
   const [w = "0", f = ""] = price.split(".");
   const frac = f.replace(/0+$/, "");
-  return frac ? `$${w}.${frac}` : `$${w}`;
+  const whole = Number(w).toLocaleString("en-IN");
+  return frac ? `₹${whole}.${frac}` : `₹${whole}`;
 }
 
 export function formatDate(d: string | Date, opts: Intl.DateTimeFormatOptions = { dateStyle: "medium" }): string {

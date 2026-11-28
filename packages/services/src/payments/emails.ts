@@ -1,5 +1,5 @@
 import { prisma, type Payment } from "@inrent/db";
-import { formatUsd } from "@inrent/core";
+import { formatMoney } from "@inrent/core";
 import { dashboardUrl } from "../dashboardUrl";
 import { isPlaceholderEmail } from "../email";
 import { enqueueEmail } from "../queue";
@@ -61,7 +61,7 @@ export async function queuePaymentEmail(payment: Payment, kind: "receipt" | "fai
         {
           name: recipient.name,
           amountFormatted,
-          creditsFormatted: formatUsd(payment.creditsNano),
+          creditsFormatted: formatMoney(payment.creditsNano),
           method: payment.provider === "STRIPE" ? "Stripe" : "Razorpay",
           reference: payment.id,
           paidAtIso: payment.updatedAt.toISOString(),

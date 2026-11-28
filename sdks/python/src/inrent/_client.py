@@ -37,7 +37,7 @@ def response_meta(headers: Mapping[str, str], status: int) -> Dict[str, Any]:
         "model": headers.get("x-inrent-model"),
         "fallbacks": int(fallbacks) if fallbacks is not None else None,
         "billing_mode": headers.get("x-inrent-billing-mode"),
-        "cost_usd": headers.get("x-inrent-cost-usd"),
+        "cost_inr": headers.get("x-inrent-cost-inr"),
         "status": status,
     }
 

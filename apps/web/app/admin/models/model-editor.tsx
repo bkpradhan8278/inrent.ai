@@ -191,9 +191,9 @@ function PriceForm({ e, defaultMarkup, onDone }: { e: Endpoint; defaultMarkup: s
       <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {(
           [
-            ["input", "Input $/1M"],
-            ["output", "Output $/1M"],
-            ["cached", "Cached in $/1M"],
+            ["input", "Input US$/1M"],
+            ["output", "Output US$/1M"],
+            ["cached", "Cached in US$/1M"],
             ["perImage", "Per image $"],
             ["perRequest", "Per request $"],
             ["markup", "Markup %"],
@@ -212,7 +212,7 @@ function PriceForm({ e, defaultMarkup, onDone }: { e: Endpoint; defaultMarkup: s
           Pricing source (required)
         </Label>
         <Input id={`src-${e.id}`} value={v.source} onChange={(x) => setV({ ...v, source: x.target.value })} placeholder="Provider pricing page URL + date checked, or contract reference" required minLength={4} className="h-8" />
-        <FieldHint>Enter the provider&apos;s cost price. Customers pay cost × (1 + markup). Never estimate a price.</FieldHint>
+        <FieldHint>Enter the provider&apos;s cost price in US dollars, as the provider lists it. Customers pay cost × (1 + markup), converted to rupees at the rate set in Admin → Billing. Never estimate a price.</FieldHint>
       </div>
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onDone}>

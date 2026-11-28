@@ -1,7 +1,7 @@
 import { Command, CommanderError, Option } from "commander";
 import { Inrent, InrentError, type ChatMessage, type Model } from "@inrent/sdk";
 import { configPath as defaultConfigPath, loadConfig, maskKey, resolveSettings, saveConfig, SETTABLE_KEYS, type CliConfig, type SettableKey } from "./config";
-import { colors, compact, context, ms, perMillion, table, usd } from "./format";
+import { colors, compact, context, inr, ms, perMillion, table } from "./format";
 import type { Io } from "./io";
 
 export const CLI_VERSION = "0.1.0";
@@ -123,7 +123,7 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
         saveConfig(cfgPath, cfg);
         if (g(cmd).json) return printJson({ ok: true, config_path: cfgPath, key: info ? { name: info.name, environment: info.environment, project: info.project.name } : null });
         print(`${col.green("✓")} Saved credentials to ${cfgPath}`);
-        if (info) print(`  Key ${col.bold(info.name)} (${info.environment}) · project ${info.project.name} · balance ${usd(info.balance_usd)}`);
+        if (info) print(`  Key ${col.bold(info.name)} (${info.environment}) · project ${info.project.name} · balance ${inr(info.balance_inr)}`);
         if (s.apiKeySource === "env") print(col.dim("  Note: INRENT_API_KEY is set and takes precedence over the saved key."));
       }),
     );
@@ -227,8 +227,8 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
           else if (key) {
             print(`${col.bold("Key")}      ${key.name} ${col.dim(`(${key.prefix}…, ${key.environment}, from ${s.apiKeySource})`)}`);
             print(`${col.bold("Project")}  ${key.project.name}`);
-            print(`${col.bold("Balance")}  ${usd(key.balance_usd)}   ${col.dim(`spent with this key ${usd(key.usage.spent_usd)}`)}`);
-            print(`${col.bold("Limits")}   ${key.limits.rpm} rpm · ${compact(key.limits.tpm)} tpm${key.limits.spend_limit_usd ? ` · spend limit ${usd(key.limits.spend_limit_usd)}` : ""}`);
+            print(`${col.bold("Balance")}  ${inr(key.balance_inr)}   ${col.dim(`spent with this key ${inr(key.usage.spent_inr)}`)}`);
+            print(`${col.bold("Limits")}   ${key.limits.rpm} rpm · ${compact(key.limits.tpm)} tpm${key.limits.spend_limit_inr ? ` · spend limit ${inr(key.limits.spend_limit_inr)}` : ""}`);
             print(`${col.bold("Scopes")}   ${key.permissions.join(", ")}`);
           }
         }
@@ -318,7 +318,7 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
     .addOption(new Option("--env <environment>", "environment").choices(["development", "staging", "production"]).default("development"))
     .option("--permissions <list>", "comma-separated: inference,keys:read,keys:write,usage:read,logs:read", "inference")
     .option("--models <list>", "comma-separated allowed model slugs")
-    .option("--spend-limit <usd>", "lifetime spend limit in USD")
+    .option("--spend-limit <inr>", "lifetime spend limit in rupees")
     .option("--rpm <n>", "requests per minute", (v) => Number.parseInt(v, 10))
     .option("--tpm <n>", "tokens per minute", (v) => Number.parseInt(v, 10))
     .option("--expires <date>", "expiry date (YYYY-MM-DD)")
@@ -330,7 +330,7 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
           environment: opts.env,
           permissions: split(opts.permissions) as Parameters<Inrent["keys"]["create"]>[0]["permissions"],
           allowed_models: split(opts.models),
-          spend_limit_usd: opts.spendLimit,
+          spend_limit_inr: opts.spendLimit,
           rpm_limit: opts.rpm,
           tpm_limit: opts.tpm,
           expires_at: opts.expires ? new Date(`${opts.expires}T23:59:59Z`).toISOString() : undefined,
@@ -377,13 +377,13 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
         const col = c(cmd);
         const t = u.totals;
         print(`${col.bold(`Last ${u.days} days`)}${u.demo_data ? col.yellow("  (includes demo data)") : ""}`);
-        print(`  Spend     ${usd(t.spend_usd)}      Balance ${usd(u.balance_usd)}`);
+        print(`  Spend     ${inr(t.spend_inr)}      Balance ${inr(u.balance_inr)}`);
         print(`  Requests  ${compact(t.requests)}   errors ${(t.errorRate * 100).toFixed(1)}%   fallbacks ${(t.fallbackRate * 100).toFixed(1)}%`);
         print(`  Tokens    ${compact(t.inputTokens)} in · ${compact(t.outputTokens)} out`);
         print(`  Latency   avg ${ms(t.avgLatencyMs)} · p95 ${ms(t.p95LatencyMs)} · TTFT ${ms(t.avgTtftMs)}`);
         if (u.by_model.length) {
           print("");
-          print(table(["MODEL", "REQUESTS", "TOKENS", "SPEND"], u.by_model.map((m) => [m.model, compact(m.requests), compact(m.tokens), usd(m.spend_usd, 4)]), { right: [1, 2, 3], dim: col.dim }));
+          print(table(["MODEL", "REQUESTS", "TOKENS", "SPEND"], u.by_model.map((m) => [m.model, compact(m.requests), compact(m.tokens), inr(m.spend_inr, 4)]), { right: [1, 2, 3], dim: col.dim }));
         }
       }),
     );
@@ -408,7 +408,7 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
                 ["model", `${r.model ?? r.model_requested}${r.model && r.model !== r.model_requested ? col.dim(` (requested ${r.model_requested})`) : ""}`],
                 ["provider", `${r.provider ?? "—"} · ${r.billing_mode}`],
                 ["tokens", `${r.usage.input_tokens} in · ${r.usage.output_tokens} out${r.usage.estimated ? " (estimated)" : ""}`],
-                ["cost", usd(r.cost_usd)],
+                ["cost", inr(r.cost_inr)],
                 ["latency", `${ms(r.latency_ms)} · TTFT ${ms(r.ttft_ms)}`],
                 ...(r.error ? [["error", `${r.http_status} ${r.error.code ?? ""} — ${r.error.message ?? ""}`]] : []),
               ],
@@ -422,7 +422,7 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
         print(
           table(
             ["TIME", "REQUEST", "MODEL", "PROVIDER", "STATUS", "TOKENS", "COST", "LATENCY"],
-            res.data.map((r) => [new Date(r.created_at).toISOString().slice(5, 19).replace("T", " "), r.request_id, r.model, r.provider ?? "—", r.status === "success" ? col.green("ok") : col.red(`${r.http_status} ${r.error_code ?? r.status}`), compact(r.input_tokens + r.output_tokens), usd(r.cost_usd), ms(r.latency_ms)]),
+            res.data.map((r) => [new Date(r.created_at).toISOString().slice(5, 19).replace("T", " "), r.request_id, r.model, r.provider ?? "—", r.status === "success" ? col.green("ok") : col.red(`${r.http_status} ${r.error_code ?? r.status}`), compact(r.input_tokens + r.output_tokens), inr(r.cost_inr), ms(r.latency_ms)]),
             { right: [5, 6, 7], dim: col.dim },
           ),
         );
@@ -450,7 +450,7 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
           const latency = Math.round(performance.now() - started);
           if (g(cmd).json) return printJson({ response: r, meta: r._meta, latency_ms: latency });
           print(r.choices[0]?.message.content ?? "");
-          print(col.dim(`\n${[r._meta.model ?? r.model, r._meta.provider, ms(latency), r.usage ? `${r.usage.prompt_tokens}→${r.usage.completion_tokens} tokens` : null, r._meta.costUsd ? usd(r._meta.costUsd) : null, r._meta.requestId].filter(Boolean).join(" · ")}`));
+          print(col.dim(`\n${[r._meta.model ?? r.model, r._meta.provider, ms(latency), r.usage ? `${r.usage.prompt_tokens}→${r.usage.completion_tokens} tokens` : null, r._meta.costInr ? inr(r._meta.costInr) : null, r._meta.requestId].filter(Boolean).join(" · ")}`));
           return;
         }
         const stream = await api.chat.completions.create({ model, messages, max_tokens: opts.maxTokens, stream: true });

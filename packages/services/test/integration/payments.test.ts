@@ -45,10 +45,12 @@ describe("payments", () => {
   it("fixes the credit amount server-side at checkout", async () => {
     const user = await createUser();
     const { org } = await createOrg(user.id);
-    const { paymentId, checkout } = await startCreditPurchase(user.id, org.id, { amountCents: 2500 });
+    const { paymentId, checkout } = await startCreditPurchase(user.id, org.id, { amountPaise: 250_000, provider: "STRIPE" });
     expect(checkout.kind).toBe("redirect");
     const payment = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
-    expect(payment.creditsNano).toBe(25_000_000_000n);
+    expect(payment.creditsNano).toBe(2_500_000_000_000n); // ₹2,500
+    expect(payment.amountCents).toBe(250_000);
+    expect(payment.currency).toBe("inr");
     expect(payment.status).toBe("PENDING");
   });
 
@@ -57,16 +59,16 @@ describe("payments", () => {
     const viewer = await createUser();
     const { org } = await createOrg(owner.id);
     await prisma.membership.create({ data: { organizationId: org.id, userId: viewer.id, role: "VIEWER" } });
-    await expect(startCreditPurchase(owner.id, org.id, { amountCents: 100 })).rejects.toThrow(/between/);
-    await expect(startCreditPurchase(viewer.id, org.id, { amountCents: 1000 })).rejects.toThrow(/permission/);
+    await expect(startCreditPurchase(owner.id, org.id, { amountPaise: 5_000, provider: "STRIPE" })).rejects.toThrow(/between/);
+    await expect(startCreditPurchase(viewer.id, org.id, { amountPaise: 100_000, provider: "STRIPE" })).rejects.toThrow(/permission/);
   });
 
   it("cannot duplicate credits — repeated, concurrent and re-sent webhooks grant once", async () => {
     const user = await createUser();
     const { org } = await createOrg(user.id);
-    const { paymentId } = await startCreditPurchase(user.id, org.id, { amountCents: 1000 });
+    const { paymentId } = await startCreditPurchase(user.id, org.id, { amountPaise: 100_000, provider: "STRIPE" });
     const payment = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
-    const body = (eventId: string) => JSON.stringify({ eventId, type: "succeeded", rawType: "checkout.session.completed", providerPaymentId: payment.providerPaymentId, amountCents: 1000 });
+    const body = (eventId: string) => JSON.stringify({ eventId, type: "succeeded", rawType: "checkout.session.completed", providerPaymentId: payment.providerPaymentId, amountCents: 100_000 });
 
     const results = await Promise.all([
       processPaymentWebhook("STRIPE", body("evt_1"), headers()),
@@ -78,7 +80,7 @@ describe("payments", () => {
 
     expect(results.filter((r) => r === "processed")).toHaveLength(1);
     expect(again).toBe("duplicate");
-    expect(await getBalance(org.id)).toBe(10_000_000_000n);
+    expect(await getBalance(org.id)).toBe(1_000_000_000_000n);
     expect(await prisma.creditTransaction.count({ where: { organizationId: org.id, type: "PURCHASE" } })).toBe(1);
   });
 
@@ -89,7 +91,7 @@ describe("payments", () => {
   it("does not grant credits when the paid amount does not match", async () => {
     const user = await createUser();
     const { org } = await createOrg(user.id);
-    const { paymentId } = await startCreditPurchase(user.id, org.id, { amountCents: 5000 });
+    const { paymentId } = await startCreditPurchase(user.id, org.id, { amountPaise: 500_000, provider: "STRIPE" });
     const payment = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
     await processPaymentWebhook("STRIPE", JSON.stringify({ eventId: "evt_x", type: "succeeded", rawType: "x", providerPaymentId: payment.providerPaymentId, amountCents: 1 }), headers());
     expect(await getBalance(org.id)).toBe(0n);
@@ -99,9 +101,9 @@ describe("payments", () => {
   it("records failures and refunds", async () => {
     const user = await createUser();
     const { org } = await createOrg(user.id);
-    const { paymentId } = await startCreditPurchase(user.id, org.id, { amountCents: 1000 });
+    const { paymentId } = await startCreditPurchase(user.id, org.id, { amountPaise: 100_000, provider: "STRIPE" });
     const p = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
-    await processPaymentWebhook("STRIPE", JSON.stringify({ eventId: "e1", type: "succeeded", rawType: "x", providerPaymentId: p.providerPaymentId, amountCents: 1000 }), headers());
+    await processPaymentWebhook("STRIPE", JSON.stringify({ eventId: "e1", type: "succeeded", rawType: "x", providerPaymentId: p.providerPaymentId, amountCents: 100_000 }), headers());
     await processPaymentWebhook("STRIPE", JSON.stringify({ eventId: "e2", type: "refunded", rawType: "x", providerPaymentId: p.providerPaymentId }), headers());
     expect(await getBalance(org.id)).toBe(0n);
     expect((await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } })).status).toBe("REFUNDED");

@@ -1,18 +1,18 @@
 "use client";
 
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { formatCompact, formatMs, formatUsdString } from "@/lib/format";
+import { formatCompact, formatMs, formatRupees } from "@/lib/format";
 
 export interface ChartPoint {
   date: string;
   requests: number;
   errors: number;
   tokens: number;
-  spendUsd: number;
+  spendInr: number;
   latencyMs: number | null;
 }
 
-type Metric = "requests" | "tokens" | "spendUsd" | "latencyMs" | "errors";
+type Metric = "requests" | "tokens" | "spendInr" | "latencyMs" | "errors";
 
 /**
  * Series colours are theme tokens. SVG presentation attributes cannot read CSS variables, so marks
@@ -21,7 +21,7 @@ type Metric = "requests" | "tokens" | "spendUsd" | "latencyMs" | "errors";
 const COLORS: Record<Metric, { text: string; token: string }> = {
   requests: { text: "text-accent", token: "var(--color-accent)" },
   tokens: { text: "text-iris", token: "var(--color-iris)" },
-  spendUsd: { text: "text-amber", token: "var(--color-amber)" },
+  spendInr: { text: "text-amber", token: "var(--color-amber)" },
   latencyMs: { text: "text-iris", token: "var(--color-iris)" },
   errors: { text: "text-danger", token: "var(--color-danger)" },
 };
@@ -32,7 +32,7 @@ const TICK = { fill: "currentColor", fontSize: 11 };
 
 function formatValue(metric: Metric, v: number | null | undefined) {
   if (v === null || v === undefined) return "—";
-  if (metric === "spendUsd") return formatUsdString(v);
+  if (metric === "spendInr") return formatRupees(v);
   if (metric === "latencyMs") return formatMs(v);
   return formatCompact(v);
 }
@@ -64,7 +64,7 @@ export function MetricAreaChart({ data, metric, height = 220 }: { data: ChartPoi
           </defs>
           <CartesianGrid vertical={false} />
           <XAxis dataKey="date" tickFormatter={shortDate} tick={TICK} axisLine={false} tickLine={false} minTickGap={24} />
-          <YAxis tickFormatter={(v: number) => formatValue(metric, v)} tick={TICK} axisLine={false} tickLine={false} width={metric === "spendUsd" ? 72 : 56} />
+          <YAxis tickFormatter={(v: number) => formatValue(metric, v)} tick={TICK} axisLine={false} tickLine={false} width={metric === "spendInr" ? 72 : 56} />
           <Tooltip content={<ChartTooltip metric={metric} />} cursor={{ className: "stroke-ink/15" }} />
           <Area type="monotone" dataKey={metric} className={color.text} stroke="currentColor" strokeWidth={1.75} fill={`url(#${id})`} isAnimationActive={false} connectNulls />
         </AreaChart>

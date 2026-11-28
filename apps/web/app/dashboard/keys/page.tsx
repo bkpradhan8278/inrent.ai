@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { listApiKeys } from "@inrent/services";
 import { PageHeader } from "@/components/dashboard/ui";
-import { usd } from "@/lib/dashboard";
+import { rupeesPlain } from "@/lib/dashboard";
 import { getWorkspace } from "@/lib/session";
 import { site } from "@/lib/site";
 import { KeysManager, type KeyRow } from "./keys-manager";
@@ -22,7 +22,7 @@ export default async function KeysPage({ searchParams }: { searchParams: Promise
     projectName: ws.projects.find((p) => p.id === k.projectId)?.name ?? "—",
     permissions: k.permissions,
     allowedModels: k.allowedModels,
-    spendLimitUsd: k.spendLimitNano !== null ? usd(k.spendLimitNano) : "",
+    spendLimitInr: k.spendLimitNano !== null ? rupeesPlain(k.spendLimitNano) : "",
     rpmLimit: k.rpmLimit,
     tpmLimit: k.tpmLimit,
     expiresAt: k.expiresAt?.toISOString() ?? null,

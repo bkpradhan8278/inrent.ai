@@ -33,14 +33,14 @@ interface Metrics {
   latencyMs: number | null;
   inputTokens: number | null;
   outputTokens: number | null;
-  costUsd: number | null;
+  costInr: number | null;
   costEstimated: boolean;
   requestId: string | null;
   provider: string | null;
   fallbacks: number | null;
 }
 
-const EMPTY_METRICS: Metrics = { ttftMs: null, latencyMs: null, inputTokens: null, outputTokens: null, costUsd: null, costEstimated: false, requestId: null, provider: null, fallbacks: null };
+const EMPTY_METRICS: Metrics = { ttftMs: null, latencyMs: null, inputTokens: null, outputTokens: null, costInr: null, costEstimated: false, requestId: null, provider: null, fallbacks: null };
 
 export interface PlaygroundState {
   model: string;
@@ -223,7 +223,7 @@ export function Playground({
           latencyMs: Math.round(performance.now() - started),
           inputTokens: usage?.prompt_tokens ?? null,
           outputTokens: usage?.completion_tokens ?? null,
-          costUsd: cost,
+          costInr: cost,
           costEstimated: true,
         });
       } else {
@@ -231,7 +231,7 @@ export function Playground({
         const msg = json.choices?.[0]?.message;
         update(msg?.content ?? (msg?.tool_calls ? JSON.stringify(msg.tool_calls, null, 2) : ""));
         const latency = Math.round(performance.now() - started);
-        const charged = res.headers.get("x-inrent-cost-usd");
+        const charged = res.headers.get("x-inrent-cost-inr");
         setMetrics({
           ...EMPTY_METRICS,
           ...head,
@@ -239,7 +239,7 @@ export function Playground({
           latencyMs: latency,
           inputTokens: json.usage?.prompt_tokens ?? null,
           outputTokens: json.usage?.completion_tokens ?? null,
-          costUsd: charged ? Number(charged) : null,
+          costInr: charged ? Number(charged) : null,
           costEstimated: false,
         });
       }
@@ -411,7 +411,7 @@ export function Playground({
             ["Input", metrics.inputTokens === null ? "—" : formatNumber(metrics.inputTokens)],
             ["Output", metrics.outputTokens === null ? "—" : formatNumber(metrics.outputTokens)],
             ["Total", metrics.inputTokens === null ? "—" : formatNumber((metrics.inputTokens ?? 0) + (metrics.outputTokens ?? 0))],
-            [metrics.costEstimated ? "Est. cost" : "Cost", metrics.costUsd === null ? "—" : `$${metrics.costUsd.toFixed(6)}`],
+            [metrics.costEstimated ? "Est. cost" : "Cost", metrics.costInr === null ? "—" : `₹${metrics.costInr.toFixed(6)}`],
             ["Provider", metrics.provider ?? "—"],
           ].map(([k, v]) => (
             <div key={k} className="bg-surface px-3 py-2">

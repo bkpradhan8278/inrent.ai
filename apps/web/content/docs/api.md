@@ -97,7 +97,7 @@ Models are addressed as `vendor/model`, for example `openai/gpt-4.1` or `qwen/qw
 | `x-inrent-model` | Model that served the request. |
 | `x-inrent-fallbacks` | Number of providers tried before success. |
 | `x-inrent-billing-mode` | `platform` (INRENT credits) or `byok`. |
-| `x-inrent-cost-usd` | Amount charged to your balance (non-streaming). |
+| `x-inrent-cost-inr` | Amount charged to your balance (non-streaming). |
 | `x-ratelimit-*` | Remaining requests and tokens in the current window. |
 
 Response bodies follow the OpenAI format, with an extra top-level `provider` field.

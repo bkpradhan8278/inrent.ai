@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { describeZodError, Errors, evaluateRateLimits, InrentError, nanoToUsdString, roleCan, type OrgPermission, type RateLimitRule } from "@inrent/core";
+import { describeZodError, Errors, evaluateRateLimits, InrentError, nanoToDecimalString, roleCan, type OrgPermission, type RateLimitRule } from "@inrent/core";
 import { hashIp } from "@inrent/core/server";
 import { prisma } from "@inrent/db";
 import { ServiceError } from "@inrent/services";
@@ -205,8 +205,9 @@ function id(c: Context<GatewayEnv>, name: string, what: string): string {
 
 // ── JSON shapes ──────────────────────────────────────────────────────────────
 
-const usd = (cents: number | null) => (cents === null ? null : (cents / 100).toFixed(2));
-const hourlyUsd = (nano: string | null) => (nano === null ? null : nanoToUsdString(BigInt(nano), 6));
+/** Paise → rupees as a decimal string ("529.00"). */
+const rupees = (paise: number | null) => (paise === null ? null : (paise / 100).toFixed(2));
+const hourlyRupees = (nano: string | null) => (nano === null ? null : nanoToDecimalString(BigInt(nano), 6));
 
 export function serverJson(s: SerializedInstance) {
   return {
@@ -228,10 +229,10 @@ export function serverJson(s: SerializedInstance) {
     firewall_enabled: s.firewallEnabled,
     backups_enabled: s.backupsEnabled,
     price: {
-      currency: "USD",
-      monthly_usd: usd(s.effectiveMonthlyCents),
-      hourly_usd: hourlyUsd(s.hourlyNano),
-      plan_monthly_usd: usd(s.priceMonthlyCents),
+      currency: "INR",
+      monthly_inr: rupees(s.effectiveMonthlyCents),
+      hourly_inr: hourlyRupees(s.hourlyNano),
+      plan_monthly_inr: rupees(s.priceMonthlyCents),
     },
     suspended_reason: s.suspendedReason,
     last_error: s.lastError,
@@ -348,7 +349,7 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
         description: p.tagline,
         /** Plans without a price are listed but cannot be ordered yet. */
         on_sale: p.priceMonthlyCents !== null,
-        price: { currency: "USD", monthly_usd: usd(p.priceMonthlyCents), hourly_usd: hourlyUsd(p.hourlyNano) },
+        price: { currency: "INR", monthly_inr: rupees(p.priceMonthlyCents), hourly_inr: hourlyRupees(p.hourlyNano) },
       })),
     });
   });
@@ -524,7 +525,7 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     const b = await body(c, backupsSchema);
     if (b.enabled) refuseSpendLimitedKey(ctx.auth, "turn on backups");
     const r = await guarded(() => setBackups(ctx.userId, ctx.organizationId, serverId, b.enabled, ctx.meta));
-    return c.json({ data: { enabled: b.enabled, price: { currency: "USD", monthly_usd: usd(r.effectiveMonthlyCents) } } });
+    return c.json({ data: { enabled: b.enabled, price: { currency: "INR", monthly_inr: rupees(r.effectiveMonthlyCents) } } });
   });
 
   app.post("/v1/compute/servers/:id/backups", async (c) => {
@@ -541,7 +542,7 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     const plans = await guarded(() => resizeOptions(ctx.organizationId, serverId));
     return c.json({
       object: "list",
-      data: plans.map((p) => ({ slug: p.slug, name: p.name, vcpu: p.vcpu, memory_mb: p.ramMb, disk_gb: p.diskGb, bandwidth_gb: p.bandwidthGb, price: { currency: "USD", monthly_usd: usd(p.priceMonthlyCents), hourly_usd: hourlyUsd(p.hourlyNano) } })),
+      data: plans.map((p) => ({ slug: p.slug, name: p.name, vcpu: p.vcpu, memory_mb: p.ramMb, disk_gb: p.diskGb, bandwidth_gb: p.bandwidthGb, price: { currency: "INR", monthly_inr: rupees(p.priceMonthlyCents), hourly_inr: hourlyRupees(p.hourlyNano) } })),
     });
   });
 

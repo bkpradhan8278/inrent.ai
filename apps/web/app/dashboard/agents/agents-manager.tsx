@@ -17,7 +17,7 @@ interface Version {
   systemPrompt: string;
   temperature: number;
   maxSteps: number;
-  budgetUsd: string;
+  budgetInr: string;
   mcpServerIds: string[];
 }
 interface AgentRow {
@@ -35,7 +35,7 @@ interface FormV {
   systemPrompt: string;
   temperature: number;
   maxSteps: number;
-  budgetUsd: string;
+  budgetInr: string;
   mcpServerIds: string[];
 }
 
@@ -86,8 +86,8 @@ function AgentForm({ initial, models, servers, isNew, pending, onSubmit }: { ini
           <Input id="ag-steps" type="number" min={1} max={50} value={v.maxSteps} onChange={(e) => setV({ ...v, maxSteps: Number(e.target.value) })} />
         </div>
         <div className="grid gap-1.5">
-          <Label htmlFor="ag-budget">Budget per run (USD)</Label>
-          <Input id="ag-budget" inputMode="decimal" pattern="^\d+(\.\d{1,6})?$" value={v.budgetUsd} onChange={(e) => setV({ ...v, budgetUsd: e.target.value })} placeholder="No limit" />
+          <Label htmlFor="ag-budget">Budget per run (₹)</Label>
+          <Input id="ag-budget" inputMode="decimal" pattern="^\d+(\.\d{1,6})?$" value={v.budgetInr} onChange={(e) => setV({ ...v, budgetInr: e.target.value })} placeholder="No limit" />
         </div>
       </div>
       <fieldset className="grid gap-2">
@@ -120,7 +120,7 @@ export function AgentsManager({ canWrite, models, servers, agents }: { canWrite:
   const [creating, setCreating] = React.useState(false);
   const [editing, setEditing] = React.useState<AgentRow | null>(null);
   const [archiving, setArchiving] = React.useState<AgentRow | null>(null);
-  const blank: FormV = { name: "", description: "", modelSlug: models[0]?.slug ?? "", systemPrompt: "", temperature: 0.7, maxSteps: 8, budgetUsd: "1.00", mcpServerIds: [] };
+  const blank: FormV = { name: "", description: "", modelSlug: models[0]?.slug ?? "", systemPrompt: "", temperature: 0.7, maxSteps: 8, budgetInr: "1.00", mcpServerIds: [] };
 
   return (
     <>
@@ -153,7 +153,7 @@ export function AgentsManager({ canWrite, models, servers, agents }: { canWrite:
                   <dt className="text-fg-subtle">Model</dt>
                   <dd className="truncate font-mono text-fg">{a.version.modelSlug}</dd>
                   <dt className="text-fg-subtle">Budget / run</dt>
-                  <dd className="font-mono text-fg">{a.version.budgetUsd ? `$${a.version.budgetUsd}` : "none"}</dd>
+                  <dd className="font-mono text-fg">{a.version.budgetInr ? `₹₹{a.version.budgetInr}` : "none"}</dd>
                   <dt className="text-fg-subtle">Tools</dt>
                   <dd className="text-fg">{a.version.mcpServerIds.length} MCP server(s)</dd>
                 </dl>

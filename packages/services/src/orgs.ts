@@ -3,6 +3,7 @@ import { prisma, type MemberRole } from "@inrent/db";
 import { recordAudit } from "./audit";
 import { requireOrgPermission } from "./authz";
 import { ForbiddenError, NotFoundError, ValidationError } from "./errors";
+import { notify } from "./notifications";
 import { slugify, uniqueSlug } from "./slug";
 
 /**
@@ -177,6 +178,15 @@ export async function acceptInvitation(user: { id: string; email: string }, toke
     await tx.invitation.updateMany({ where: { organizationId: invitation.organizationId, email: invitation.email, acceptedAt: null, revokedAt: null }, data: { revokedAt: now } });
   });
   await recordAudit({ organizationId: invitation.organizationId, actorType: "USER", actorId: user.id, action: "member.joined", targetType: "user", targetId: user.id });
+  await notify({
+    organizationId: invitation.organizationId,
+    type: "member.joined",
+    title: `${user.email} joined your workspace`,
+    body: `They accepted the invitation and joined as ${invitation.role.toLowerCase()}.`,
+    link: "/dashboard/team",
+    dedupeKey: `member-joined:${invitation.id}`,
+    email: { audience: "admins", actionLabel: "View team" },
+  }).catch(() => undefined);
   return invitation.organizationId;
 }
 
@@ -191,6 +201,18 @@ export async function updateMemberRole(userId: string, organizationId: string, m
   }
   await prisma.membership.update({ where: { id: member.id }, data: { role } });
   await recordAudit({ organizationId, actorType: "USER", actorId: userId, action: "member.role_changed", targetType: "user", targetId: memberUserId, metadata: { from: member.role, to: role } });
+  if (member.role !== role) {
+    await notify({
+      organizationId,
+      userId: memberUserId,
+      type: "member.role_changed",
+      title: `Your role changed to ${role.toLowerCase()}`,
+      body: `An admin changed your role in this workspace from ${member.role.toLowerCase()} to ${role.toLowerCase()}.`,
+      link: "/dashboard/team",
+      dedupeKey: `member-role:${member.id}:${Date.now()}`,
+      email: { audience: "user", actionLabel: "Open workspace" },
+    }).catch(() => undefined);
+  }
 }
 
 export async function removeMember(userId: string, organizationId: string, memberUserId: string) {
@@ -204,6 +226,17 @@ export async function removeMember(userId: string, organizationId: string, membe
   }
   await prisma.membership.delete({ where: { id: member.id } });
   await recordAudit({ organizationId, actorType: "USER", actorId: userId, action: "member.removed", targetType: "user", targetId: memberUserId });
+  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true } });
+  await notify({
+    organizationId,
+    userId: memberUserId,
+    type: "member.removed",
+    title: `You were removed from ${org?.name ?? "a workspace"}`,
+    body: "An admin removed you from this INRENT workspace. You no longer have access to its keys, servers or billing.",
+    link: "/dashboard",
+    dedupeKey: `member-removed:${member.id}`,
+    email: { audience: "user", actionLabel: "Open INRENT", note: "If you think this was a mistake, contact the workspace owner." },
+  }).catch(() => undefined);
 }
 
 export async function updateOrganizationSettings(

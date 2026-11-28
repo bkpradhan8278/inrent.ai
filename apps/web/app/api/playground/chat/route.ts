@@ -4,7 +4,7 @@ import { getWorkspaceForRequest } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-const PASS_HEADERS = ["content-type", "x-request-id", "x-inrent-trace-id", "x-inrent-provider", "x-inrent-model", "x-inrent-fallbacks", "x-inrent-billing-mode", "x-inrent-cost-usd", "retry-after", "x-ratelimit-remaining-requests"];
+const PASS_HEADERS = ["content-type", "x-request-id", "x-inrent-trace-id", "x-inrent-provider", "x-inrent-model", "x-inrent-fallbacks", "x-inrent-billing-mode", "x-inrent-cost-inr", "retry-after", "x-ratelimit-remaining-requests"];
 
 function error(status: number, code: string, message: string) {
   return Response.json({ error: { type: status === 401 ? "authentication_error" : "invalid_request_error", code, message, param: null, request_id: null } }, { status });

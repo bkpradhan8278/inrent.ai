@@ -80,7 +80,7 @@ export async function removeIpsAction(input: { regionId: string; range: string }
 }
 export async function updatePlanAction(
   id: string,
-  input: { priceMonthlyCents?: number | null; active?: boolean },
+  input: { priceMonthlyCents?: number | null; priceHourlyCents?: number | null; active?: boolean },
 ) {
   return run(true, (a) => updateVpsPlan(a, id, input));
 }
@@ -93,6 +93,7 @@ export async function createPlanAction(input: {
   diskGb: number;
   bandwidthGb: number;
   priceMonthlyCents: number | null;
+  priceHourlyCents?: number | null;
 }) {
   return run(true, (a) => createVpsPlan(a, input));
 }

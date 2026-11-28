@@ -26,19 +26,20 @@ export function table(headers: string[], rows: string[][], opts: { right?: numbe
   return lines.join("\n");
 }
 
-export function usd(v: string | null | undefined, digits = 2): string {
+/** Rupee amount from a decimal string: "₹1,234.50", tiny amounts keep 6 decimals. */
+export function inr(v: string | null | undefined, digits = 2): string {
   if (v === null || v === undefined || v === "") return "—";
   const n = Number(v);
   if (!Number.isFinite(n)) return "—";
   const d = n !== 0 && Math.abs(n) < 0.01 ? 6 : digits;
-  return `$${n.toFixed(d)}`;
+  return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d })}`;
 }
 
 export function perMillion(v: string | null | undefined): string {
   if (v === null || v === undefined) return "—";
   const [w = "0", f = ""] = v.split(".");
   const frac = f.replace(/0+$/, "");
-  return frac ? `$${w}.${frac}` : `$${w}`;
+  return frac ? `₹${w}.${frac}` : `₹${w}`;
 }
 
 export function compact(n: number): string {
