@@ -8,6 +8,7 @@ import {
   Cpu,
   DatabaseBackup,
   HardDrive,
+  Mail,
   MemoryStick,
   Pencil,
   Plus,
@@ -16,6 +17,7 @@ import {
   ShieldOff,
   Trash2,
 } from "lucide-react";
+import Link from "next/link";
 import * as React from "react";
 import { formatLifecycleDate } from "@inrent/core";
 import { ConfirmDialog, useAction } from "@/components/dashboard/client-kit";
@@ -39,6 +41,37 @@ import {
 } from "../actions";
 
 // ── Firewall ─────────────────────────────────────────────────────────────────
+
+/** INRENT's outbound port 25 policy: blocked unless staff opened it after a support request. */
+function OutboundSmtpNote({ allowed, serverName }: { allowed: boolean; serverName: string }) {
+  const ticket = `/dashboard/support?subject=${encodeURIComponent(`Open outbound port 25 (SMTP) for ${serverName}`)}`;
+  return (
+    <div
+      className="mt-4 flex items-start gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-[13px] text-fg-muted"
+      data-testid="outbound-smtp"
+    >
+      <Mail className="mt-0.5 size-4 shrink-0 text-fg-subtle" aria-hidden />
+      {allowed ? (
+        <p>
+          <span className="font-medium text-fg">Outbound port 25 (SMTP) is open</span> for this
+          workspace&apos;s servers. INRENT opened it on request; it is not affected by the rules
+          above or by turning the firewall off.
+        </p>
+      ) : (
+        <p>
+          <span className="font-medium text-fg">Outbound port 25 (SMTP) is blocked</span> on every
+          server, whatever the rules above say, so a compromised server cannot send spam. Mail sent
+          through a mail provider on port 587 or 465 is not affected. To send mail directly on port
+          25,{" "}
+          <Link href={ticket} className="font-medium text-fg underline underline-offset-2">
+            open a support ticket
+          </Link>{" "}
+          and tell us what the server sends.
+        </p>
+      )}
+    </div>
+  );
+}
 
 type Rule = {
   protocol: "tcp" | "udp" | "icmp" | "any";
@@ -64,12 +97,15 @@ const PRESETS: Array<{ label: string } & Rule> = [
 
 export function FirewallPanel({
   id,
+  serverName,
   initial,
   canWrite,
   busy,
 }: {
   id: string;
-  initial: { enabled: boolean; rules: Rule[] };
+  serverName: string;
+  /** outboundSmtpAllowed: INRENT's port 25 policy for the workspace (set by staff, not here). */
+  initial: { enabled: boolean; outboundSmtpAllowed: boolean; rules: Rule[] };
   canWrite: boolean;
   busy: boolean;
 }) {
@@ -87,7 +123,11 @@ export function FirewallPanel({
   return (
     <Section
       title="Firewall"
-      description="Inbound traffic is dropped unless a rule below allows it. Outbound traffic is always allowed."
+      description={
+        initial.outboundSmtpAllowed
+          ? "Inbound traffic is dropped unless a rule below allows it. Outbound traffic is allowed on every port, including 25."
+          : "Inbound traffic is dropped unless a rule below allows it. Outbound traffic is allowed, except port 25."
+      }
       actions={
         <label className="flex items-center gap-2 text-[13px] text-fg-muted">
           <Switch
@@ -201,6 +241,8 @@ export function FirewallPanel({
           No rules: with the firewall on, nothing can reach the server from outside.
         </p>
       ) : null}
+
+      <OutboundSmtpNote allowed={initial.outboundSmtpAllowed} serverName={serverName} />
 
       {canWrite ? (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">

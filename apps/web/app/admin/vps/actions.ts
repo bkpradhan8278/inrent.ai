@@ -9,8 +9,11 @@ import {
   createVpsNode,
   createVpsPlan,
   createVpsRegion,
+  getOrgVpsPolicy,
   removeFreeVpsIps,
+  setOrgVpsPolicy,
   setSuspendedDeleteDays,
+  setVpsCreateCaps,
   setVpsImageEnabled,
   setVpsNodeTemplate,
   setVpsRegionEnabled,
@@ -18,6 +21,8 @@ import {
   updateVpsNode,
   updateVpsPlan,
   type NodeInput,
+  type OrgVpsPolicyInput,
+  type VpsCreateCaps,
 } from "@inrent/services/vps";
 import type { VpsCategory } from "@inrent/db";
 import { reauthFlag, requireRecentAuth } from "@/lib/reauth";
@@ -29,11 +34,12 @@ export type VpsAdminResult<T = void> = { ok: true; data: T } | { ok: false; erro
 async function run<T>(
   write: boolean,
   fn: (adminId: string) => Promise<T>,
+  revalidate: string = "/admin/vps",
 ): Promise<VpsAdminResult<T>> {
   const admin = await requireAdmin(write ? "compute:write" : "compute:read");
   try {
     const data = await fn(admin.user.id);
-    revalidatePath("/admin/vps");
+    if (write) revalidatePath(revalidate);
     return { ok: true, data };
   } catch (e) {
     if (e instanceof ServiceError) return { ok: false, error: e.message, ...reauthFlag(e) };
@@ -126,4 +132,16 @@ export async function createTestServerAction(input: {
   plan: string;
 }) {
   return run(true, (a) => adminCreateTestServer(a, input));
+}
+/** Platform-wide ordering caps: servers before the first payment, servers per rolling 24 hours. */
+export async function setVpsCreateCapsAction(input: VpsCreateCaps) {
+  return run(true, (a) => setVpsCreateCaps(a, input));
+}
+/** One organization's Cloud VPS abuse controls (outbound SMTP, limit overrides), for the admin dialog. */
+export async function getOrgVpsPolicyAction(organizationId: string) {
+  return run(false, (a) => getOrgVpsPolicy(a, organizationId));
+}
+/** Changing the SMTP setting re-pushes the firewall of every server the organization has. */
+export async function setOrgVpsPolicyAction(organizationId: string, input: OrgVpsPolicyInput) {
+  return run(true, (a) => setOrgVpsPolicy(a, organizationId, input), "/admin/organizations");
 }

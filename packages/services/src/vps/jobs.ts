@@ -1,6 +1,5 @@
 import { scheduledDeletionAt } from "@inrent/core";
-import type { Prisma } from "@inrent/db";
-import { prisma, type VpsInstanceStatus } from "@inrent/db";
+import { Prisma, prisma, type VpsInstanceStatus } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { notify } from "../notifications";
 import { aad, decrypt } from "../secrets";
@@ -12,7 +11,14 @@ import {
   purgeBackupsTurnedOff,
 } from "./lifecycle";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
-import { driverFor, DriverError, type FirewallRule, type VirtDriver, type VmSpec } from "./virt";
+import {
+  driverFor,
+  DriverError,
+  type FirewallRule,
+  type NetworkPolicy,
+  type VirtDriver,
+  type VmSpec,
+} from "./virt";
 
 /**
  * VPS job handlers and the pieces of the worker loop. These are the only functions that change
@@ -149,18 +155,34 @@ async function addresses(instanceId: string): Promise<string[]> {
   return rows.map((r) => r.address);
 }
 
+/**
+ * INRENT's network policy for a server, read fresh at push time (staff may have just changed it):
+ * outbound port 25 stays blocked unless staff opened it for the organization.
+ */
+async function networkPolicy(instanceId: string): Promise<NetworkPolicy> {
+  const row = await prisma.vpsInstance.findUnique({
+    where: { id: instanceId },
+    select: { organization: { select: { vpsAllowOutboundSmtp: true } } },
+  });
+  return { allowOutboundSmtp: row?.organization.vpsAllowOutboundSmtp === true };
+}
+
+/** Pushes the server's whole network policy: anti-spoofing, the SMTP block and the customer's rules. */
 async function pushFirewall(
   driver: VirtDriver,
   ref: string,
   inst: { id: string; firewallEnabled: boolean },
-) {
+): Promise<number> {
+  const rules = await firewallRules(inst.id);
   await driver.applyFirewall(
     ref,
     inst.firewallEnabled,
-    await firewallRules(inst.id),
+    rules,
     await addresses(inst.id),
     inst.id,
+    await networkPolicy(inst.id),
   );
+  return rules.length;
 }
 
 /**
@@ -725,15 +747,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // load() skips a server that is being deleted: its VM id may already be another customer's.
     const { inst, driver } = await load(job);
     if (!inst.driverRef) return { skipped: true };
-    const rules = await firewallRules(inst.id);
-    await driver.applyFirewall(
-      inst.driverRef,
-      inst.firewallEnabled,
-      rules,
-      await addresses(inst.id),
-      inst.id,
-    );
-    return { rules: rules.length };
+    return { rules: await pushFirewall(driver, inst.driverRef, inst) };
   },
 };
 
@@ -904,9 +918,11 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
     });
     return;
   }
-  // A background re-push nobody asked for (the anti-spoofing backfill) is not the customer's
-  // problem: the janitor queues it again, and its error stays on the job.
-  if (job.kind === "firewall.apply" && job.payload.reason === "anti-spoofing") return;
+  // A background re-push the customer did not ask for (a policy rollout, or staff changing the
+  // SMTP setting) is not the customer's problem: the janitor queues it again, and its error stays
+  // on the job.
+  if (job.kind === "firewall.apply" && BACKGROUND_PUSH_REASONS.has(String(job.payload.reason)))
+    return;
   await prisma.vpsInstance.update({ where: { id: inst.id }, data: { lastError: message } });
 }
 
@@ -1139,59 +1155,109 @@ export async function vpsJanitor(): Promise<{ reminded: number; deleted: number;
     data: { status: "FREE", releasedAt: null },
   });
   await recoverStaleVpsJobs(new Date(now));
-  await reconcileAntiSpoofing();
+  await reconcileNetworkPolicy();
   const lifecycle = await enforceSuspendedServerLifecycle(new Date(now));
   const backupsPurged = await purgeBackupsTurnedOff(new Date(now));
   return { ...lifecycle, backupsPurged };
 }
 
-/** The data migration that queued the first anti-spoofing push for servers built before it. */
-const ANTI_SPOOFING_MIGRATION = "20261128140000_vps_reapply_firewall";
+/**
+ * Data migrations that changed the network policy every server gets, oldest first: the
+ * anti-spoofing rollout, then the outbound SMTP block. Each queued one firewall push per server
+ * built before it.
+ */
+const NETWORK_POLICY_MIGRATIONS = [
+  "20261128140000_vps_reapply_firewall",
+  "20261129150000_vps_abuse_controls",
+];
 /** Attempts per backfill push: the back-off doubles from 15 s, so about 8.5 hours of retrying. */
-const ANTI_SPOOFING_ATTEMPTS = 12;
+const NETWORK_POLICY_ATTEMPTS = 12;
+/** Reasons on firewall pushes nobody asked for; their failures never reach the customer. */
+const BACKGROUND_PUSH_REASONS = new Set(["anti-spoofing", "network-policy", "smtp-policy"]);
+/** Statuses whose VM is settled enough to take a firewall push (not mid-build or reinstall). */
+const PUSHABLE: VpsInstanceStatus[] = ["RUNNING", "STOPPED", "SUSPENDED", "ERROR"];
 
 /**
- * Keeps the anti-spoofing backfill going until it has worked: a server built before the migration
- * ran (so configured without IP/MAC filtering) gets its firewall pushed again until one push
- * after the rollout succeeded. The migration's own jobs may all fail while a node is offline.
- * Servers built after the rollout already had anti-spoofing pushed by their build.
+ * Keeps network-policy pushes going until they have worked, for two kinds of change:
+ * - A rollout (NETWORK_POLICY_MIGRATIONS): a server built before the latest one ran gets its
+ *   firewall pushed again until one push queued after it succeeded. The migration's own jobs may
+ *   all fail while a node is offline. Servers built after it had the policy pushed by their build.
+ * - Staff changing an organization's SMTP setting (vpsNetworkPolicyAt): every server of that
+ *   organization built before the change, until a push queued after the change succeeded. A
+ *   server that was mid-build at that moment is caught on the next run, once it has settled.
+ * `organizationId` limits it to one organization (right after staff change its setting).
+ * Returns how many pushes were queued.
  */
-export async function reconcileAntiSpoofing(): Promise<number> {
+export async function reconcileNetworkPolicy(
+  opts: { organizationId?: string } = {},
+): Promise<number> {
   const rows = await prisma.$queryRaw<{ started_at: Date }[]>`
     SELECT started_at FROM "_prisma_migrations"
-    WHERE migration_name = ${ANTI_SPOOFING_MIGRATION} AND finished_at IS NOT NULL LIMIT 1`.catch(
-    () => [],
-  );
-  const since = rows[0]?.started_at;
-  if (!since) return 0;
-  const servers = await prisma.vpsInstance.findMany({
+    WHERE migration_name IN (${Prisma.join(NETWORK_POLICY_MIGRATIONS)}) AND finished_at IS NOT NULL
+    ORDER BY started_at DESC LIMIT 1`.catch(() => []);
+  const rollout = rows[0]?.started_at;
+  // Organizations whose own policy change came after the rollout are checked against that date.
+  const changed = await prisma.organization.findMany({
     where: {
-      deletedAt: null,
-      driverRef: { not: null },
-      status: { in: ["RUNNING", "STOPPED", "SUSPENDED", "ERROR"] },
-      createdAt: { lt: since },
-      jobs: {
-        none: {
-          kind: "firewall.apply",
-          OR: [
-            { status: { in: ["QUEUED", "RUNNING"] } },
-            { status: "DONE", createdAt: { gte: since } },
-          ],
+      vpsNetworkPolicyAt: rollout ? { gt: rollout } : { not: null },
+      ...(opts.organizationId ? { id: opts.organizationId } : {}),
+    },
+    select: { id: true, vpsNetworkPolicyAt: true },
+  });
+  const scopes: Array<{ since: Date; reason: string; where: Prisma.VpsInstanceWhereInput }> =
+    changed.map((o) => ({
+      since: o.vpsNetworkPolicyAt!,
+      reason: "smtp-policy",
+      where: { organizationId: o.id },
+    }));
+  if (rollout)
+    scopes.unshift({
+      since: rollout,
+      reason: "network-policy",
+      where: {
+        organizationId: {
+          ...(opts.organizationId ? { equals: opts.organizationId } : {}),
+          notIn: changed.map((o) => o.id),
         },
       },
-    },
-    select: { id: true, organizationId: true },
-    take: 500,
-  });
-  if (!servers.length) return 0;
-  await prisma.vpsJob.createMany({
-    data: servers.map((s) => ({
-      kind: "firewall.apply",
-      instanceId: s.id,
-      organizationId: s.organizationId,
-      payload: { reason: "anti-spoofing" },
-      maxAttempts: ANTI_SPOOFING_ATTEMPTS,
-    })),
-  });
-  return servers.length;
+    });
+
+  let queued = 0;
+  for (const scope of scopes) {
+    const servers = await prisma.vpsInstance.findMany({
+      where: {
+        ...scope.where,
+        deletedAt: null,
+        driverRef: { not: null },
+        status: { in: PUSHABLE },
+        createdAt: { lt: scope.since },
+        jobs: {
+          none: {
+            kind: "firewall.apply",
+            // Only a push that can still read the current policy suppresses a new one: a QUEUED
+            // job reads it when it runs, but a RUNNING one created before the change may already
+            // have read the old policy. Re-queuing is safe — one job per server runs at a time.
+            OR: [
+              { status: "QUEUED" },
+              { status: { in: ["RUNNING", "DONE"] }, createdAt: { gte: scope.since } },
+            ],
+          },
+        },
+      },
+      select: { id: true, organizationId: true },
+      take: 500,
+    });
+    if (!servers.length) continue;
+    await prisma.vpsJob.createMany({
+      data: servers.map((sv) => ({
+        kind: "firewall.apply",
+        instanceId: sv.id,
+        organizationId: sv.organizationId,
+        payload: { reason: scope.reason },
+        maxAttempts: NETWORK_POLICY_ATTEMPTS,
+      })),
+    });
+    queued += servers.length;
+  }
+  return queued;
 }

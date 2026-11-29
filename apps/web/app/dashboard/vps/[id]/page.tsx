@@ -57,6 +57,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
       spentThisMonthNano={(spent?.spentNano ?? 0n).toString()}
       firewall={{
         enabled: firewall.enabled,
+        outboundSmtpAllowed: firewall.outboundSmtpAllowed,
         rules: firewall.rules.map((r) => ({
           protocol: r.protocol as "tcp",
           portRange: r.portRange,

@@ -163,14 +163,25 @@ export interface FirewallRuleInput {
   note?: string;
 }
 
+/**
+ * The server's inbound rules, and INRENT's outbound policy the customer cannot change: outbound
+ * TCP port 25 is blocked unless staff opened it for the organization (on a support request).
+ */
 export async function getFirewall(organizationId: string, id: string) {
   const row = await loadInstance(id, { organizationId });
-  const rules = await prisma.vpsFirewallRule.findMany({
-    where: { instanceId: row.id },
-    orderBy: [{ position: "asc" }, { createdAt: "asc" }],
-  });
+  const [rules, org] = await Promise.all([
+    prisma.vpsFirewallRule.findMany({
+      where: { instanceId: row.id },
+      orderBy: [{ position: "asc" }, { createdAt: "asc" }],
+    }),
+    prisma.organization.findUniqueOrThrow({
+      where: { id: organizationId },
+      select: { vpsAllowOutboundSmtp: true },
+    }),
+  ]);
   return {
     enabled: row.firewallEnabled,
+    outboundSmtpAllowed: org.vpsAllowOutboundSmtp,
     rules: rules.map((r) => ({
       id: r.id,
       protocol: r.protocol,
@@ -198,7 +209,8 @@ function validPorts(v: string): boolean {
 
 /**
  * Replaces the inbound allow-list and turns the firewall on or off. With the firewall on,
- * everything inbound that no rule allows is dropped; outbound is always allowed.
+ * everything inbound that no rule allows is dropped. Outbound is allowed except TCP port 25, which
+ * INRENT blocks either way unless staff opened it for the organization.
  */
 export async function setFirewall(
   userId: string,

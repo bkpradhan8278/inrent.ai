@@ -355,6 +355,7 @@ export function ServerDetail({
             <FirewallPanel
               key={JSON.stringify(firewall)}
               id={s.id}
+              serverName={s.name}
               initial={firewall}
               canWrite={canWrite}
               busy={busy}

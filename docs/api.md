@@ -105,7 +105,7 @@ Cloud VPS requests have their own per-minute request buckets, separate from infe
 | GET    | `/v1/compute/servers/{id}/actions/{action_id}`     | read       | One operation's status                                                                    |
 | POST   | `/v1/compute/servers/{id}/actions`                 | write      | `{type: start\|stop\|reboot\|force_stop}` or `{type: "reinstall", image, ssh_keys?}`      |
 | GET    | `/v1/compute/servers/{id}/metrics?range=`          | read       | `1h` (default), `6h`, `24h`, `7d`                                                         |
-| GET    | `/v1/compute/servers/{id}/firewall`                | read       |                                                                                           |
+| GET    | `/v1/compute/servers/{id}/firewall`                | read       | Also returns `outbound_smtp`: `blocked` (outbound TCP 25) unless support opened it        |
 | PUT    | `/v1/compute/servers/{id}/firewall`                | write      | `{enabled, rules: [{protocol, port_range?, source_cidr?, note?}]}` replaces all rules     |
 | GET    | `/v1/compute/servers/{id}/snapshots`               | read       | Snapshots and backups                                                                     |
 | POST   | `/v1/compute/servers/{id}/snapshots`               | write      | `{name?}`; up to 3 snapshots per server                                                   |
@@ -119,7 +119,7 @@ Cloud VPS requests have their own per-minute request buckets, separate from infe
 | POST   | `/v1/compute/ssh-keys`                             | write      | `{name?, public_key}`                                                                     |
 | DELETE | `/v1/compute/ssh-keys/{id}`                        | write      | Servers that already have the key keep it                                                 |
 
-Service errors map onto the envelope: `400 validation_error`, `402 insufficient_credits`, `403 permission_denied`, `404 not_found`, `409 conflict` (busy, or wrong state such as resizing a running server), `503 capacity_unavailable` (no capacity or public IPv4 left in the region).
+Service errors map onto the envelope: `400 validation_error`, `402 insufficient_credits`, `403 permission_denied`, `403 server_limit_reached` (the organization is at a server limit; by default 2 servers until its first payment, 10 in all, and 10 created per rolling 24 hours, deleted ones included. The message says which limit applies; support can raise it), `404 not_found`, `409 conflict` (busy, or wrong state such as resizing a running server), `503 capacity_unavailable` (no capacity or public IPv4 left in the region).
 
 ### Examples
 

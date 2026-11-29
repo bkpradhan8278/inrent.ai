@@ -458,6 +458,8 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
   // Firewall
   const firewallJson = (f: Awaited<ReturnType<typeof getFirewall>>) => ({
     enabled: f.enabled,
+    // INRENT's outbound policy, not part of the rules a customer can change.
+    outbound_smtp: f.outboundSmtpAllowed ? "allowed" : "blocked",
     rules: f.rules.map((r) => ({ id: r.id, protocol: r.protocol, port_range: r.portRange || null, source_cidr: r.sourceCidr, note: r.note || null })),
   });
 

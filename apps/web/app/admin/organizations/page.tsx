@@ -78,10 +78,12 @@ export default async function AdminOrgs({ searchParams }: { searchParams: Promis
                   <div className="flex flex-wrap gap-1">
                     {o.suspendedAt ? <Badge variant="danger" title={o.suspensionReason ?? undefined}>suspended</Badge> : <Badge variant="success">active</Badge>}
                     {o.isDemo ? <Badge variant="amber">demo</Badge> : null}
+                    {o.vpsAllowOutboundSmtp ? <Badge variant="amber" title="Outbound TCP port 25 is open on this organization's Cloud VPS servers">port 25 open</Badge> : null}
+                    {o.vpsServerLimit !== null || o.vpsDailyCreateLimit !== null ? <Badge variant="neutral" title={`Cloud VPS limits set by staff: ${o.vpsServerLimit ?? "default"} servers, ${o.vpsDailyCreateLimit ?? "default"} per 24 hours`}>VPS limits</Badge> : null}
                   </div>
                 </TD>
                 <TD>
-                  <OrgActions org={{ id: o.id, name: o.name, plan: o.plan?.slug ?? "", suspended: Boolean(o.suspendedAt) }} plans={plans} canWrite={admin.can("orgs:write")} canRefund={admin.can("refunds:write")} />
+                  <OrgActions org={{ id: o.id, name: o.name, plan: o.plan?.slug ?? "", suspended: Boolean(o.suspendedAt) }} plans={plans} canWrite={admin.can("orgs:write")} canRefund={admin.can("refunds:write")} vps={{ canRead: admin.can("compute:read"), canWrite: admin.can("compute:write") }} />
                 </TD>
               </TR>
             ))}

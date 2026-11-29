@@ -225,6 +225,7 @@ describe("servers", () => {
       [new ServiceError("conflict", "Already exists", 409), 409, "conflict_error", "conflict"],
       [new ServiceError("unavailable", "No capacity", 503), 503, "api_error", "capacity_unavailable"],
       [new ServiceError("forbidden", "Nope", 403), 403, "permission_error", "permission_denied"],
+      [new ServiceError("server_limit_reached", "Up to 2 servers", 403), 403, "permission_error", "server_limit_reached"],
       [new ServiceError("validation_error", "Bad name", 400), 400, "invalid_request_error", "validation_error"],
       [new ServiceError("not_found", "Server not found.", 404), 404, "not_found_error", "not_found"],
     ];
@@ -277,7 +278,7 @@ describe("servers", () => {
 
   it("maps firewall rules between snake_case and the service", async () => {
     vps.setFirewall.mockResolvedValue(undefined);
-    vps.getFirewall.mockResolvedValue({ enabled: true, rules: [{ id: "r1", protocol: "tcp", portRange: "22", sourceCidr: "203.0.113.0/24", note: "" }] });
+    vps.getFirewall.mockResolvedValue({ enabled: true, outboundSmtpAllowed: false, rules: [{ id: "r1", protocol: "tcp", portRange: "22", sourceCidr: "203.0.113.0/24", note: "" }] });
     const res = await gateway().request(`/v1/compute/servers/${SERVER}/firewall`, {
       method: "PUT",
       headers: H,
@@ -285,7 +286,9 @@ describe("servers", () => {
     });
     expect(res.status).toBe(200);
     expect(vps.setFirewall).toHaveBeenCalledWith(CREATOR, ORG, SERVER, { enabled: true, rules: [{ protocol: "tcp", portRange: "22", sourceCidr: "203.0.113.0/24", note: undefined }] }, expect.any(Object));
-    expect((await res.json()).data.rules[0]).toEqual({ id: "r1", protocol: "tcp", port_range: "22", source_cidr: "203.0.113.0/24", note: null });
+    const data = (await res.json()).data;
+    expect(data.rules[0]).toEqual({ id: "r1", protocol: "tcp", port_range: "22", source_cidr: "203.0.113.0/24", note: null });
+    expect(data.outbound_smtp).toBe("blocked");
   });
 });
 
@@ -479,6 +482,7 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
     vps.instanceMetrics.mockResolvedValue({ range: "1h", simulated: false, points: [{ t: T, cpu: 1.5, ram: 20, disk: 30, netIn: 0, netOut: 2.25 }] });
     vps.getFirewall.mockResolvedValue({
       enabled: true,
+      outboundSmtpAllowed: true,
       rules: [
         { id: RULE, protocol: "tcp", portRange: "22", sourceCidr: "0.0.0.0/0", note: "ssh" },
         { id: RULE, protocol: "icmp", portRange: "", sourceCidr: "10.0.0.0/8", note: "" },

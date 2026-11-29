@@ -456,15 +456,21 @@ describe("ProxmoxDriver", () => {
     // New rules go in before the old ones come out: the list is never empty mid-way.
     expect(Math.min(...ruleCounts)).toBeGreaterThanOrEqual(rules.length);
     const vm = vms.get(105)!;
-    expect(vm.rules.map((r) => r.comment)).toEqual(["SSH", "DB", "Ping"]);
-    expect(vm.rules[1]).toMatchObject({
+    // INRENT's port 25 block sits above the customer's rules, which keep their order.
+    expect(vm.rules.map((r) => r.comment)).toEqual([
+      ProxmoxDriver.SMTP_BLOCK_COMMENT,
+      "SSH",
+      "DB",
+      "Ping",
+    ]);
+    expect(vm.rules[2]).toMatchObject({
       type: "in",
       action: "ACCEPT",
       proto: "tcp",
       dport: "5432",
       source: "198.51.100.7/32",
     });
-    expect(vm.rules[2]?.dport).toBeUndefined();
+    expect(vm.rules[3]?.dport).toBeUndefined();
     const options = calls.filter((c) => c.path.endsWith("/firewall/options"));
     expect(Object.fromEntries(options.at(-1)!.form)).toEqual({
       enable: "1",
@@ -479,6 +485,62 @@ describe("ProxmoxDriver", () => {
       .at(-1)!;
     expect(calls.findIndex((c) => c.path.endsWith("/firewall/options"))).toBeGreaterThan(-1);
     expect(calls.lastIndexOf(options.at(-1)!)).toBeGreaterThan(lastPost);
+  });
+
+  it("blocks outbound SMTP above the customer's rules unless the organization may send mail", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    const vm = vms.get(Number(ref))!;
+    const ssh = {
+      direction: "in" as const,
+      action: "accept" as const,
+      protocol: "tcp" as const,
+      portRange: "22",
+      sourceCidr: "0.0.0.0/0",
+      note: "SSH",
+    };
+    const smtpBlock = {
+      type: "out",
+      action: "DROP",
+      enable: "1",
+      proto: "tcp",
+      dport: "25",
+      comment: ProxmoxDriver.SMTP_BLOCK_COMMENT,
+    };
+    const blocks = () => vm.rules.filter((r) => r.type === "out" && r.dport === "25");
+
+    // Default (no policy given) and an explicit block: the same single rule at the top.
+    await d.applyFirewall(ref, true, [ssh], ["203.0.113.10"], spec.instanceId);
+    expect(vm.rules[0]).toEqual({ ...smtpBlock, pos: "0" });
+    await d.applyFirewall(ref, true, [ssh], ["203.0.113.10"], spec.instanceId, {
+      allowOutboundSmtp: false,
+    });
+    expect(vm.rules.map((r) => r.comment)).toEqual([ProxmoxDriver.SMTP_BLOCK_COMMENT, "SSH"]);
+
+    // Still enforced when the customer turns their firewall off (accept-all inbound).
+    await d.applyFirewall(ref, false, [], ["203.0.113.10"], spec.instanceId);
+    expect(blocks()).toHaveLength(1);
+    expect(vm.rules).toHaveLength(1);
+    expect(vm.options).toMatchObject({ enable: "1", policy_in: "ACCEPT", policy_out: "ACCEPT" });
+
+    // Switching the block on keeps the rule list from ever losing it once it is in: while the old
+    // rules are removed, the new block is already at the top.
+    await d.applyFirewall(ref, true, [ssh], ["203.0.113.10"], spec.instanceId, {
+      allowOutboundSmtp: true,
+    });
+    expect(blocks()).toHaveLength(0);
+    expect(vm.rules.map((r) => r.comment)).toEqual(["SSH"]);
+    calls = [];
+    await d.applyFirewall(ref, true, [ssh], ["203.0.113.10"], spec.instanceId, {
+      allowOutboundSmtp: false,
+    });
+    const posts = calls.filter((c) => c.path.endsWith("/firewall/rules") && c.method === "POST");
+    expect(Object.fromEntries(posts[0]!.form)).toMatchObject({ type: "out", dport: "25", pos: "0" });
+    expect(posts[1]!.form.get("pos")).toBe("1"); // the customer's rules go in under the block
+    const firstDelete = calls.findIndex((c) => c.method === "DELETE");
+    expect(firstDelete).toBeGreaterThan(calls.indexOf(posts.at(-1)!));
+    expect(vm.rules.map((r) => r.comment)).toEqual([ProxmoxDriver.SMTP_BLOCK_COMMENT, "SSH"]);
+    expect(blocks()).toHaveLength(1);
   });
 
   it("locks each VM to its own addresses, and keeps that when the customer turns rules off", async () => {

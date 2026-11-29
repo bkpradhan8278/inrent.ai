@@ -207,6 +207,15 @@ model Organization {
   // Suspension for abuse / chargebacks
   suspendedAt               DateTime?
   suspensionReason          String?
+  // Cloud VPS abuse controls, set by INRENT staff. Outbound TCP port 25 is blocked on every server
+  // unless vpsAllowOutboundSmtp is on. The limits replace the platform defaults when set (null =
+  // the defaults: "vps.new_org_server_cap" until the first payment, then VPS_MAX_PER_ORG; and
+  // "vps.daily_create_cap" servers per rolling 24 hours). vpsNetworkPolicyAt is when staff last
+  // changed the SMTP setting: every server built before it needs a firewall push made after it.
+  vpsAllowOutboundSmtp      Boolean       @default(false)
+  vpsServerLimit            Int?
+  vpsDailyCreateLimit       Int?
+  vpsNetworkPolicyAt        DateTime?
   createdAt                 DateTime      @default(now())
   updatedAt                 DateTime      @updatedAt
   deletedAt                 DateTime?

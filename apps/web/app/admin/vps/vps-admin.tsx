@@ -3,7 +3,13 @@
 import { FlaskConical, Plus, RefreshCw, Server } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
-import { formatLifecycleDate } from "@inrent/core";
+import {
+  formatLifecycleDate,
+  VPS_MAX_DAILY_CREATE_CAP,
+  VPS_MAX_NEW_ORG_SERVER_CAP,
+  VPS_MIN_DAILY_CREATE_CAP,
+  VPS_MIN_NEW_ORG_SERVER_CAP,
+} from "@inrent/core";
 import type { VpsAdminOverview } from "@inrent/services/vps";
 import { ConfirmDialog, SecretReveal, useAction } from "@/components/dashboard/client-kit";
 import { EmptyState } from "@/components/dashboard/ui";
@@ -32,6 +38,7 @@ import {
   serverAction,
   setImageEnabledAction,
   setSuspendedDeleteDaysAction,
+  setVpsCreateCapsAction,
   setRegionEnabledAction,
   setTemplateAction,
   testNodeAction,
@@ -120,6 +127,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
           canWrite={canWrite}
           parked={data.instances.filter((i) => i.status === "SUSPENDED" && i.suspendedReason === "billing").length}
         />
+        <CreateCapsPolicy caps={data.createCaps} canWrite={canWrite} />
         {data.instances.length === 0 ? (
           <EmptyState icon={Server} title="No customer servers yet" />
         ) : (
@@ -639,6 +647,79 @@ function SuspendedPolicy({ days, canWrite, parked }: { days: number; canWrite: b
         server is never deleted less than a day after that last reminder. {SHORTER_WARNING} Servers
         suspended for a workspace suspension or by staff (Hold) are never deleted this way. The
         customer docs state 14 days: update them if you change this.
+      </FieldHint>
+    </form>
+  );
+}
+
+const whole = (v: string, min: number, max: number) =>
+  /^\d{1,3}$/.test(v.trim()) && Number(v) >= min && Number(v) <= max;
+
+/**
+ * Abuse controls on ordering: how many servers an organization may run before its first
+ * successful payment, and how many any organization may create per rolling 24 hours. Staff can
+ * override both for one organization (Organizations → Cloud VPS limits). Test servers are exempt.
+ */
+function CreateCapsPolicy({ caps, canWrite }: { caps: Data["createCaps"]; canWrite: boolean }) {
+  const { pending, run } = useAction();
+  const [newOrg, setNewOrg] = React.useState(String(caps.newOrgServerCap));
+  const [daily, setDaily] = React.useState(String(caps.dailyCreateCap));
+  const valid =
+    whole(newOrg, VPS_MIN_NEW_ORG_SERVER_CAP, VPS_MAX_NEW_ORG_SERVER_CAP) &&
+    whole(daily, VPS_MIN_DAILY_CREATE_CAP, VPS_MAX_DAILY_CREATE_CAP);
+  const dirty = Number(newOrg) !== caps.newOrgServerCap || Number(daily) !== caps.dailyCreateCap;
+  return (
+    <form
+      className="panel mb-4 grid gap-3 rounded-xl p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(
+          () =>
+            setVpsCreateCapsAction({ newOrgServerCap: Number(newOrg), dailyCreateCap: Number(daily) }),
+          { success: "Ordering limits saved" },
+        );
+      }}
+    >
+      <div className="text-[13px] font-medium text-fg">Ordering limits</div>
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+        <div className="grid gap-1.5">
+          <Label htmlFor="cap-new-org">Servers before the first payment</Label>
+          <Input
+            id="cap-new-org"
+            value={newOrg}
+            onChange={(e) => setNewOrg(e.target.value)}
+            inputMode="numeric"
+            className="h-9 w-20 font-mono"
+            disabled={!canWrite}
+            aria-invalid={!whole(newOrg, VPS_MIN_NEW_ORG_SERVER_CAP, VPS_MAX_NEW_ORG_SERVER_CAP)}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="cap-daily">Servers created per 24 hours</Label>
+          <Input
+            id="cap-daily"
+            value={daily}
+            onChange={(e) => setDaily(e.target.value)}
+            inputMode="numeric"
+            className="h-9 w-20 font-mono"
+            disabled={!canWrite}
+            aria-invalid={!whole(daily, VPS_MIN_DAILY_CREATE_CAP, VPS_MAX_DAILY_CREATE_CAP)}
+          />
+        </div>
+        {canWrite ? (
+          <Button type="submit" size="sm" disabled={pending || !valid || !dirty}>
+            Save
+          </Button>
+        ) : null}
+      </div>
+      <FieldHint>
+        An organization with no successful payment can run up to the first number of servers
+        ({VPS_MIN_NEW_ORG_SERVER_CAP} to {VPS_MAX_NEW_ORG_SERVER_CAP}); after its first payment, up to{" "}
+        {caps.maxPerOrg} (VPS_MAX_PER_ORG). Every organization can create up to the second number in
+        any rolling 24 hours, deleted servers included ({VPS_MIN_DAILY_CREATE_CAP} to{" "}
+        {VPS_MAX_DAILY_CREATE_CAP}). Staff test servers are exempt. Raise or lower them for one
+        organization from Organizations → Cloud VPS limits. The customer docs state 2, 10 and 10:
+        update them if you change these.
       </FieldHint>
     </form>
   );

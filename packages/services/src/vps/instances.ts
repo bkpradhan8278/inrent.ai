@@ -8,6 +8,7 @@ import { getBalance } from "../billing";
 import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
 import { emitServerEvent } from "./events";
+import { assertCanCreateServer } from "./limits";
 import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
 import { settleInstance } from "./billing";
 
@@ -18,7 +19,6 @@ import { settleInstance } from "./billing";
  */
 
 export const HOSTNAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
-export const MAX_SERVERS_PER_ORG = () => Number(process.env.VPS_MAX_PER_ORG ?? 10);
 
 export class ConflictError extends ServiceError {
   constructor(message: string) {
@@ -415,13 +415,9 @@ export async function createInstance(
   const rootPassword = generatePassword();
 
   const id = await prisma.$transaction(async (tx) => {
-    // Serialize orders per organization so the server limit and unique names hold under concurrency.
+    // Serialize orders per organization so the server limits and unique names hold under concurrency.
     await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId}::uuid FOR UPDATE`;
-    const count = await tx.vpsInstance.count({ where: { organizationId, deletedAt: null } });
-    if (count >= MAX_SERVERS_PER_ORG())
-      throw new ForbiddenError(
-        `An organization can run up to ${MAX_SERVERS_PER_ORG()} servers. Contact support to raise the limit.`,
-      );
+    await assertCanCreateServer(tx, organizationId, { staffTest: opts.staffTest });
     const dup = await tx.vpsInstance.findFirst({
       where: { organizationId, name, deletedAt: null },
       select: { id: true },

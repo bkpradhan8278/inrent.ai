@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { prisma } from "@inrent/db";
 import {
+  DriverError,
   round1 as round,
   type SerialConsole,
   type FirewallRule,
+  type NetworkPolicy,
   type NodeInfo,
   type NodeRecord,
   type NodeUsage,
@@ -174,9 +176,15 @@ export class SimulatorDriver implements VirtDriver {
     _ref: string,
     _enabled: boolean,
     _rules: FirewallRule[],
-    _addresses: string[],
+    addresses: string[],
     _instanceId: string,
+    _policy?: NetworkPolicy,
   ): Promise<void> {
+    // Same refusal as the Proxmox driver, so the control plane sees the same outcomes: an empty
+    // anti-spoofing set would cut a real VM off the network. There is no traffic to filter, so
+    // the rules and the network policy (the port 25 block) are accepted and change nothing.
+    if (!addresses.length)
+      throw new DriverError("The server has no IP address; the firewall was not changed.", false);
     await delay(500 / speed());
   }
 

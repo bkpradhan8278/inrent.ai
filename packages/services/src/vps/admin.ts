@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
-import { scheduledDeletionAt } from "@inrent/core";
+import { scheduledDeletionAt, VPS_MAX_ORG_OVERRIDE } from "@inrent/core";
 import { secretHint } from "@inrent/core/server";
 import { prisma, Prisma, type VpsCategory, type VpsDriver } from "@inrent/db";
 import { recordAudit } from "../audit";
@@ -17,7 +17,9 @@ import {
   nodeCapacity,
   serializeInstance,
 } from "./instances";
+import { reconcileNetworkPolicy } from "./jobs";
 import { getSuspendedDeleteDays } from "./lifecycle";
+import { getVpsCreateCaps, MAX_SERVERS_PER_ORG, orgVpsLimits } from "./limits";
 import { driverFor, DriverError, simulatorAllowed } from "./virt";
 
 /**
@@ -48,8 +50,19 @@ async function audit(
 
 export async function vpsAdminOverview(adminId: string) {
   await requireAdminPermission(adminId, "compute:read");
-  const [regions, nodes, capacity, images, plans, ipCounts, mappings, instances, jobs, deleteDays] =
-    await Promise.all([
+  const [
+    regions,
+    nodes,
+    capacity,
+    images,
+    plans,
+    ipCounts,
+    mappings,
+    instances,
+    jobs,
+    deleteDays,
+    createCaps,
+  ] = await Promise.all([
       prisma.vpsRegion.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
       prisma.vpsNode.findMany({
         orderBy: { name: "asc" },
@@ -75,11 +88,14 @@ export async function vpsAdminOverview(adminId: string) {
         include: { instance: { select: { name: true } } },
       }),
       getSuspendedDeleteDays(),
+      getVpsCreateCaps(),
     ]);
   return {
     simulatorAllowed: simulatorAllowed(),
     /** Days after which servers suspended for billing are deleted (0 = never). */
     suspendedDeleteDays: deleteDays,
+    /** Ordering caps: servers before the first payment, servers per rolling 24 hours. */
+    createCaps: { ...createCaps, maxPerOrg: MAX_SERVERS_PER_ORG() },
     regions: regions.map((r) => {
       const counts = ipCounts.filter((c) => c.regionId === r.id);
       const by = (s: string) => counts.find((c) => c.status === s)?._count ?? 0;
@@ -856,4 +872,98 @@ export async function adminCreateTestServer(
     membership.organizationId,
   );
   return { id: r.instance.id, name: r.instance.name, rootPassword: r.rootPassword };
+}
+
+// ── Per-organization abuse controls ──────────────────────────────────────────
+
+export interface OrgVpsPolicyInput {
+  /** Open outbound TCP port 25 on all of the organization's servers. */
+  allowOutboundSmtp: boolean;
+  /** Servers the organization may run; null = the platform default (new-account cap, then VPS_MAX_PER_ORG). */
+  serverLimit: number | null;
+  /** Servers it may create per rolling 24 hours; null = "vps.daily_create_cap". */
+  dailyCreateLimit: number | null;
+}
+
+/** Staff: an organization's Cloud VPS abuse controls and the limits that apply to it now. */
+export async function getOrgVpsPolicy(adminId: string, organizationId: string) {
+  await requireAdminPermission(adminId, "compute:read");
+  const org = await prisma.organization.findUnique({
+    where: { id: organizationId },
+    select: {
+      vpsAllowOutboundSmtp: true,
+      vpsServerLimit: true,
+      vpsDailyCreateLimit: true,
+      _count: { select: { vpsInstances: { where: { deletedAt: null } } } },
+    },
+  });
+  if (!org) throw new NotFoundError("Organization");
+  return {
+    allowOutboundSmtp: org.vpsAllowOutboundSmtp,
+    serverLimit: org.vpsServerLimit,
+    dailyCreateLimit: org.vpsDailyCreateLimit,
+    servers: org._count.vpsInstances,
+    effective: await orgVpsLimits(organizationId),
+  };
+}
+
+/**
+ * Staff: sets an organization's Cloud VPS abuse controls. Changing the SMTP setting re-pushes the
+ * firewall of every server the organization has (background jobs; the hourly janitor queues them
+ * again until one has worked for each server). Limits only affect new orders: servers above a
+ * lowered limit keep running.
+ */
+export async function setOrgVpsPolicy(
+  adminId: string,
+  organizationId: string,
+  input: OrgVpsPolicyInput,
+): Promise<{ queued: number }> {
+  await requireAdminPermission(adminId, "compute:write");
+  const limit = (v: number | null, what: string, min: number) => {
+    if (v === null) return null;
+    if (!Number.isInteger(v) || v < min || v > VPS_MAX_ORG_OVERRIDE)
+      throw new ValidationError(
+        `${what}: enter a whole number from ${min} to ${VPS_MAX_ORG_OVERRIDE}, or leave it empty for the default.`,
+      );
+    return v;
+  };
+  const serverLimit = limit(input.serverLimit, "Server limit", 0);
+  const dailyCreateLimit = limit(input.dailyCreateLimit, "Servers per 24 hours", 1);
+  const before = await prisma.organization.findUnique({
+    where: { id: organizationId },
+    select: { vpsAllowOutboundSmtp: true, vpsServerLimit: true, vpsDailyCreateLimit: true, deletedAt: true },
+  });
+  if (!before || before.deletedAt) throw new NotFoundError("Organization");
+  const smtpChanged = before.vpsAllowOutboundSmtp !== input.allowOutboundSmtp;
+  await prisma.$transaction(async (tx) => {
+    await tx.organization.update({
+      where: { id: organizationId },
+      data: {
+        vpsAllowOutboundSmtp: input.allowOutboundSmtp,
+        vpsServerLimit: serverLimit,
+        vpsDailyCreateLimit: dailyCreateLimit,
+        ...(smtpChanged ? { vpsNetworkPolicyAt: new Date() } : {}),
+      },
+    });
+    await recordAudit(
+      {
+        organizationId,
+        actorType: "ADMIN",
+        actorId: adminId,
+        action: "admin.vps_org_policy_updated",
+        targetType: "organization",
+        targetId: organizationId,
+        metadata: {
+          from: {
+            allowOutboundSmtp: before.vpsAllowOutboundSmtp,
+            serverLimit: before.vpsServerLimit,
+            dailyCreateLimit: before.vpsDailyCreateLimit,
+          },
+          to: { allowOutboundSmtp: input.allowOutboundSmtp, serverLimit, dailyCreateLimit },
+        },
+      },
+      tx,
+    );
+  });
+  return { queued: smtpChanged ? await reconcileNetworkPolicy({ organizationId }) : 0 };
 }

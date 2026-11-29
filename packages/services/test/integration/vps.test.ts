@@ -13,7 +13,7 @@ import {
 } from "../../src/vps/instances";
 import {
   claimVpsJob,
-  reconcileAntiSpoofing,
+  reconcileNetworkPolicy,
   recoverStaleVpsJobs,
   runVpsJob,
   VPS_JOB_STALE_MS,
@@ -798,7 +798,7 @@ describe("Cloud VPS wallet rules for free and mixed workspaces", () => {
   });
 });
 
-describe("Cloud VPS anti-spoofing backfill", () => {
+describe("Cloud VPS network policy backfill (anti-spoofing, SMTP block)", () => {
   it("queues the firewall push again until one has worked, for servers built before the rollout", async () => {
     const { user, org } = await setup();
     const server = await runningServer(user.id, org.id);
@@ -806,12 +806,12 @@ describe("Cloud VPS anti-spoofing backfill", () => {
       where: { id: server.id },
       data: { createdAt: new Date("2026-01-01T00:00:00Z") },
     });
-    expect(await reconcileAntiSpoofing()).toBe(1);
-    expect(await reconcileAntiSpoofing()).toBe(0); // one is already queued
+    expect(await reconcileNetworkPolicy()).toBe(1);
+    expect(await reconcileNetworkPolicy()).toBe(0); // one is already queued
     const job = await prisma.vpsJob.findFirstOrThrow({
       where: { instanceId: server.id, kind: "firewall.apply" },
     });
-    expect(job).toMatchObject({ maxAttempts: 12, payload: { reason: "anti-spoofing" } });
+    expect(job).toMatchObject({ maxAttempts: 12, payload: { reason: "network-policy" } });
 
     // A node that stays offline: the push fails for good, and the customer is not told.
     vi.spyOn(SimulatorDriver.prototype, "applyFirewall").mockRejectedValue(
@@ -819,17 +819,17 @@ describe("Cloud VPS anti-spoofing backfill", () => {
     );
     expect(await drain()).toEqual(["firewall.apply:failed"]);
     expect((await row(server.id)).lastError).toBeNull();
-    expect(await reconcileAntiSpoofing()).toBe(1); // tried again later
+    expect(await reconcileNetworkPolicy()).toBe(1); // tried again later
 
     vi.restoreAllMocks();
     expect(await drain()).toEqual(["firewall.apply:done"]);
-    expect(await reconcileAntiSpoofing()).toBe(0);
+    expect(await reconcileNetworkPolicy()).toBe(0);
   });
 
   it("leaves servers built after the rollout alone", async () => {
     const { user, org } = await setup();
     await runningServer(user.id, org.id);
-    expect(await reconcileAntiSpoofing()).toBe(0);
+    expect(await reconcileNetworkPolicy()).toBe(0);
   });
 });
 

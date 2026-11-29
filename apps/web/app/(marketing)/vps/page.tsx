@@ -57,7 +57,7 @@ export default async function VpsMarketingPage() {
   const included: Array<[string, string]> = [
     ["Virtualisation", "KVM on INRENT-operated hardware. Your own kernel, your own root, your own firewall rules."],
     ["Images", `${imageList(catalog)} Your SSH keys are added at first boot.`],
-    ["Network", "One public IPv4 address per server. Inbound traffic is filtered by the server's firewall; outbound is open."],
+    ["Network", "One public IPv4 address per server. Inbound traffic is filtered by the server's firewall. Outbound is open except port 25 (SMTP), which is blocked to stop spam and opened on request through support."],
     ["Billing", `Hourly from your wallet, capped at the monthly price. Billing starts when the server first runs; a powered-off server is still billed because its disk and address stay reserved.`],
     ["Low balance", "Creating a server needs one day of its price in your wallet. If the wallet runs well below zero, servers are powered off with their disks kept, and come back when you add credits."],
     ["Management", "Create, power, reinstall, resize and delete from the INRENT console. Every action is in your organization's audit log."],

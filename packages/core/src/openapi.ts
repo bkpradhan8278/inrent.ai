@@ -357,7 +357,17 @@ const computeSchemas = {
       points: { type: "array", items: obj({ t: dateTime, cpu: { type: "number" }, memory: { type: "number" }, disk: { type: "number" }, network_in: { type: "number" }, network_out: { type: "number" } }) },
     }),
   ),
-  FirewallResponse: wrapped(obj({ enabled: bool, rules: { type: "array", items: ref("FirewallRule") } })),
+  FirewallResponse: wrapped(
+    obj({
+      enabled: bool,
+      outbound_smtp: {
+        type: "string",
+        enum: ["blocked", "allowed"],
+        description: "Outbound TCP port 25. Blocked on every server unless INRENT opened it for the organization (ask through a support ticket). Not changed by the rules or by turning the firewall off.",
+      },
+      rules: { type: "array", items: ref("FirewallRule") },
+    }),
+  ),
   SnapshotAcceptedResponse: wrapped(obj({ id: uuid, kind: { type: "string", enum: ["snapshot", "backup"] }, status: { const: "creating" } })),
   BackupsResponse: wrapped(obj({ enabled: bool, price: obj({ currency: { const: "INR" }, monthly_inr: inrAmount("New monthly price of the server") }) })),
   StatusResponse: wrapped(obj({ id: uuid, status: { type: "string", enum: ["deleting", "restoring"] } })),

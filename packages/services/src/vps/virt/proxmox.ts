@@ -2,9 +2,11 @@ import http from "node:http";
 import https from "node:https";
 import type { TLSSocket } from "node:tls";
 import {
+  DEFAULT_NETWORK_POLICY,
   DriverError,
   round1 as round,
   type FirewallRule,
+  type NetworkPolicy,
   type NodeInfo,
   type NodeRecord,
   type NodeUsage,
@@ -694,6 +696,24 @@ export class ProxmoxDriver implements VirtDriver {
 
   /** Proxmox's per-interface anti-spoofing set: with ipfilter on, net0 may only send from these. */
   static readonly IPFILTER_SET = "ipfilter-net0";
+  /** Comment on the INRENT rule that drops outbound SMTP (customers cannot edit or remove it). */
+  static readonly SMTP_BLOCK_COMMENT = "INRENT: outbound SMTP (TCP 25) blocked, ask support to open it";
+
+  /** INRENT's own rules, which sit above the customer's in the VM firewall. */
+  static policyRules(policy: NetworkPolicy): Record<string, string | number>[] {
+    return policy.allowOutboundSmtp
+      ? []
+      : [
+          {
+            type: "out",
+            action: "DROP",
+            enable: 1,
+            proto: "tcp",
+            dport: "25",
+            comment: ProxmoxDriver.SMTP_BLOCK_COMMENT,
+          },
+        ];
+  }
 
   async applyFirewall(
     ref: string,
@@ -701,6 +721,7 @@ export class ProxmoxDriver implements VirtDriver {
     rules: FirewallRule[],
     addresses: string[],
     instanceId: string,
+    policy: NetworkPolicy = DEFAULT_NETWORK_POLICY,
   ): Promise<void> {
     // With ipfilter on, an empty set lets the VM send nothing but link-local traffic. A server
     // always has an address; none means it is being deleted, so its VM id may be someone else's.
@@ -710,16 +731,22 @@ export class ProxmoxDriver implements VirtDriver {
     const fw = `${this.n}/qemu/${ref}/firewall`;
     await this.syncIpFilter(fw, addresses);
 
-    // The customer's allow-list. New rules go in first (each is inserted at position 0, so add them
-    // last-first to keep their order) and the previous rules, now below them, are removed after:
-    // at no point is the list empty while inbound is default-deny.
+    // The whole list is rewritten on every push, so pushing the same inputs again leaves the same
+    // rules. INRENT's policy rules go in first, at the top (inserted at position 0, last-first to
+    // keep their order), then the customer's allow-list under them (at position managed.length), and
+    // only then are the previous rules, now below both, removed. At no point is the list empty
+    // while inbound is default-deny, and a block that was in force stays in force: the old rules,
+    // including the old block, are only removed once the new ones are in.
     const existing = await this.request<{ pos: number }[]>("GET", `${fw}/rules`);
+    const managed = ProxmoxDriver.policyRules(policy);
+    for (const rule of [...managed].reverse())
+      await this.request("POST", `${fw}/rules`, { ...rule, pos: 0 });
     for (const rule of [...rules].reverse()) {
       await this.request("POST", `${fw}/rules`, {
         type: rule.direction,
         action: rule.action === "accept" ? "ACCEPT" : "DROP",
         enable: 1,
-        pos: 0,
+        pos: managed.length,
         proto: rule.protocol === "any" ? undefined : rule.protocol,
         dport:
           rule.protocol === "tcp" || rule.protocol === "udp"
@@ -730,13 +757,14 @@ export class ProxmoxDriver implements VirtDriver {
         comment: rule.note.slice(0, 120) || undefined,
       });
     }
-    // The old rules now sit at positions rules.length …; positions shift as rules are removed, so
-    // delete from the end.
-    for (let pos = rules.length + existing.length - 1; pos >= rules.length; pos--)
+    // The old rules now sit at positions managed.length + rules.length …; positions shift as rules
+    // are removed, so delete from the end.
+    const kept = managed.length + rules.length;
+    for (let pos = kept + existing.length - 1; pos >= kept; pos--)
       await this.request("DELETE", `${fw}/rules/${pos}`);
 
-    // The VM firewall is never switched off: that would also switch off anti-spoofing. A customer
-    // who "turns the firewall off" gets an accept-all inbound policy instead.
+    // The VM firewall is never switched off: that would also switch off anti-spoofing and the SMTP
+    // block. A customer who "turns the firewall off" gets an accept-all inbound policy instead.
     await this.request("PUT", `${fw}/options`, {
       enable: 1,
       ipfilter: 1,

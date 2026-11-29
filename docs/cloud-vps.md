@@ -98,7 +98,7 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 5. **Plans**: set prices.
 6. Create a test server yourself (below), then switch the node to **Accepting**. INRENT refuses while the datacenter firewall (step 8) is off or the backups would land on the VM storage; **Test** on the node lists what is missing.
 7. Disable the `in-lab-1` region (development only; it does not exist in production unless seeded).
-8. **Turn on the Proxmox firewall at datacenter level** (Datacenter → Firewall → Options → Firewall: Yes). Until then the per-server rules INRENT writes (SSH, HTTP, HTTPS, ping) are stored but **not enforced**, and neither is IP anti-spoofing: every VM's firewall has `ipfilter` and `macfilter` on, with only the server's own addresses in its `ipfilter-net0` IP set, so it cannot send from another customer's IP. A customer who turns their firewall off gets an accept-all inbound policy; the VM firewall itself (and anti-spoofing) stays on. Before switching it on, add datacenter rules that allow 8006 and 22 from your admin network and Tailscale (100.64.0.0/10), or you can lock yourself out of the host.
+8. **Turn on the Proxmox firewall at datacenter level** (Datacenter → Firewall → Options → Firewall: Yes). Until then the per-server rules INRENT writes (SSH, HTTP, HTTPS, ping) are stored but **not enforced**, and neither is IP anti-spoofing: every VM's firewall has `ipfilter` and `macfilter` on, with only the server's own addresses in its `ipfilter-net0` IP set, so it cannot send from another customer's IP. Every VM firewall also starts with an INRENT rule that drops outbound TCP port 25 (comment `INRENT: outbound SMTP (TCP 25) blocked…`), above the customer's rules. A customer who turns their firewall off gets an accept-all inbound policy; the VM firewall itself (anti-spoofing and the port 25 block) stays on. Before switching it on, add datacenter rules that allow 8006 and 22 from your admin network and Tailscale (100.64.0.0/10), or you can lock yourself out of the host.
 
 ## 5. Acceptance checklist on the first real node
 
@@ -107,6 +107,7 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 - [ ] SSH works with the selected key; the root password works.
 - [ ] Correct public IP, gateway and DNS inside the server.
 - [ ] Ports 22/80/443 and ping reach the server; another port does not.
+- [ ] Port 25 block: from a server, `nc -vz -w 5 gmail-smtp-in.l.google.com 25` times out, and `nc -vz -w 5 smtp.gmail.com 587` connects. After **Organizations → Cloud VPS limits → Allow outbound SMTP** for its organization (and the firewall job has run), port 25 connects; switching it back off blocks it again.
 - [ ] Anti-spoofing: inside server A, add server B's address (`ip addr add <B>/32 dev eth0`) and ping out from it (`ping -I <B> 1.1.1.1`): nothing gets through. Turning A's firewall off in the console does not change that.
 - [ ] Shut down, power on, restart and force off all work and the status follows.
 - [ ] Reinstall wipes the disk; the new password and keys work.
@@ -156,7 +157,13 @@ Register each node with its own API URL (clustered or not). Placement picks the 
 | Variable | Default | Meaning |
 |---|---|---|
 | `VPS_BILLING_INTERVAL_HOURS` | 6 | How often whole hours are charged to the wallet. |
-| `VPS_MAX_PER_ORG` | 10 | Servers an organization can run. |
+| `VPS_MAX_PER_ORG` | 10 | Servers an organization can run once it has paid. |
 | `VPS_WORKER_CONCURRENCY` | 4 | Hypervisor jobs one worker runs at a time. |
 | `ALLOW_VPS_SIMULATOR` | unset | `true` allows simulator nodes in production (staging only). |
 | `SIMULATOR_SPEED` | 1 | Development: higher makes simulated operations faster. |
+
+## Abuse controls
+
+- **Outbound SMTP.** Outbound TCP port 25 is dropped on every server by an INRENT rule at the top of the VM firewall, also when the customer turns their rules off. Staff open it per organization in **Admin → Organizations → ⋯ → Cloud VPS limits** after a support request (the customer server page and docs tell them to open a ticket). Saving a change queues a `firewall.apply` job (reason `smtp-policy`) for each of that organization's servers; the hourly janitor (`reconcileNetworkPolicy`) queues it again until one push made after the change has worked. Failures of these background pushes never reach the customer. Servers built before the `20261129150000_vps_abuse_controls` migration got the rule from a backfill push (reason `network-policy`) the same way.
+- **Ordering limits.** An organization with no successful payment can run up to `vps.new_org_server_cap` servers (PlatformSetting, default 2; a refunded payment no longer counts), then `VPS_MAX_PER_ORG`. Every organization can create up to `vps.daily_create_cap` servers (default 10) in any rolling 24 hours, deleted ones included. Both are set in **Admin → Cloud VPS → Servers → Ordering limits**. **Cloud VPS limits** on an organization overrides the server limit and the daily limit for that organization (raise or lower; empty = the defaults). Staff test servers skip the new-account and daily caps. Refused orders get API error `403 server_limit_reached` with a message saying which limit applies. The customer docs (`apps/web/content/docs/cloud-vps.md`) state 2, 10 and 10: update them if you change the defaults.
+- Audit actions: `admin.vps_org_policy_updated`, `admin.vps_create_caps_updated`.

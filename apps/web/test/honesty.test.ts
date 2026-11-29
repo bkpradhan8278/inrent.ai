@@ -36,4 +36,12 @@ describe("product honesty guards", () => {
     const offenders = sources.filter((f) => claim.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(ROOT, f));
     expect(offenders).toEqual([]);
   });
+
+  it("never says Cloud VPS outbound traffic is unrestricted: port 25 is blocked by default", () => {
+    // packages/services/src/vps/virt/proxmox.ts drops outbound TCP 25 unless staff open it.
+    const claim = /outbound (traffic )?is (always )?(open|allowed|unrestricted)\s*[.;"]/i;
+    const docs = [...walk(path.join(ROOT, "content"))];
+    const offenders = [...sources, ...docs].filter((f) => claim.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(ROOT, f));
+    expect(offenders).toEqual([]);
+  });
 });

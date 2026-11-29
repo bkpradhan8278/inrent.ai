@@ -94,6 +94,15 @@ export interface FirewallRule {
   note: string;
 }
 
+/** INRENT's network policy for one server, on top of the customer's firewall rules. */
+export interface NetworkPolicy {
+  /** Allow outbound TCP port 25. Off (blocked) unless staff opened it for the organization. */
+  allowOutboundSmtp: boolean;
+}
+
+/** The policy a server gets when nothing says otherwise: port 25 blocked. */
+export const DEFAULT_NETWORK_POLICY: NetworkPolicy = { allowOutboundSmtp: false };
+
 /**
  * Everything the console gateway needs to open a VM's serial console. Server-side only: it holds
  * the hypervisor credential and must never be sent to a browser.
@@ -203,8 +212,12 @@ export interface VirtDriver {
    *   customer's address on the shared bridge.
    * - The customer's inbound allow-list. `enabled = false` means "accept all inbound", not
    *   "firewall off": the hypervisor firewall stays on so anti-spoofing keeps working.
-   * Refuses (not retryable) when the VM is not `instanceId`'s, or when `addresses` is empty: an
-   * empty anti-spoofing set cuts the VM off the network.
+   * - INRENT's own outbound policy, above the customer's rules and also enforced when they turn
+   *   their rules off: outbound TCP port 25 (SMTP) is dropped unless `policy.allowOutboundSmtp`
+   *   (staff open it per organization on request). Omitted means DEFAULT_NETWORK_POLICY.
+   * Repeating a push with the same inputs leaves the same rules. Refuses (not retryable) when the
+   * VM is not `instanceId`'s, or when `addresses` is empty: an empty anti-spoofing set cuts the VM
+   * off the network.
    */
   applyFirewall(
     ref: string,
@@ -212,6 +225,7 @@ export interface VirtDriver {
     rules: FirewallRule[],
     addresses: string[],
     instanceId: string,
+    policy?: NetworkPolicy,
   ): Promise<void>;
   /** Opens a graphical-console (VNC) session on the VM's display. */
   vncConsole(ref: string): Promise<VncConsole>;

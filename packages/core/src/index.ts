@@ -11,6 +11,7 @@ export * from "./rbac";
 export * from "./catalog";
 export * from "./webhookEvents";
 export * from "./vpsLifecycle";
+export * from "./vpsLimits";
 export * from "./openai";
 export * from "./phone";
 export * from "./schemas/requests";

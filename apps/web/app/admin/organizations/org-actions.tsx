@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, CircleDollarSign, MoreHorizontal, RotateCcw, Tag } from "lucide-react";
+import { Ban, CircleDollarSign, MoreHorizontal, RotateCcw, Server, Tag } from "lucide-react";
 import * as React from "react";
 import { useAction } from "@/components/dashboard/client-kit";
 import { Button } from "@/components/ui/button";
@@ -8,15 +8,19 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { FieldHint, Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { adjustCreditsAction, setOrgPlanAction, setOrgSuspendedAction } from "../actions";
+import { getOrgVpsPolicyAction } from "../vps/actions";
+import { OrgVpsPolicyDialog, type OrgVpsPolicy } from "./org-vps-policy";
 
-export function OrgActions({ org, plans, canWrite, canRefund }: { org: { id: string; name: string; plan: string; suspended: boolean }; plans: Array<{ slug: string; name: string }>; canWrite: boolean; canRefund: boolean }) {
+/** vps: the Cloud VPS abuse controls (compute:read to see them, compute:write to change them). */
+export function OrgActions({ org, plans, canWrite, canRefund, vps }: { org: { id: string; name: string; plan: string; suspended: boolean }; plans: Array<{ slug: string; name: string }>; canWrite: boolean; canRefund: boolean; vps: { canRead: boolean; canWrite: boolean } }) {
   const { pending, run } = useAction();
-  const [dialog, setDialog] = React.useState<"suspend" | "plan" | "credits" | null>(null);
+  const [dialog, setDialog] = React.useState<"suspend" | "plan" | "credits" | "vps" | null>(null);
+  const [vpsPolicy, setVpsPolicy] = React.useState<OrgVpsPolicy | null>(null);
   const [reason, setReason] = React.useState("");
   const [plan, setPlan] = React.useState(org.plan);
   const [credit, setCredit] = React.useState({ amountInr: "", reason: "", type: "ADJUSTMENT" as "ADJUSTMENT" | "REFUND" | "PROMO" });
   const [idem, setIdem] = React.useState("");
-  if (!canWrite && !canRefund) return null;
+  if (!canWrite && !canRefund && !vps.canRead) return null;
 
   return (
     <>
@@ -49,6 +53,17 @@ export function OrgActions({ org, plans, canWrite, canRefund }: { org: { id: str
               }}
             >
               <CircleDollarSign /> Adjust credits
+            </DropdownMenuItem>
+          ) : null}
+          {vps.canRead ? (
+            <DropdownMenuItem
+              onSelect={() => {
+                setVpsPolicy(null);
+                setDialog("vps");
+                void run(() => getOrgVpsPolicyAction(org.id), { refresh: false }).then((p) => (p ? setVpsPolicy(p) : setDialog(null)));
+              }}
+            >
+              <Server /> Cloud VPS limits
             </DropdownMenuItem>
           ) : null}
         </DropdownMenuContent>
@@ -149,6 +164,8 @@ export function OrgActions({ org, plans, canWrite, canRefund }: { org: { id: str
           </form>
         </DialogContent>
       </Dialog>
+
+      {vps.canRead ? <OrgVpsPolicyDialog org={org} policy={vpsPolicy} open={dialog === "vps"} onOpenChange={(o) => !o && setDialog(null)} canWrite={vps.canWrite} /> : null}
     </>
   );
 }

@@ -20,6 +20,10 @@ Cloud VPS servers are KVM virtual machines on hardware operated by INRENT. They 
 
 Your wallet needs at least one day of the server's price to order it. The server is usually running within a minute.
 
+### Server limits
+
+To keep new accounts from being used for abuse, a workspace can run up to 2 servers until its first payment has gone through, and up to 10 after that. A workspace can also create up to 10 servers in any 24 hours; servers you deleted in that time count too. If you reach a limit, the order is refused with a message saying which limit applies (API error code `server_limit_reached`). [Open a support ticket](/dashboard/support) to ask for a higher limit.
+
 > [!WARNING]
 > The root password is shown once, when the server is created. INRENT does not keep a readable copy. Save it before you close the dialog.
 
@@ -56,7 +60,13 @@ Console sessions are short-lived and tied to your signed-in account.
 
 ## Firewall
 
-The **Networking** tab lists the server's inbound rules. Inbound traffic is dropped unless a rule allows it; outbound traffic is always allowed. New servers allow SSH (22), HTTP (80), HTTPS (443) and ping.
+The **Networking** tab lists the server's inbound rules. Inbound traffic is dropped unless a rule allows it. Outbound traffic is allowed, except port 25 (below). New servers allow SSH (22), HTTP (80), HTTPS (443) and ping.
+
+### Outbound email (port 25)
+
+Outbound TCP port 25 (SMTP) is blocked on every server by default, so a compromised server cannot send spam from INRENT addresses. The block is not one of your rules: it stays in place when you change the rules or turn the firewall off. Sending mail through a mail provider on its submission ports (587 or 465) is not affected.
+
+To send mail directly from a server on port 25, [open a support ticket](/dashboard/support?subject=Open%20outbound%20port%2025%20%28SMTP%29) and tell us which servers need it and what they send. Once INRENT opens it for your workspace, the **Networking** tab says so and the API's firewall response shows `"outbound_smtp": "allowed"`.
 
 ## Snapshots and backups
 
