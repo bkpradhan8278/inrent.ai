@@ -2,11 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   add: vi.fn(),
+  issueInvoice: vi.fn(),
+  invoicesEnabled: vi.fn(),
+  notify: vi.fn(),
   db: {
     payment: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     organization: { findUnique: vi.fn() },
     user: { findUnique: vi.fn() },
     membership: { findMany: vi.fn() },
+    invoice: { findUnique: vi.fn() },
+    platformSetting: { findMany: vi.fn() },
     $transaction: vi.fn(),
   },
 }));
@@ -24,7 +29,8 @@ vi.mock("../../src/audit", () => ({ recordAudit: vi.fn().mockResolvedValue(undef
 vi.mock("../../src/authz", () => ({ requireOrgPermission: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../src/billing", () => ({ grantCredits: vi.fn().mockResolvedValue(undefined), applyLedgerEntry: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../src/webhooks", () => ({ emitWebhookEvent: vi.fn().mockResolvedValue(0) }));
-vi.mock("../../src/notifications", () => ({ notify: vi.fn().mockResolvedValue(true) }));
+vi.mock("../../src/notifications", () => ({ notify: h.notify }));
+vi.mock("../../src/invoices", () => ({ issueInvoiceForPayment: h.issueInvoice, invoicesEnabled: h.invoicesEnabled }));
 
 import { resetServerEnvCache } from "../../src/env";
 import { applyPaymentEvent, runAutoRecharge, setPaymentProvider, type PaymentProvider, type PaymentWebhookEvent } from "../../src/payments";
@@ -92,6 +98,11 @@ beforeEach(() => {
   h.db.organization.findUnique.mockImplementation(async () => org);
   h.db.user.findUnique.mockResolvedValue({ name: "Asha", email: "asha@example.com", deletedAt: null });
   h.db.membership.findMany.mockResolvedValue([]);
+  h.db.invoice.findUnique.mockResolvedValue(null);
+  h.db.platformSetting.findMany.mockResolvedValue([]);
+  h.issueInvoice.mockReset().mockResolvedValue({});
+  h.invoicesEnabled.mockReset().mockResolvedValue(true);
+  h.notify.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -124,6 +135,35 @@ describe("payment receipt email", () => {
         billingUrl: "https://app.inrent.ai/billing",
       },
     });
+  });
+
+  it("issues the invoice inside the crediting transaction, once", async () => {
+    await applyPaymentEvent("STRIPE", succeeded("evt_1"));
+    await applyPaymentEvent("STRIPE", succeeded("evt_1"));
+    expect(h.issueInvoice).toHaveBeenCalledTimes(1);
+    expect(h.issueInvoice.mock.calls[0]![1]).toBe(PAY);
+  });
+
+  it("issues no invoice and links none while invoices are switched off", async () => {
+    h.invoicesEnabled.mockResolvedValue(false);
+    await applyPaymentEvent("STRIPE", succeeded("evt_off"));
+    expect(h.issueInvoice).not.toHaveBeenCalled();
+    expect(row.status).toBe("SUCCEEDED");
+    const { data } = h.add.mock.calls[0]![1];
+    expect(data).not.toHaveProperty("invoiceUrl");
+    expect(data).not.toHaveProperty("invoiceNumber");
+  });
+
+  it("links the invoice and shows the GST included when an invoice was issued", async () => {
+    row = newPayment({ amountCents: 295_000, creditsNano: 2_500_000_000_000n });
+    h.db.invoice.findUnique.mockResolvedValue({ id: "inv-1", number: "INRT/26-27/00001", taxCharged: true, cgstCents: 0, sgstCents: 0, igstCents: 45_000 });
+    await applyPaymentEvent("STRIPE", { ...succeeded("evt_g"), amountCents: 295_000 });
+    const { data } = h.add.mock.calls[0]![1];
+    expect(data.amountFormatted).toBe("₹2,950.00");
+    expect(data.creditsFormatted).toBe("₹2,500.00");
+    expect(data.taxFormatted).toBe("₹450.00");
+    expect(data.invoiceNumber).toBe("INRT/26-27/00001");
+    expect(data.invoiceUrl).toBe("https://app.inrent.ai/billing/invoices/inv-1");
   });
 
   it("formats a Razorpay payment in rupees, credited one-for-one", async () => {
@@ -168,6 +208,15 @@ describe("payment receipt email", () => {
     h.db.user.findUnique.mockResolvedValue({ name: "Phone user", email: "919876543210@phone.inrent.invalid", deletedAt: null });
     await applyPaymentEvent("STRIPE", succeeded("evt_1"));
     expect(h.add).not.toHaveBeenCalled();
+  });
+});
+
+describe("refund notice", () => {
+  it("states the money refunded (with any GST) separately from the credits removed", async () => {
+    row = newPayment({ status: "SUCCEEDED", amountCents: 118_000, creditsNano: 1_000_000_000_000n });
+    await applyPaymentEvent("STRIPE", { eventId: "evt_rf", type: "refunded", rawType: "charge.refunded", providerPaymentId: "pi_1" });
+    const refund = h.notify.mock.calls.map((c) => c[0]).find((n) => n.type === "payment.refunded");
+    expect(refund.body).toBe("₹1,180.00 was refunded to your payment method and ₹1,000.00 in credits was removed from your wallet.");
   });
 });
 

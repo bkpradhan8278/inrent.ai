@@ -1,13 +1,15 @@
-import { prisma, type PaymentProviderType } from "@inrent/db";
+import { prisma, type Prisma, type PaymentProviderType } from "@inrent/db";
 import { paiseToNano, formatMoney } from "@inrent/core";
 import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
 import { applyLedgerEntry, grantCredits } from "../billing";
 import { getServerEnv } from "../env";
 import { ValidationError } from "../errors";
+import { priceCreditPurchase } from "../gst";
+import { invoicesEnabled, issueInvoiceForPayment } from "../invoices";
 import { emitWebhookEvent } from "../webhooks";
 import { notify } from "../notifications";
-import { queuePaymentEmail } from "./emails";
+import { queuePaymentEmail, formatPaymentAmount } from "./emails";
 import { RazorpayPaymentProvider } from "./razorpay";
 import { StripePaymentProvider } from "./stripe";
 import { PaymentProviderNotConfiguredError, type PaymentProvider, type PaymentWebhookEvent } from "./types";
@@ -16,9 +18,12 @@ export * from "./types";
 export { StripePaymentProvider, RazorpayPaymentProvider };
 export { formatPaymentAmount } from "./emails";
 
-/** Top-up presets in rupees. Credits are rupees one-for-one: paying ₹1,000 adds ₹1,000 to the wallet. */
+/**
+ * Top-up presets in rupees. Credits are rupees one-for-one: paying ₹1,000 adds ₹1,000 to the wallet.
+ * With GST switched on (gst.ts) the charge is the credit amount plus GST; the credits are unchanged.
+ */
 export const CREDIT_PRESETS_INR = [500, 1000, 2500, 5000, 10000] as const;
-/** Purchase limits in paise: ₹100 to ₹5,00,000 per payment. */
+/** Purchase limits in paise: ₹100 to ₹5,00,000 of credits per payment (before any GST). */
 export const MIN_PURCHASE_PAISE = 10_000;
 export const MAX_PURCHASE_PAISE = 50_000_000;
 
@@ -57,11 +62,20 @@ export function getPaymentProvider(name: PaymentProviderType): PaymentProvider {
   return provider;
 }
 
+/** The checkout screen showed a different total than the server would charge now. */
+export class CheckoutTotalChangedError extends ValidationError {
+  constructor(readonly totalPaise: number) {
+    super("The total for this purchase has changed since the page loaded (tax settings or your billing state were updated). Review the new total and try again.");
+  }
+}
+
 /**
  * Starts a credit purchase. The amount is validated and the credit value fixed server-side
  * before the customer is sent to the payment provider; the client never decides credits.
+ * `expectedTotalPaise` is the total the checkout screen showed (credits + any GST): when it no
+ * longer matches what would be charged, nothing is charged and CheckoutTotalChangedError is thrown.
  */
-export async function startCreditPurchase(userId: string, organizationId: string, input: { amountPaise: number; provider?: PaymentProviderType }) {
+export async function startCreditPurchase(userId: string, organizationId: string, input: { amountPaise: number; provider?: PaymentProviderType; expectedTotalPaise?: number }) {
   await requireOrgPermission(userId, organizationId, "billing:manage");
   if (!Number.isInteger(input.amountPaise) || input.amountPaise < MIN_PURCHASE_PAISE || input.amountPaise > MAX_PURCHASE_PAISE) {
     throw new ValidationError("Choose an amount between ₹100 and ₹5,00,000.");
@@ -70,9 +84,12 @@ export async function startCreditPurchase(userId: string, organizationId: string
   const provider = getPaymentProvider(providerName);
   const org = await prisma.organization.findUniqueOrThrow({ where: { id: organizationId } });
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
-  // The wallet is in rupees, so every provider is charged in INR and credits equal the amount paid.
+  // The wallet is in rupees, so every provider is charged in INR. Credits equal the amount before
+  // GST; with GST off (the default) that is the amount paid.
   const currency = "inr";
-  const chargeAmount = input.amountPaise;
+  const { quote, metadata } = await priceCreditPurchase(organizationId, input.amountPaise);
+  if (input.expectedTotalPaise !== undefined && input.expectedTotalPaise !== quote.totalPaise) throw new CheckoutTotalChangedError(quote.totalPaise);
+  const chargeAmount = quote.totalPaise;
   const payment = await prisma.payment.create({
     data: {
       organizationId,
@@ -83,6 +100,7 @@ export async function startCreditPurchase(userId: string, organizationId: string
       creditsNano: paiseToNano(input.amountPaise),
       status: "PENDING",
       createdById: userId,
+      ...(metadata ? { metadata: metadata as unknown as Prisma.InputJsonValue } : {}),
     },
   });
   const appUrl = getServerEnv().APP_URL;
@@ -91,7 +109,9 @@ export async function startCreditPurchase(userId: string, organizationId: string
     organizationId,
     amountCents: chargeAmount,
     currency,
-    description: `${formatMoney(paiseToNano(input.amountPaise))} of INRENT credits`,
+    description: quote.gst
+      ? `${formatMoney(paiseToNano(input.amountPaise))} of INRENT credits + ${formatMoney(paiseToNano(quote.gst.taxPaise))} GST`
+      : `${formatMoney(paiseToNano(input.amountPaise))} of INRENT credits`,
     customerEmail: org.billingEmail ?? user.email,
     customerRef: org.billingProvider === providerName ? org.billingCustomerRef : null,
     saveForAutoRecharge: provider.supportsAutoRecharge && org.autoRechargeEnabled,
@@ -102,7 +122,7 @@ export async function startCreditPurchase(userId: string, organizationId: string
   if (checkout.kind === "redirect" && checkout.customerRef && checkout.customerRef !== org.billingCustomerRef) {
     await prisma.organization.update({ where: { id: organizationId }, data: { billingCustomerRef: checkout.customerRef, billingProvider: providerName } });
   }
-  await recordAudit({ organizationId, actorType: "USER", actorId: userId, action: "billing.checkout_started", targetType: "payment", targetId: payment.id, metadata: { amountPaise: input.amountPaise, provider: providerName } });
+  await recordAudit({ organizationId, actorType: "USER", actorId: userId, action: "billing.checkout_started", targetType: "payment", targetId: payment.id, metadata: { amountPaise: input.amountPaise, provider: providerName, ...(quote.gst ? { gstPaise: quote.gst.taxPaise, totalPaise: quote.totalPaise } : {}) } });
   return { paymentId: payment.id, checkout };
 }
 
@@ -154,6 +174,9 @@ export async function applyPaymentEvent(providerName: PaymentProviderType, event
         },
         tx,
       );
+      // Same transaction: while invoices are switched on, a paid top-up always has its invoice,
+      // numbered without gaps. While they are off, none is issued (the backfill catches up later).
+      if (await invoicesEnabled(tx)) await issueInvoiceForPayment(tx, current.id);
     } else if (event.type === "failed") {
       if (current.status !== "PENDING") return "duplicate" as const;
       await tx.payment.update({ where: { id: current.id }, data: { status: "FAILED", failureReason: event.failureReason?.slice(0, 200) } });
@@ -197,7 +220,7 @@ export async function applyPaymentEvent(providerName: PaymentProviderType, event
         organizationId: fresh.organizationId,
         type: "payment.refunded",
         title: "Payment refunded",
-        body: `${formatMoney(fresh.creditsNano)} was refunded to your payment method and removed from your wallet.`,
+        body: `${formatPaymentAmount(fresh.amountCents, fresh.currency)} was refunded to your payment method and ${formatMoney(fresh.creditsNano)} in credits was removed from your wallet.`,
         link: "/dashboard/billing",
         dedupeKey: `payment.refunded:${fresh.id}`,
         email: { audience: "billing", actionLabel: "View wallet" },
@@ -223,7 +246,10 @@ export async function runAutoRecharge(organizationId: string): Promise<"charged"
   if (recent) return "skipped";
   const provider = getPaymentProvider(org.billingProvider as PaymentProviderType);
   if (!provider.chargeOffSession) return "skipped";
-  const amountCents = Number(org.autoRechargeAmountNano / 10_000_000n); // paise
+  const creditsPaise = Number(org.autoRechargeAmountNano / 10_000_000n); // paise
+  // With GST on, the saved card is charged the recharge amount plus GST; the credits stay the same.
+  const { quote, metadata } = await priceCreditPurchase(organizationId, creditsPaise);
+  const amountCents = quote.totalPaise;
   const payment = await prisma.payment.create({
     data: {
       organizationId,
@@ -234,6 +260,7 @@ export async function runAutoRecharge(organizationId: string): Promise<"charged"
       creditsNano: org.autoRechargeAmountNano,
       status: "PENDING",
       isAutoRecharge: true,
+      ...(metadata ? { metadata: metadata as unknown as Prisma.InputJsonValue } : {}),
     },
   });
   const result = await provider.chargeOffSession({

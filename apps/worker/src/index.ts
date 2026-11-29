@@ -3,7 +3,7 @@ import { prisma } from "@inrent/db";
 import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
-import { getServerEnv } from "@inrent/services";
+import { backfillInvoices, getServerEnv } from "@inrent/services";
 import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
@@ -60,6 +60,13 @@ const workers = [
       case "finops":
         await runFinOps(logger);
         break;
+      case "invoice-backfill": {
+        // Payments are invoiced when they succeed while invoices are on; this catches the ones made
+        // while they were off (a no-op until "invoices.enabled" is switched on).
+        const issued = await backfillInvoices();
+        if (issued) logger.info({ issued }, "invoices issued for earlier payments");
+        break;
+      }
       default:
         logger.warn({ job: job.name }, "unknown maintenance job");
     }
@@ -116,6 +123,7 @@ async function schedule() {
   await maintenance.upsertJobScheduler("auto-recharge-sweep", every(5 * 60_000), { name: "auto-recharge-sweep" });
   await maintenance.upsertJobScheduler("retention", every(6 * 60 * 60_000), { name: "retention" });
   await maintenance.upsertJobScheduler("finops", every(60 * 60_000), { name: "finops" });
+  await maintenance.upsertJobScheduler("invoice-backfill", every(30 * 60_000), { name: "invoice-backfill" });
   for (const id of LEGACY_VPS_SCHEDULERS) await maintenance.removeJobScheduler(id);
   await maintenance.close();
 

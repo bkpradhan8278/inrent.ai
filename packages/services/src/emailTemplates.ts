@@ -70,11 +70,15 @@ export function paymentReceiptEmail(p: {
   name: string;
   amountFormatted: string;
   creditsFormatted?: string;
+  /** GST included in the amount paid, when it was charged. */
+  taxFormatted?: string;
   method?: string;
   reference: string;
   paidAtIso: string;
   workspaceName: string;
   billingUrl: string;
+  invoiceNumber?: string;
+  invoiceUrl?: string;
 }): TemplateEmail {
   return {
     subject: `Receipt for your ${p.amountFormatted} INRENT payment`,
@@ -84,13 +88,17 @@ export function paymentReceiptEmail(p: {
     details: [
       { label: "Amount paid", value: p.amountFormatted },
       ...(p.creditsFormatted ? [{ label: "Credits added", value: p.creditsFormatted }] : []),
+      ...(p.taxFormatted ? [{ label: "GST included", value: p.taxFormatted }] : []),
       ...(p.method ? [{ label: "Payment method", value: p.method }] : []),
       { label: "Workspace", value: p.workspaceName },
       { label: "Date", value: formatDateTimeUtc(p.paidAtIso) },
+      ...(p.invoiceNumber ? [{ label: "Invoice", value: p.invoiceNumber, mono: true }] : []),
       { label: "Reference", value: p.reference, mono: true },
     ],
-    action: { label: "View billing", url: p.billingUrl },
-    note: "Keep this email for your records. You can review every payment and balance under Billing in your dashboard.",
+    action: p.invoiceUrl ? { label: "View invoice", url: p.invoiceUrl } : { label: "View billing", url: p.billingUrl },
+    note: p.invoiceUrl
+      ? "Keep this email for your records. Your invoice can be printed or saved as a PDF from the link above; it is generated from the billing details on your account."
+      : "Keep this email for your records. You can review every payment and balance under Billing in your dashboard.",
   };
 }
 

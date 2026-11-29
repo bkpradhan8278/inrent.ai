@@ -290,10 +290,10 @@ export function DashboardShell({ data, children }: { data: ShellData; children: 
   );
 
   return (
-    <div className="min-h-dvh bg-bg lg:grid lg:grid-cols-[248px_1fr]">
-      <aside className="sticky top-0 hidden h-dvh border-r border-border bg-bg-elevated lg:block">{sidebar}</aside>
+    <div className="min-h-dvh bg-bg lg:grid lg:grid-cols-[248px_1fr] print:block print:min-h-0 print:bg-white">
+      <aside className="sticky top-0 hidden h-dvh border-r border-border bg-bg-elevated lg:block print:hidden">{sidebar}</aside>
       <div className="flex min-w-0 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-border bg-header px-3 backdrop-blur-xl sm:px-5">
+        <header className="sticky top-0 z-30 flex h-14 print:hidden items-center gap-2 border-b border-border bg-header px-3 backdrop-blur-xl sm:px-5">
           <Dialog open={mobileOpen} onOpenChange={setMobileOpen}>
             <DialogTrigger asChild>
               <Button variant="ghost" size="icon-sm" className="lg:hidden" aria-label="Open navigation">
@@ -397,7 +397,7 @@ export function DashboardShell({ data, children }: { data: ShellData; children: 
             </DropdownMenu>
           </div>
         </header>
-        <main id="main" className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main id="main" className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8 print:p-0">
           {children}
         </main>
       </div>

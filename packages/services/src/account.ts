@@ -70,8 +70,19 @@ export async function exportOrganizationData(userId: string, organizationId: str
       request_id: t.requestId ?? "",
     }));
   } else {
-    const invoices = await prisma.invoice.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" } });
-    rows = invoices.map((i) => ({ number: i.number, period_start: i.periodStart, period_end: i.periodEnd, amount: (i.amountCents / 100).toFixed(2), currency: i.currency, status: i.status }));
+    const invoices = await prisma.invoice.findMany({ where: { organizationId }, orderBy: [{ issuedAt: "desc" }, { createdAt: "desc" }] });
+    const rupees = (paise: number) => (paise / 100).toFixed(2);
+    rows = invoices.map((i) => ({
+      number: i.number,
+      issued_at: i.issuedAt,
+      taxable_value: rupees(i.taxableCents),
+      cgst: rupees(i.cgstCents),
+      sgst: rupees(i.sgstCents),
+      igst: rupees(i.igstCents),
+      amount: rupees(i.amountCents),
+      currency: i.currency,
+      status: i.status,
+    }));
   }
   await recordAudit({ organizationId, actorType: "USER", actorId: userId, action: "data.exported", metadata: { kind, format, rows: rows.length } });
   const filename = `inrent-${kind}-${new Date().toISOString().slice(0, 10)}.${format}`;

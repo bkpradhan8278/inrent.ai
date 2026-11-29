@@ -71,6 +71,27 @@ describe("email templates", () => {
     expect(minimal.text).not.toContain("Payment method");
   });
 
+  it("paymentReceiptEmail links the invoice and shows the GST included when there is one", () => {
+    const t = paymentReceiptEmail({
+      name: "A",
+      amountFormatted: "₹1,180.00",
+      creditsFormatted: "₹1,000.00",
+      taxFormatted: "₹180.00",
+      reference: "pay_1",
+      paidAtIso: "2026-11-29T10:00:00Z",
+      workspaceName: "Acme",
+      billingUrl: "https://app.inrent.ai/billing",
+      invoiceNumber: "INRT/26-27/00001",
+      invoiceUrl: "https://app.inrent.ai/billing/invoices/abc",
+    });
+    expect(t.action).toEqual({ label: "View invoice", url: "https://app.inrent.ai/billing/invoices/abc" });
+    const { text } = renderEmail(t);
+    for (const s of ["GST included", "₹180.00", "INRT/26-27/00001"]) expect(text).toContain(s);
+    const plain = paymentReceiptEmail({ name: "A", amountFormatted: "₹1,000.00", reference: "pay_1", paidAtIso: "2026-11-29T10:00:00Z", workspaceName: "Acme", billingUrl: "https://app.inrent.ai/billing" });
+    expect(plain.action).toEqual({ label: "View billing", url: "https://app.inrent.ai/billing" });
+    expect(renderEmail(plain).text).not.toContain("GST");
+  });
+
   it("paymentFailedEmail works with and without amount and reason", () => {
     const bare = paymentFailedEmail({ name: "", workspaceName: "Acme", billingUrl: "https://app.inrent.ai/billing" });
     expect(renderEmail(bare).text).toContain("Hi there,");

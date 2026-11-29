@@ -15,6 +15,8 @@ export * from "./antiPhishing";
 export * from "./catalog";
 export * from "./flags";
 export * from "./fx";
+export * from "./gst";
+export * from "./invoices";
 export * from "./byok";
 export * from "./usage";
 export * from "./requests";

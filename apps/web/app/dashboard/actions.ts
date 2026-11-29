@@ -42,8 +42,10 @@ import {
   updateMemberRole,
   updateOrganizationSettings,
   updateProject,
+  updateBillingProfile,
   updateSpendControls,
   updateWebhook,
+  type BillingProfileInput,
 } from "@inrent/services";
 import { startCreditPurchase, type CheckoutResult } from "@inrent/services/payments";
 import { sendTemplateEmail } from "@inrent/services/email";
@@ -229,12 +231,20 @@ export async function archiveProjectAction(projectId: string): Promise<ActionRes
 
 // ── Billing ──────────────────────────────────────────────────────────────────
 
-export async function startCheckoutAction(amountInr: number, provider: PaymentProviderType = "RAZORPAY"): Promise<ActionResult<CheckoutResult>> {
+/** `expectedTotalPaise`: the total (credits + any GST) the checkout screen showed. */
+export async function startCheckoutAction(amountInr: number, provider: PaymentProviderType = "RAZORPAY", expectedTotalPaise?: number): Promise<ActionResult<CheckoutResult>> {
   const ws = await getWorkspace();
   return run(async () => {
-    const r = await startCreditPurchase(ws.user.id, ws.org.id, { amountPaise: Math.round(amountInr * 100), provider });
+    const r = await startCreditPurchase(ws.user.id, ws.org.id, { amountPaise: Math.round(amountInr * 100), provider, expectedTotalPaise });
     return r.checkout;
   });
+}
+
+export async function updateBillingProfileAction(input: BillingProfileInput): Promise<ActionResult> {
+  const ws = await getWorkspace();
+  return run(async () => {
+    await updateBillingProfile(ws.user.id, ws.org.id, input);
+  }, "/dashboard/billing");
 }
 
 export async function updateSpendControlsAction(input: { monthlyCapInr: string; lowBalanceInr: string; autoRecharge: boolean; thresholdInr: string; amountInr: string }): Promise<ActionResult> {

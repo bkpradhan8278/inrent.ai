@@ -1,8 +1,8 @@
-import { ArrowRight, CheckCircle2, Receipt, Server, Sparkles, XCircle, type LucideIcon } from "lucide-react";
+import { ArrowRight, CheckCircle2, FileText, Receipt, Server, Sparkles, XCircle, type LucideIcon } from "lucide-react";
 import type { Metadata } from "next";
 import { formatMoney } from "@inrent/core";
 import { prisma } from "@inrent/db";
-import { currentPeriod } from "@inrent/services";
+import { creditTaxContext, currentPeriod, getBillingProfile, getGstSettings, listOrgInvoices } from "@inrent/services";
 import { configuredPaymentProviders, CREDIT_PRESETS_INR, formatPaymentAmount } from "@inrent/services/payments";
 import { vpsSpendSummary } from "@inrent/services/vps";
 import { ExportMenu } from "@/components/dashboard/export-menu";
@@ -15,7 +15,7 @@ import { ACTIVITY_FILTERS, monthLabelUtc, monthStartUtc, PRODUCT_BADGE, PRODUCT_
 import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { requireOrgPermission } from "@/lib/session";
 import { cn } from "@/lib/utils";
-import { BuyCredits, SpendControlsForm } from "./billing-client";
+import { BillingProfileForm, BuyCredits, SpendControlsForm } from "./billing-client";
 
 export const metadata: Metadata = { title: "Billing" };
 
@@ -58,16 +58,21 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
   const ws = await requireOrgPermission("billing:read");
   const org = ws.org;
   const monthStart = monthStartUtc();
-  const [activity, payments, invoices, aiMonth, aiRequests, vps, usageToday] = await Promise.all([
+  const [activity, payments, invoices, aiMonth, aiRequests, vps, usageToday, billingProfile, tax, gstSettings] = await Promise.all([
     walletActivity(org.id, filter, limit),
     prisma.payment.findMany({ where: { organizationId: org.id, NOT: { providerPaymentId: { startsWith: "pending:" } } }, orderBy: { createdAt: "desc" }, take: 20 }),
-    prisma.invoice.findMany({ where: { organizationId: org.id }, orderBy: { createdAt: "desc" }, take: 24 }),
+    listOrgInvoices(org.id, 24),
     // AI API spend this month: the organization's spend counter, the same number the monthly cap uses.
     prisma.spendCounter.findFirst({ where: { scope: "org", scopeId: org.id, period: currentPeriod() } }),
     prisma.request.count({ where: { organizationId: org.id, createdAt: { gte: monthStart } } }),
     vpsSpendSummary(org.id),
     prisma.creditTransaction.aggregate({ where: { organizationId: org.id, type: "USAGE", createdAt: { gte: new Date(new Date().setUTCHours(0, 0, 0, 0)) } }, _sum: { amountNano: true } }),
+    getBillingProfile(org.id),
+    creditTaxContext(org.id),
+    getGstSettings(),
   ]);
+  // Invoices are issued only once the owner has switched them on (Admin → Billing).
+  const issuingInvoices = gstSettings.invoicesEnabled;
   const hasMore = activity.length > limit;
   const rows = activity.slice(0, limit);
   const liveServers = new Set(
@@ -147,7 +152,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
         </section>
 
         <Section title="Add credits" description="Choose an amount. You'll be redirected to a secure checkout." className="xl:col-span-2">
-          {canManage ? <BuyCredits presets={[...CREDIT_PRESETS_INR]} providers={providers} /> : <p className="text-sm text-fg-muted">Only owners, admins and billing members can add credits.</p>}
+          {canManage ? <BuyCredits presets={[...CREDIT_PRESETS_INR]} providers={providers} tax={tax} /> : <p className="text-sm text-fg-muted">Only owners, admins and billing members can add credits.</p>}
         </Section>
       </div>
 
@@ -344,40 +349,83 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
               <p className="px-5 py-8 text-center text-sm text-fg-subtle">No payments yet.</p>
             )}
           </Section>
-          <Section title="Invoices" contentClassName={invoices.length ? "p-0" : undefined}>
+          <Section title="Invoices" description={issuingInvoices ? "One for every payment. Open one to print it or save it as a PDF." : "Open one to print it or save it as a PDF."} contentClassName={invoices.length ? "p-0" : undefined}>
             {invoices.length ? (
               <Table>
                 <THead>
                   <TR>
                     <TH>Number</TH>
-                    <TH>Period</TH>
+                    <TH className="hidden sm:table-cell">Date</TH>
                     <TH className="text-right">Amount</TH>
                     <TH>Status</TH>
                   </TR>
                 </THead>
                 <TBody>
-                  {invoices.map((i) => (
-                    <TR key={i.id}>
-                      <TD className="font-mono text-[12.5px] text-fg">{i.externalUrl ? <a href={i.externalUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">{i.number}</a> : i.number}</TD>
-                      <TD className="whitespace-nowrap text-[12.5px]">
-                        {formatDate(i.periodStart)} – {formatDate(i.periodEnd)}
-                      </TD>
-                      <TD className="text-right font-mono tabular-nums">
-                        {formatPaymentAmount(i.amountCents, i.currency)}
-                      </TD>
-                      <TD>
-                        <StatusPill status={i.status} />
-                      </TD>
-                    </TR>
-                  ))}
+                  {invoices.map((i) => {
+                    const refunded = i.payment?.status === "REFUNDED";
+                    return (
+                      <TR key={i.id}>
+                        <TD className="whitespace-nowrap font-mono text-[12.5px] text-fg">
+                          {i.paymentId || !i.externalUrl ? (
+                            <Link href={`/dashboard/billing/invoices/${i.id}`} className="inline-flex items-center gap-1.5 text-accent hover:underline">
+                              <FileText className="size-3.5 shrink-0" aria-hidden />
+                              {i.number}
+                            </Link>
+                          ) : (
+                            <a href={i.externalUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">
+                              {i.number}
+                            </a>
+                          )}
+                          {/* On phones the date column is hidden; show it under the number instead. */}
+                          <div className="mt-0.5 pl-5 font-sans text-[11.5px] text-fg-subtle sm:hidden">{formatDate(i.issuedAt)}</div>
+                        </TD>
+                        <TD className="hidden whitespace-nowrap text-[12.5px] sm:table-cell">{formatDate(i.issuedAt)}</TD>
+                        <TD className="whitespace-nowrap text-right font-mono tabular-nums">
+                          {formatPaymentAmount(i.amountCents, i.currency)}
+                          {i.taxCharged ? <div className="text-[11px] text-fg-subtle">incl. GST {formatPaymentAmount(i.cgstCents + i.sgstCents + i.igstCents, i.currency)}</div> : null}
+                        </TD>
+                        <TD>{refunded ? <Badge variant="outline">refunded</Badge> : <StatusPill status={i.status} />}</TD>
+                      </TR>
+                    );
+                  })}
                 </TBody>
               </Table>
             ) : (
-              <EmptyState icon={Receipt} title="No invoices yet" description="Payment receipts are emailed by the payment provider. Monthly invoices for enterprise contracts appear here." className="border-0 py-6" />
+              <EmptyState
+                icon={Receipt}
+                title="No invoices yet"
+                description={
+                  issuingInvoices
+                    ? "An invoice is issued for every payment and appears here, ready to print or save as a PDF."
+                    : "INRENT isn't issuing invoices yet. Your payments are listed under Payments, and a receipt is emailed when a payment succeeds."
+                }
+                className="border-0 py-6"
+              />
             )}
           </Section>
         </div>
       </div>
+
+      <Section
+        title="Billing details"
+        description="Who invoices are made out to. Invoices are generated from the details provided; for the tax treatment of your purchases, check with your chartered accountant."
+        className="mt-6"
+      >
+        <BillingProfileForm
+          disabled={!canManage}
+          initial={{
+            legalName: billingProfile?.legalName ?? "",
+            gstin: billingProfile?.gstin ?? "",
+            addressLine1: billingProfile?.addressLine1 ?? "",
+            addressLine2: billingProfile?.addressLine2 ?? "",
+            city: billingProfile?.city ?? "",
+            postalCode: billingProfile?.postalCode ?? "",
+            stateCode: billingProfile?.stateCode ?? "",
+            email: org.billingEmail ?? "",
+          }}
+        />
+        {!canManage ? <p className="mt-3 text-[12.5px] text-fg-muted">Only owners, admins and billing members can change billing details.</p> : null}
+      </Section>
     </>
   );
 }

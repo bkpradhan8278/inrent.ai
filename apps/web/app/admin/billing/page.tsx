@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { prisma } from "@inrent/db";
-import { getUsdInrRate } from "@inrent/services";
+import { formatGstRate } from "@inrent/core";
+import { getUsdInrRate, readGstSettings } from "@inrent/services";
 import { configuredPaymentProviders, formatPaymentAmount } from "@inrent/services/payments";
 import { PageHeader, Section, StatusPill } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
@@ -8,18 +9,21 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { rupees } from "@/lib/dashboard";
 import { formatDateTime } from "@/lib/format";
 import { requireAdmin } from "@/lib/session";
+import Link from "@/components/ui/link";
 import { FxRateForm } from "./fx-rate";
+import { GstSettingsForm } from "./gst-settings";
 
 export const metadata: Metadata = { title: "Billing" };
 
 export default async function AdminBilling() {
   const admin = await requireAdmin("billing:read");
-  const [payments, adjustments, events, liability, fxRate] = await Promise.all([
+  const [payments, adjustments, events, liability, fxRate, gst] = await Promise.all([
     prisma.payment.findMany({ orderBy: { createdAt: "desc" }, take: 50, include: { organization: { select: { name: true } } } }),
     prisma.creditTransaction.findMany({ where: { type: { in: ["ADJUSTMENT", "REFUND", "PROMO"] } }, orderBy: { createdAt: "desc" }, take: 30, include: { organization: { select: { name: true } } } }),
     prisma.paymentEvent.findMany({ orderBy: { processedAt: "desc" }, take: 20 }),
     prisma.creditBalance.aggregate({ _sum: { balanceNano: true } }),
     getUsdInrRate(),
+    readGstSettings(),
   ]);
   const providers = configuredPaymentProviders();
   return (
@@ -39,6 +43,32 @@ export default async function AdminBilling() {
           <FxRateForm rate={fxRate} canWrite={admin.can("pricing:write")} />
         </div>
       </div>
+      <Section
+        title="GST and invoices"
+        description="Both are off until switched on here. Invoices, when on, are issued for every rupee payment from these details. Whether and how GST applies, and what the invoices must show, is for a chartered accountant to confirm."
+        className="mb-6"
+        actions={
+          <Link href="/admin/invoices" className="text-[13px] text-accent hover:underline">
+            View invoices and export →
+          </Link>
+        }
+      >
+        <GstSettingsForm
+          canWrite={admin.can("pricing:write")}
+          initial={{
+            enabled: gst.enabled,
+            invoicesEnabled: gst.invoicesEnabled,
+            ratePct: formatGstRate(gst.rateBp),
+            sellerLegalName: gst.sellerLegalName,
+            sellerGstin: gst.sellerGstin,
+            sellerStateCode: gst.sellerStateCode,
+            sellerAddress: gst.sellerAddress,
+            // Empty until a prefix is saved on purpose (the default is not a choice).
+            invoicePrefix: gst.invoicePrefixChosen ? gst.invoicePrefix : "",
+            sacCode: gst.sacCode,
+          }}
+        />
+      </Section>
       <Section title="Payments" contentClassName="p-0">
         {payments.length ? (
           <Table>

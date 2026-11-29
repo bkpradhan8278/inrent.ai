@@ -13,6 +13,7 @@ import {
   setFeatureFlag,
   setOrganizationPlan,
   setUsdInrRate,
+  setGstSettings,
   setOrganizationSuspended,
   setPlatformRole,
   updateEndpoint,
@@ -23,6 +24,7 @@ import {
   type NewEndpointInput,
   type NewModelInput,
   type PriceInput,
+  type GstSettingsInput,
 } from "@inrent/services";
 import { requireAdmin } from "@/lib/session";
 
@@ -116,6 +118,12 @@ export async function adjustCreditsAction(input: { orgId: string; amountInr: str
 export async function setFxRateAction(rate: string) {
   return run("pricing:write", async (adminId) => {
     await setUsdInrRate(adminId, rate);
+  }, "/admin/billing");
+}
+
+export async function setGstSettingsAction(input: GstSettingsInput) {
+  return run("pricing:write", async (adminId) => {
+    await setGstSettings(adminId, input);
   }, "/admin/billing");
 }
 

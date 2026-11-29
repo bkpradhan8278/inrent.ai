@@ -55,6 +55,8 @@ export async function queuePaymentEmail(payment: Payment, kind: "receipt" | "fai
     const billingUrl = dashboardUrl("/billing");
     const amountFormatted = formatPaymentAmount(payment.amountCents, payment.currency);
     if (kind === "receipt") {
+      const invoice = await prisma.invoice.findUnique({ where: { paymentId: payment.id }, select: { id: true, number: true, taxCharged: true, cgstCents: true, sgstCents: true, igstCents: true } });
+      const taxPaise = invoice ? invoice.cgstCents + invoice.sgstCents + invoice.igstCents : 0;
       await enqueueEmail(
         recipient.to,
         "payment_receipt",
@@ -62,6 +64,8 @@ export async function queuePaymentEmail(payment: Payment, kind: "receipt" | "fai
           name: recipient.name,
           amountFormatted,
           creditsFormatted: formatMoney(payment.creditsNano),
+          ...(invoice?.taxCharged ? { taxFormatted: formatPaymentAmount(taxPaise, payment.currency) } : {}),
+          ...(invoice ? { invoiceNumber: invoice.number, invoiceUrl: dashboardUrl(`/billing/invoices/${invoice.id}`) } : {}),
           method: payment.provider === "STRIPE" ? "Stripe" : "Razorpay",
           reference: payment.id,
           paidAtIso: payment.updatedAt.toISOString(),

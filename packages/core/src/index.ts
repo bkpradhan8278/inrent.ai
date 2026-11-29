@@ -14,6 +14,7 @@ export * from "./vpsLifecycle";
 export * from "./vpsLimits";
 export * from "./vpsBackups";
 export * from "./vpsPlanLimits";
+export * from "./gst";
 export * from "./openai";
 export * from "./phone";
 export * from "./schemas/requests";

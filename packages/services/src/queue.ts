@@ -36,7 +36,7 @@ export interface EmailJob {
 /** Payload of each named email template. The queue stores strings only, so booleans travel as "true". */
 export interface EmailTemplateData {
   api_key_created: { name: string; keyName: string; keyPrefix: string; workspaceName: string; createdAtIso: string; manageUrl: string; rotated?: boolean };
-  payment_receipt: { name: string; amountFormatted: string; creditsFormatted?: string; method?: string; reference: string; paidAtIso: string; workspaceName: string; billingUrl: string };
+  payment_receipt: { name: string; amountFormatted: string; creditsFormatted?: string; taxFormatted?: string; method?: string; reference: string; paidAtIso: string; workspaceName: string; billingUrl: string; invoiceNumber?: string; invoiceUrl?: string };
   payment_failed: { name: string; amountFormatted?: string; reason?: string; workspaceName: string; billingUrl: string };
   /** Email copy of an in-app notification (see notify). `body` paragraphs are separated by "\n". */
   notification: { name: string; subject: string; title: string; intro: string; body?: string; actionLabel: string; actionUrl: string; note?: string };
@@ -154,11 +154,14 @@ export function emailFromJob(job: Pick<EmailJob, "template" | "data">): Template
         name: d.name ?? "",
         amountFormatted: d.amountFormatted!,
         creditsFormatted: d.creditsFormatted || undefined,
+        taxFormatted: d.taxFormatted || undefined,
         method: d.method || undefined,
         reference: d.reference!,
         paidAtIso: d.paidAtIso!,
         workspaceName: d.workspaceName!,
         billingUrl: d.billingUrl!,
+        invoiceNumber: d.invoiceNumber || undefined,
+        invoiceUrl: d.invoiceUrl || undefined,
       });
     case "payment_failed":
       need("workspaceName", "billingUrl");

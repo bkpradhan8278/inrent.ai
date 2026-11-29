@@ -646,3 +646,18 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Printing (invoices): the page prints on white A4 paper; app chrome opts out with print:hidden. */
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+  :root {
+    color-scheme: light;
+  }
+  html,
+  body {
+    background: #fff !important;
+  }
+}

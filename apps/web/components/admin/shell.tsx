@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowLeft, BarChart3, Boxes, Building2, Cpu, CreditCard, Flag, HardDrive, LayoutDashboard, LifeBuoy, type LucideIcon, Menu, ScrollText, Server, ShieldCheck, Users } from "lucide-react";
+import { Activity, ArrowLeft, BarChart3, Boxes, Building2, Cpu, CreditCard, FileText, Flag, HardDrive, LayoutDashboard, LifeBuoy, type LucideIcon, Menu, ScrollText, Server, ShieldCheck, Users } from "lucide-react";
 import Link from "@/components/ui/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -45,6 +45,7 @@ const NAV: Array<{ title?: string; items: Item[] }> = [
       { label: "Requests", href: "/admin/requests", icon: ScrollText, permission: "requests:read" },
       { label: "Revenue", href: "/admin/revenue", icon: BarChart3, permission: "revenue:read" },
       { label: "Billing", href: "/admin/billing", icon: CreditCard, permission: "billing:read" },
+      { label: "Invoices", href: "/admin/invoices", icon: FileText, permission: "billing:read" },
       { label: "System health", href: "/admin/system", icon: Activity, permission: "health:read" },
       { label: "Feature flags", href: "/admin/flags", icon: Flag, permission: "flags:read" },
       { label: "Audit log", href: "/admin/audit", icon: ShieldCheck, permission: "audit:read" },
@@ -99,10 +100,10 @@ export function AdminShell({ role, permissions, user, children }: { role: string
   );
 
   return (
-    <div className="min-h-dvh bg-bg lg:grid lg:grid-cols-[248px_1fr]">
-      <aside className="sticky top-0 hidden h-dvh border-r border-border bg-bg-elevated lg:block">{sidebar}</aside>
+    <div className="min-h-dvh bg-bg lg:grid lg:grid-cols-[248px_1fr] print:block print:min-h-0 print:bg-white">
+      <aside className="sticky top-0 hidden h-dvh border-r border-border bg-bg-elevated lg:block print:hidden">{sidebar}</aside>
       <div className="flex min-w-0 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-border bg-header px-3 backdrop-blur-xl sm:px-5">
+        <header className="sticky top-0 z-30 flex h-14 print:hidden items-center gap-2 border-b border-border bg-header px-3 backdrop-blur-xl sm:px-5">
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
               <Button variant="ghost" size="icon-sm" className="lg:hidden" aria-label="Open navigation">
@@ -118,7 +119,7 @@ export function AdminShell({ role, permissions, user, children }: { role: string
           <span className="ml-auto hidden text-[12px] text-fg-subtle sm:block">All admin actions are audit-logged.</span>
           <ThemeToggle className="ml-auto sm:ml-0" />
         </header>
-        <main id="main" className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main id="main" className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8 print:p-0">
           {children}
         </main>
       </div>

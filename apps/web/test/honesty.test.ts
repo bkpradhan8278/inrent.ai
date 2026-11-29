@@ -37,6 +37,14 @@ describe("product honesty guards", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("never claims GST compliance: invoices are generated from the details provided", () => {
+    const claim = /\b(GST|tax|invoices?)\b[^.\n]{0,30}\b(compliant|compliance|certified)\b/i;
+    const offenders = sources.filter((f) => claim.test(fs.readFileSync(f, "utf8").replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, ""))).map((f) => path.relative(ROOT, f));
+    expect(offenders).toEqual([]);
+    const invoice = fs.readFileSync(path.join(ROOT, "components/billing/invoice-document.tsx"), "utf8");
+    expect(invoice).toContain("should be confirmed with a chartered accountant");
+  });
+
   it("never says Cloud VPS outbound traffic is unrestricted: port 25 is blocked by default", () => {
     // packages/services/src/vps/virt/proxmox.ts drops outbound TCP 25 unless staff open it.
     const claim = /outbound (traffic )?is (always )?(open|allowed|unrestricted)\s*[.;"]/i;

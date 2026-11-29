@@ -228,6 +228,7 @@ model Organization {
   transactions    CreditTransaction[]
   payments        Payment[]
   invoices        Invoice[]
+  billingProfile  BillingProfile?
   webhooks        Webhook[]
   byokCredentials ByokCredential[]
   mcpServers      McpServer[]
@@ -726,13 +727,16 @@ model Payment {
   provider          PaymentProviderType
   providerPaymentId String
   amountCents       Int
-  currency          String              @default("usd")
+  currency          String              @default("inr")
   creditsNano       BigInt
   status            PaymentStatus       @default(PENDING)
   failureReason     String?
   isAutoRecharge    Boolean             @default(false)
   createdById       String?
+  // With GST on, metadata.gst holds the tax charged on top of the credits (see services/gst.ts):
+  // amountCents is then credits + GST, and creditsNano stays the pre-tax credit value.
   metadata          Json?
+  invoice           Invoice?
   createdAt         DateTime            @default(now())
   updatedAt         DateTime            @updatedAt
 
@@ -758,21 +762,70 @@ enum InvoiceStatus {
   VOID
 }
 
+// One invoice per successful payment (services/invoices.ts), numbered <prefix>/<FY>/<sequence>
+// with a gapless sequence per Indian financial year. Buyer and seller details are copied in when
+// the invoice is issued, so later profile or settings changes never alter an issued invoice.
+// Amounts are paise. With GST off, taxCharged is false and the tax columns are zero.
 model Invoice {
   id             String        @id @default(uuid()) @db.Uuid
   organizationId String        @db.Uuid
   organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   number         String        @unique
+  financialYear  String?
+  sequence       Int?
+  issuedAt       DateTime      @default(now())
   periodStart    DateTime
   periodEnd      DateTime
+  description    String?
+  // Total paid (taxable value + tax).
   amountCents    Int
-  currency       String        @default("usd")
+  taxableCents   Int           @default(0)
+  cgstCents      Int           @default(0)
+  sgstCents      Int           @default(0)
+  igstCents      Int           @default(0)
+  taxRateBp      Int           @default(0)
+  taxCharged     Boolean       @default(false)
+  // Buyer's GST state code; null when unknown (taxed as inter-state).
+  placeOfSupply  String?
+  sacCode        String?
+  buyer          Json?
+  seller         Json?
+  currency       String        @default("inr")
   status         InvoiceStatus @default(DRAFT)
-  paymentId      String?       @db.Uuid
+  paymentId      String?       @unique @db.Uuid
+  payment        Payment?      @relation(fields: [paymentId], references: [id], onDelete: SetNull)
   externalUrl    String?
   createdAt      DateTime      @default(now())
 
+  @@unique([financialYear, sequence])
   @@index([organizationId])
+  @@index([issuedAt])
+}
+
+// Last invoice number issued in each financial year ("2026-27"). Incremented in the same
+// transaction that creates the invoice, so numbers are sequential with no gaps.
+model InvoiceSequence {
+  financialYear String @id
+  lastNumber    Int
+}
+
+// Who an organization's invoices are made out to. Optional: without it an invoice carries the
+// workspace name and the billing email, and GST (when on) is charged as IGST. Edited on the
+// Billing page by billing managers. The invoice email is Organization.billingEmail.
+model BillingProfile {
+  organizationId String       @id @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  legalName      String
+  gstin          String?
+  addressLine1   String
+  addressLine2   String?
+  city           String
+  postalCode     String
+  // GST state code, e.g. "29" (Karnataka).
+  stateCode      String
+  updatedById    String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
