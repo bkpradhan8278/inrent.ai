@@ -68,6 +68,29 @@ export function formatContext(tokens: number | null | undefined): string | null 
   return String(tokens);
 }
 
+/**
+ * An IP address as people write it. Better Auth stores IPv6 fully expanded
+ * ("2401:4900:1c2a:0000:0000:0000:0000:0000"); this gives the short form ("2401:4900:1c2a::").
+ * Anything that is not a plain eight-group IPv6 address comes back unchanged.
+ */
+export function formatIp(ip: string): string {
+  const groups = ip.split(":");
+  if (groups.length !== 8 || !groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g))) return ip;
+  const short = groups.map((g) => g.replace(/^0+(?=.)/, "").toLowerCase());
+  // The longest run of two or more zero groups (the first one on a tie) becomes "::".
+  let best = -1;
+  let bestLen = 1;
+  for (let i = 0; i < 8; ) {
+    if (short[i] !== "0") { i++; continue; }
+    let j = i;
+    while (j < 8 && short[j] === "0") j++;
+    if (j - i > bestLen) { best = i; bestLen = j - i; }
+    i = j;
+  }
+  if (best < 0) return short.join(":");
+  return `${short.slice(0, best).join(":")}::${short.slice(best + bestLen).join(":")}`;
+}
+
 export function formatMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "—";
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;

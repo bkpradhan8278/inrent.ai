@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatContext, formatMs, formatPerMillion, formatRupees } from "@/lib/format";
+import { formatContext, formatIp, formatMs, formatPerMillion, formatRupees } from "@/lib/format";
 
 describe("formatters", () => {
   it("formats rupees with Indian grouping, without float artefacts, and with precision for tiny amounts", () => {
@@ -24,5 +24,18 @@ describe("formatters", () => {
     expect(formatContext(131072)).toBe("128K");
     expect(formatContext(1048576)).toBe("1M");
     expect(formatContext(null)).toBeNull();
+  });
+});
+
+describe("formatIp", () => {
+  it("shortens fully expanded IPv6 and leaves everything else alone", () => {
+    expect(formatIp("2401:4900:1c2a:0000:0000:0000:0000:0000")).toBe("2401:4900:1c2a::");
+    expect(formatIp("0000:0000:0000:0000:0000:0000:0000:0001")).toBe("::1");
+    expect(formatIp("0000:0000:0000:0000:0000:0000:0000:0000")).toBe("::");
+    expect(formatIp("2001:0DB8:0000:0001:0000:0000:0000:00AB")).toBe("2001:db8:0:1::ab");
+    expect(formatIp("2001:0db8:0000:0000:0001:0000:0000:0001")).toBe("2001:db8::1:0:0:1");
+    expect(formatIp("2001:db8:1:2:3:4:5:6")).toBe("2001:db8:1:2:3:4:5:6");
+    expect(formatIp("203.0.113.10")).toBe("203.0.113.10");
+    expect(formatIp("::ffff:203.0.113.10")).toBe("::ffff:203.0.113.10");
   });
 });

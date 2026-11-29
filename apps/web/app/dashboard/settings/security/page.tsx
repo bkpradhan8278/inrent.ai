@@ -5,7 +5,7 @@ import { antiPhishingUnavailableReason, describeDevice } from "@inrent/services"
 import { isPlaceholderEmail } from "@inrent/services/email";
 import { PageHeader } from "@/components/dashboard/ui";
 import { auth } from "@/lib/auth";
-import { formatDateTime, formatRelative } from "@/lib/format";
+import { formatDateTime, formatIp, formatRelative } from "@/lib/format";
 import { requireUser } from "@/lib/session";
 import { SettingsTabs } from "../settings-tabs";
 import { AdminTwoFactorNotice, AntiPhishingPanel, SessionsPanel, TwoFactorPanel } from "./security-panels";
@@ -59,7 +59,7 @@ export default async function SecurityPage({ searchParams }: { searchParams: Pro
           sessions={user.sessions.filter((s, i) => i < SESSIONS_SHOWN || s.id === session.session.id).map((s) => ({
             id: s.id,
             device: describeDevice(s.userAgent),
-            ipAddress: s.ipAddress,
+            ipAddress: s.ipAddress ? formatIp(s.ipAddress) : null,
             // Formatted here so the client hydrates the same text. (No "last active": Better Auth only
             // touches a session once a day, so it would look stale.)
             signedIn: formatDateTime(s.createdAt),
