@@ -1,0 +1,125 @@
+#!/bin/sh
+# Fake docker CLI for scripts/test/deploy-compose.test.sh. Keeps images and containers as text files
+# in $FAKE_STATE and logs every call to $FAKE_STATE/calls.log. Knobs:
+#   FAKE_BUILD_FAIL=1     compose build fails
+#   FAKE_MIGRATE_FAIL=1   compose run migrate fails
+#   FAKE_UP_FAIL=1        compose up fails
+#   FAKE_UNCHANGED="a b"  services whose build reproduces the image already tagged :local
+#   FAKE_CRASH_IMAGE=<id> containers running that image report FAKE_CRASH_STATE ("<status>
+#                         <restart count>", default "restarting 1"); all others "running 0"
+set -u
+S=${FAKE_STATE:?FAKE_STATE is not set}
+touch "$S/refs" "$S/calls.log"
+printf '%s | docker %s\n' "$(basename "$PWD")" "$*" >> "$S/calls.log"
+
+ref_id() { awk -v r="$1" '$1 == r { print $2 }' "$S/refs" | tail -n 1; }
+set_ref() {
+  grep -v "^$1 " "$S/refs" > "$S/refs.tmp" || true
+  printf '%s %s\n' "$1" "$2" >> "$S/refs.tmp"
+  mv "$S/refs.tmp" "$S/refs"
+}
+rm_ref() { grep -v "^$1 " "$S/refs" > "$S/refs.tmp" || true; mv "$S/refs.tmp" "$S/refs"; }
+container() { [ -f "$S/containers/$1" ] && cat "$S/containers/$1"; }
+revision() { if [ -s REVISION ]; then cut -c1-12 REVISION; else echo manual; fi; }
+
+if [ "${1:-}" = compose ]; then
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -p | --env-file | -f | --profile) shift 2 ;;
+      *) break ;;
+    esac
+  done
+  sub=${1:-}
+  shift || true
+  case "$sub" in
+    version) echo "Docker Compose version v0-fake" ;;
+    config)
+      [ "${1:-}" = "-q" ] && exit "${FAKE_CONFIG_FAIL:-0}"
+      exit 0
+      ;;
+    build)
+      [ "${FAKE_BUILD_FAIL:-0}" = 1 ] && { echo "fake build failed" >&2; exit 1; }
+      for svc in "$@"; do
+        case " ${FAKE_UNCHANGED:-} " in
+          *" $svc "*) [ -n "$(ref_id "inrent/$svc:local")" ] && continue ;;
+        esac
+        set_ref "inrent/$svc:local" "img-$(revision)-$svc"
+      done
+      ;;
+    run)
+      [ "${FAKE_MIGRATE_FAIL:-0}" = 1 ] && { echo "fake migration failed" >&2; exit 1; }
+      echo "fake migrations applied"
+      ;;
+    up)
+      [ "${FAKE_UP_FAIL:-0}" = 1 ] && { echo "fake up failed" >&2; exit 1; }
+      mkdir -p "$S/containers"
+      for svc in "$@"; do
+        case "$svc" in -*) continue ;; esac
+        want=$(ref_id "inrent/$svc:local")
+        have=$(container "$svc" | awk '{ print $2 }')
+        if [ "$want" != "$have" ]; then
+          n=$(($(cat "$S/counter" 2>/dev/null || echo 0) + 1))
+          echo "$n" > "$S/counter"
+          echo "c$n $want" > "$S/containers/$svc"
+          echo " Container inrent-prod-$svc-1 Recreated"
+        else
+          echo " Container inrent-prod-$svc-1 Running"
+        fi
+      done
+      ;;
+    ps)
+      if [ "${1:-}" = "-a" ] && [ "${2:-}" = "-q" ]; then
+        container "${3:-}" | awk '{ print $1 }'
+      else
+        for f in "$S"/containers/*; do [ -f "$f" ] && echo "      $(basename "$f"): Up"; done
+      fi
+      ;;
+    *) echo "fake docker compose: unsupported '$sub'" >&2; exit 2 ;;
+  esac
+  exit 0
+fi
+
+case "${1:-}" in
+  inspect)
+    fmt=$3
+    cid=$4
+    for f in "$S"/containers/*; do
+      [ -f "$f" ] || continue
+      read -r c_id c_image < "$f"
+      [ "$c_id" = "$cid" ] || continue
+      state="running 0"
+      [ "$c_image" = "${FAKE_CRASH_IMAGE:-}" ] && state=${FAKE_CRASH_STATE:-restarting 1}
+      case "$fmt" in
+        *.Image*) echo "$c_image" ;;
+        *Health*) echo healthy ;;
+        *State.Status*) echo "$state" ;;
+        *RestartCount*) echo "${state#* }" ;;
+        *) echo "" ;;
+      esac
+      exit 0
+    done
+    exit 1
+    ;;
+  image)
+    case "${2:-}" in
+      inspect)
+        ref=$(eval "echo \${$#}")
+        id=$(ref_id "$ref")
+        [ -n "$id" ] || exit 1
+        echo "$id"
+        ;;
+      ls) awk '{ print $1 }' "$S/refs" ;;
+      rm) rm_ref "$3" ;;
+      prune) ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  tag)
+    id=$(ref_id "$2")
+    [ -n "$id" ] || id=$2
+    set_ref "$3" "$id"
+    ;;
+  info) echo "$S" ;;
+  *) echo "fake docker: unsupported '$*'" >&2; exit 2 ;;
+esac

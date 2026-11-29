@@ -2,8 +2,9 @@ name: CodeQL
 
 on:
   pull_request:
+    branches: [claude/zen-goldberg-c1fpat, "feature/**"]
   push:
-    branches: [main]
+    branches: [claude/zen-goldberg-c1fpat, "feature/**"]
   schedule:
     - cron: "17 3 * * 1"
 

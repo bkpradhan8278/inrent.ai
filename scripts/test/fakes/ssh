@@ -1,0 +1,16 @@
+#!/bin/sh
+# Fake ssh for scripts/test/deploy-compose.test.sh: drops the options, logs the call and runs the
+# remote command locally (so the "host" is a temporary directory). FAKE_SSH_FAIL=1 = unreachable.
+printf 'ssh-args %s\n' "$*" | cut -c1-400 >> "${FAKE_STATE:?}/calls.log"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i | -p | -o | -l | -F) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+host=$1
+shift
+printf 'ssh %s | %s\n' "$host" "$*" >> "${FAKE_STATE:?}/calls.log"
+[ "${FAKE_SSH_FAIL:-0}" = 1 ] && { echo "ssh: connect to host $host: Connection timed out" >&2; exit 255; }
+exec sh -c "$*"

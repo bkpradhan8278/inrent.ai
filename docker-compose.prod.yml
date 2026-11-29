@@ -2,8 +2,8 @@
 #
 #   docker compose -p inrent-prod --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 #
-# Values come from .env.production (gitignored). The base file already runs migrations; seeding is
-# skipped because SEED_DEMO_DATA=false and INRENT_ENV=production.
+# Values come from .env.production (gitignored). The base file already runs migrations and the
+# idempotent catalog seed; only its demo data is skipped (SEED_DEMO_DATA=false, INRENT_ENV=production).
 
 x-prod-env: &prod-env
   INRENT_ENV: production

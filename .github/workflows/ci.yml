@@ -1,9 +1,11 @@
 name: CI
 
+# The default branch is claude/zen-goldberg-c1fpat (there is no "main"). Work happens on feature/**.
 on:
   pull_request:
+    branches: [claude/zen-goldberg-c1fpat, "feature/**"]
   push:
-    branches: [main]
+    branches: [claude/zen-goldberg-c1fpat, "feature/**"]
   workflow_dispatch:
 
 permissions:
@@ -107,6 +109,27 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
 
+  deploy-scripts:
+    name: Deploy scripts and workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax (POSIX sh)
+        run: |
+          for f in scripts/*.sh scripts/lib/*.sh scripts/test/*.sh scripts/test/fakes/* infrastructure/backup/*.sh; do
+            sh -n "$f" || exit 1
+          done
+      - name: ShellCheck
+        run: |
+          shellcheck --version
+          shellcheck -s sh -x scripts/deploy-compose.sh scripts/rollback-compose.sh scripts/lib/*.sh \
+            scripts/test/deploy-compose.test.sh scripts/test/fakes/* infrastructure/backup/inrent-backup.sh
+      - name: Deploy and rollback tests (fake docker, ssh and curl)
+        run: sh scripts/test/deploy-compose.test.sh
+      - name: actionlint (workflow syntax)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color .github/workflows/*.yml
+
   python-sdk:
     name: Python SDK
     runs-on: ubuntu-latest
@@ -147,7 +170,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [gateway, worker, web, migrate]
+        target: [gateway, worker, console, web, migrate]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

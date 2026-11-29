@@ -1,6 +1,9 @@
-# Terraform (planned)
+# Terraform (experimental, planned)
 
-This directory documents the intended cloud infrastructure for running INRENT in production. **No Terraform modules are included yet** — the application runs today with Docker Compose (local) and the Kubernetes manifests in `../kubernetes` against infrastructure you provision.
+> **Experimental. Not used in production.** Production runs on Docker Compose on one VM (see
+> [docs/deployment.md](../../docs/deployment.md)). This file is a plan for a possible future cloud setup.
+
+This directory documents the intended cloud infrastructure for running INRENT in production. **No Terraform modules are included yet** — the application runs today with Docker Compose on one VM. The Kubernetes manifests in `../kubernetes` are experimental too.
 
 ## Target layout
 

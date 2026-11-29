@@ -62,7 +62,8 @@ services:
       timeout: 3s
       retries: 20
 
-  # One-off: apply migrations, then seed (seed data is development-only and skipped in production).
+  # One-off: apply migrations, then the idempotent seed (plans, flags, catalog rows; demo data is
+  # development-only and skipped in production).
   migrate:
     build: { context: ., target: migrate }
     image: inrent/migrate:local

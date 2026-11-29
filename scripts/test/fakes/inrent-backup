@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fake /usr/local/bin/inrent-backup for scripts/test/deploy-compose.test.sh (FAKE_BACKUP_FAIL=1 fails).
+printf 'backup\n' >> "${FAKE_STATE:?}/calls.log"
+if [ "${FAKE_BACKUP_FAIL:-0}" = 1 ]; then
+  echo "inrent-backup: pg_dump failed; no backup was written" >&2
+  exit 1
+fi
+echo "/opt/inrent/backups/inrent-fake.dump"

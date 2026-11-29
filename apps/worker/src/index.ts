@@ -150,18 +150,35 @@ schedule()
 /**
  * Heartbeat for uptime monitoring: the gateway's /ready fails when it goes stale, so an external
  * monitor notices a dead or stuck worker (VPS jobs, billing, backups and email all run here).
- * It is written only while the worker can also reach Postgres.
+ * It is written only while the worker can also reach Postgres. shutdown() deletes it, so after a
+ * deploy restarts the worker, /ready passes only once the NEW worker has started and beaten
+ * (scripts/lib/compose-remote.sh relies on that to catch a worker that crashes at startup).
  */
+let heartbeatStopped = false;
 const beat = async () => {
   try {
     await prisma.$queryRaw`SELECT 1`;
+    if (heartbeatStopped) return;
     await getRedis().set(CACHE_KEYS.workerHeartbeat, String(Date.now()), "EX", 120);
   } catch (err) {
     logger.warn({ err }, "worker heartbeat failed");
   }
 };
-void beat();
-const heartbeat = setInterval(() => void beat(), WORKER_HEARTBEAT_INTERVAL_MS);
+let beating = beat();
+const heartbeat = setInterval(() => {
+  beating = beat();
+}, WORKER_HEARTBEAT_INTERVAL_MS);
+
+/** Stops the heartbeat and removes it, waiting at most 3s so a hung Redis cannot block shutdown. */
+async function clearHeartbeat() {
+  clearInterval(heartbeat);
+  heartbeatStopped = true;
+  const removal = (async () => {
+    await beating; // a beat already in flight must not rewrite the key after it is deleted
+    await getRedis().del(CACHE_KEYS.workerHeartbeat);
+  })().catch((err: unknown) => logger.warn({ err }, "could not remove the worker heartbeat"));
+  await Promise.race([removal, new Promise((r) => setTimeout(r, 3000).unref())]);
+}
 
 /**
  * Cloud VPS jobs live in Postgres (VpsJob), written in the same transaction as the order or the
@@ -186,8 +203,8 @@ const vpsSlots = Array.from({ length: vpsSlotCount }, async (_, slot) => {
 async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
-  clearInterval(heartbeat);
   logger.info({ signal }, "worker shutting down");
+  await clearHeartbeat();
   await Promise.allSettled([...workers.map((w) => w.close()), ...vpsSlots]);
   await Promise.allSettled([closeQueues(), closeRedis(), prisma.$disconnect(), reporter.flush()]);
   process.exit(0);

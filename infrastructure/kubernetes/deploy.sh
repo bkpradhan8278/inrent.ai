@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Deploys the current commit's images to one environment with kustomize + kubectl.
-# Invoked by .github/workflows/deploy.yml; requires KUBE_CONFIG (base64) and ENVIRONMENT.
+# EXPERIMENTAL, not used in production (production is Docker Compose: scripts/deploy-compose.sh).
+# Deploys the current commit's images to one environment with kustomize + kubectl. Nothing calls it
+# today; run it from the repository root. Requires KUBE_CONFIG (base64), ENVIRONMENT and GITHUB_SHA,
+# and images already pushed to the registry. It does not deploy the console image.
 set -euo pipefail
 
 : "${ENVIRONMENT:?ENVIRONMENT must be staging or production}"

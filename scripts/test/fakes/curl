@@ -1,0 +1,42 @@
+#!/bin/sh
+# Fake curl for scripts/test/deploy-compose.test.sh. With -w it prints an HTTP status like
+# `curl -w '%{http_code}'`; without it, it prints the gateway's /ready body.
+#   FAKE_HEALTH=ok       every URL answers 200 (default)
+#   FAKE_HEALTH=slow     every URL answers 200 after 2 seconds
+#   FAKE_HEALTH=down     every URL answers 503
+#   FAKE_HEALTH=bad-rev  503 while $INRENT_ROOT/app/REVISION equals $FAKE_BAD_REV, else 200
+#   FAKE_DOWN_URL=<url>  that URL cannot be reached (000) while REVISION equals $FAKE_BAD_REV
+# The /ready body reports workerHeartbeatAgeSeconds 0 (a beat written just now), except:
+#   FAKE_BEAT=none           the field is missing (a gateway from before the heartbeat)
+#   FAKE_BEAT=stale-bad-rev  99999 while REVISION equals $FAKE_BAD_REV
+#   FAKE_STALE_BEATS=<n>     99999 for the first n body requests
+printf 'curl %s\n' "$*" >> "${FAKE_STATE:?}/calls.log"
+bad_rev() { [ "$(cat "${INRENT_ROOT:?}/app/REVISION" 2>/dev/null)" = "${FAKE_BAD_REV:-}" ]; }
+
+case " $* " in
+  *" -w "*) ;;
+  *)
+    n=$(($(cat "$FAKE_STATE/beats" 2>/dev/null || echo 0) + 1))
+    echo "$n" > "$FAKE_STATE/beats"
+    age=0
+    if [ "$n" -le "${FAKE_STALE_BEATS:-0}" ]; then age=99999; fi
+    case "${FAKE_BEAT:-fresh}" in
+      none) printf '{"status":"ready","checks":{"database":true,"redis":true}}'; exit 0 ;;
+      stale-bad-rev) if bad_rev; then age=99999; fi ;;
+    esac
+    printf '{"status":"ready","checks":{"database":true,"redis":true,"worker":true},"workerHeartbeatAgeSeconds":%s}' "$age"
+    exit 0
+    ;;
+esac
+
+if [ -n "${FAKE_DOWN_URL:-}" ] && bad_rev; then
+  case " $* " in *" $FAKE_DOWN_URL "*) printf 000; exit 7 ;; esac
+fi
+case "${FAKE_HEALTH:-ok}" in
+  ok) printf 200 ;;
+  slow) sleep 2 && printf 200 ;;
+  down) printf 503 ;;
+  bad-rev)
+    if bad_rev; then printf 503; else printf 200; fi
+    ;;
+esac
