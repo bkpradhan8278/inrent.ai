@@ -26,17 +26,32 @@ export function formatPerMillion(price: string | null | undefined): string | nul
   return frac ? `₹${whole}.${frac}` : `₹${whole}`;
 }
 
+/**
+ * Dates and times are shown in India Standard Time, whoever renders them. A fixed zone makes the
+ * text the same on the server (UTC in production) and in the browser, so a client component's
+ * server HTML hydrates without a mismatch (React error #418). INRENT's account currency, billing
+ * days and lifecycle dates are Indian too (formatLifecycleDate). A caller may pass its own zone.
+ * Customers and integrators outside India read these pages too, so any output that carries a time
+ * of day must also say its zone (formatDateTime adds "GMT+5:30"; a custom format adds "IST").
+ */
+export const DISPLAY_TIME_ZONE = "Asia/Kolkata";
+
 export function formatDate(d: string | Date, opts: Intl.DateTimeFormatOptions = { dateStyle: "medium" }): string {
-  return new Intl.DateTimeFormat("en-US", opts).format(typeof d === "string" ? new Date(d) : d);
+  return new Intl.DateTimeFormat("en-US", { timeZone: DISPLAY_TIME_ZONE, ...opts }).format(typeof d === "string" ? new Date(d) : d);
 }
 
+/** "Nov 29, 2026, 5:09:12 PM GMT+5:30": the zone is named ("long" time style; Intl does not allow timeZoneName with timeStyle). */
 export function formatDateTime(d: string | Date): string {
-  return formatDate(d, { dateStyle: "medium", timeStyle: "medium" });
+  return formatDate(d, { dateStyle: "medium", timeStyle: "long" });
 }
 
-export function formatRelative(d: string | Date): string {
+/**
+ * "3 minutes ago". Depends on the clock, so in a client component render it with <TimeAgo>
+ * (components/ui/time-ago.tsx), which hydrates without a mismatch and keeps itself current.
+ */
+export function formatRelative(d: string | Date, now: number = Date.now()): string {
   const date = typeof d === "string" ? new Date(d) : d;
-  const diff = (date.getTime() - Date.now()) / 1000;
+  const diff = (date.getTime() - now) / 1000;
   const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
   const abs = Math.abs(diff);
   if (abs < 60) return rtf.format(Math.round(diff), "second");

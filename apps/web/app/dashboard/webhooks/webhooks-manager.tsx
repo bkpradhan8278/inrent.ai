@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldHint, Input, Label } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { formatMs, formatRelative } from "@/lib/format";
+import { formatMs } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import { cn } from "@/lib/utils";
 import { createWebhookAction, deleteWebhookAction, rotateWebhookSecretAction, testWebhookAction, updateWebhookAction } from "../actions";
 
@@ -155,7 +156,7 @@ export function WebhooksManager({ canWrite, groups, hooks, deliveries }: { canWr
                             <span className="text-fg-subtle">{formatMs(d.durationMs)}</span>
                             <span className="text-fg-subtle">attempt {d.attempts}</span>
                             {d.lastError ? <span className="max-w-full truncate text-danger">{d.lastError}</span> : null}
-                            <span className="ml-auto text-fg-subtle">{formatRelative(d.createdAt)}</span>
+                            <span className="ml-auto text-fg-subtle"><TimeAgo date={d.createdAt} /></span>
                           </li>
                         ))}
                       </ul>

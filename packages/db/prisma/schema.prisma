@@ -1349,6 +1349,14 @@ model VpsPlan {
   tagline           String      @default("")
   active            Boolean     @default(true)
   sortOrder         Int         @default(0)
+  // Per-server limits the hypervisor enforces (Proxmox: iops_rd/iops_wr/mbps_rd/mbps_wr on the
+  // disk, rate= on the NIC). Null = unlimited (for the network: the node's own rate, if it has one).
+  // Applied when a server is built, reinstalled or resized.
+  diskReadIops      Int?
+  diskWriteIops     Int?
+  diskReadMBps      Int?
+  diskWriteMBps     Int?
+  netRateMbps       Int?
   createdAt         DateTime    @default(now())
   updatedAt         DateTime    @updatedAt
 
@@ -1480,6 +1488,12 @@ model VpsJob {
   organizationId String?      @db.Uuid
   payload        Json         @default("{}")
   status         VpsJobStatus @default(QUEUED)
+  // Higher runs first among due jobs (VPS_JOB_PRIORITY): customer actions (100) before snapshot
+  // and backup work the customer asked for (50), before background work (10).
+  priority       Int          @default(100)
+  // Writes or reads a backup archive (vzdump / restore): capped per node by
+  // "vps.backup_concurrency_per_node".
+  backup         Boolean      @default(false)
   attempts       Int          @default(0)
   maxAttempts    Int          @default(3)
   runAt          DateTime     @default(now())
@@ -1489,7 +1503,7 @@ model VpsJob {
   result         Json?
   createdAt      DateTime     @default(now())
 
-  @@index([status, runAt])
+  @@index([status, priority, runAt])
   @@index([instanceId, status])
 }
 

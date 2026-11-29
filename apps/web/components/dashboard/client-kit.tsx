@@ -91,6 +91,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
   phrase,
   pending,
   onConfirm,
@@ -100,6 +101,8 @@ export function ConfirmDialog({
   title: string;
   description: React.ReactNode;
   confirmLabel?: string;
+  /** The dismiss button; rename it when the action itself is a "Cancel …". */
+  cancelLabel?: string;
   phrase?: string;
   pending?: boolean;
   onConfirm: () => void | Promise<void>;
@@ -125,7 +128,7 @@ export function ConfirmDialog({
         ) : null}
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
+            {cancelLabel}
           </Button>
           <Button variant="danger" disabled={pending || (phrase ? typed !== phrase : false)} onClick={() => void onConfirm()}>
             {confirmLabel}

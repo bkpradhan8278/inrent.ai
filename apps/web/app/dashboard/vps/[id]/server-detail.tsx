@@ -55,7 +55,8 @@ import {
   STATUS_VARIANT,
 } from "@/components/vps/format";
 import { SERIES, UsageChart, type UsagePoint } from "@/components/vps/usage-chart";
-import { formatDateTime, formatRelative, formatRupees } from "@/lib/format";
+import { formatDateTime, formatRupees } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import { hrefFor } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
 import { BackupsPanel, FirewallPanel, RenameField, ResizePanel } from "./manage-panels";
@@ -542,7 +543,7 @@ export function ServerDetail({
                                 : "queued"}
                         </Badge>
                         <span className="text-fg-subtle" title={formatDateTime(a.createdAt)}>
-                          {formatRelative(a.createdAt)}
+                          <TimeAgo date={a.createdAt} />
                         </span>
                         {a.error && a.status !== "DONE" ? (
                           <span className="w-full truncate text-[12px] text-danger">{a.error}</span>
@@ -583,7 +584,7 @@ export function ServerDetail({
                   <div className="flex items-center justify-between gap-3">
                     <dt className="text-fg-subtle">Created</dt>
                     <dd className="text-fg" title={formatDateTime(s.createdAt)}>
-                      {formatRelative(s.createdAt)}
+                      <TimeAgo date={s.createdAt} />
                     </dd>
                   </div>
                 </dl>

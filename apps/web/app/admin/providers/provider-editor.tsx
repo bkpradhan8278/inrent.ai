@@ -9,7 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FieldHint, Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { formatMs, formatRelative } from "@/lib/format";
+import { formatMs } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import { cn } from "@/lib/utils";
 import { updateProviderAction } from "../actions";
 
@@ -182,7 +183,7 @@ export function ProviderEditor({ rows, canWrite, modes }: { rows: ProviderRow[];
                 <span>{p.endpoints} endpoints</span>
                 <span>p50 {formatMs(p.latencyP50Ms)}</span>
                 <StatusPill status={p.healthStatus} />
-                {p.lastHealthCheckAt ? <span className="hidden md:inline">checked {formatRelative(p.lastHealthCheckAt)}</span> : null}
+                {p.lastHealthCheckAt ? <span className="hidden md:inline">checked <TimeAgo date={p.lastHealthCheckAt} /></span> : null}
                 <ChevronDown className={cn("size-4 transition-transform", isOpen && "rotate-180")} />
               </div>
             </button>
@@ -190,7 +191,7 @@ export function ProviderEditor({ rows, canWrite, modes }: { rows: ProviderRow[];
               <>
                 {p.termsReviewedAt ? (
                   <div className="flex items-center gap-2 border-t border-border px-5 py-2 text-[12px] text-fg-subtle">
-                    Terms reviewed {formatRelative(p.termsReviewedAt)}
+                    Terms reviewed <TimeAgo date={p.termsReviewedAt} />
                     {p.termsUrl ? (
                       <a href={p.termsUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
                         reference <ExternalLink className="size-3" />

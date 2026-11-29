@@ -5,10 +5,17 @@ import * as React from "react";
 import { toast } from "sonner";
 import {
   formatLifecycleDate,
+  formatPlanLimits,
+  planLimitsProblem,
+  VPS_MAX_BACKUP_CONCURRENCY,
   VPS_MAX_DAILY_CREATE_CAP,
   VPS_MAX_NEW_ORG_SERVER_CAP,
   VPS_MIN_DAILY_CREATE_CAP,
+  VPS_MIN_BACKUP_CONCURRENCY,
   VPS_MIN_NEW_ORG_SERVER_CAP,
+  VPS_PLAN_LIMIT_BOUNDS,
+  VPS_PLAN_LIMIT_FIELDS,
+  type VpsPlanLimits,
 } from "@inrent/core";
 import type { VpsAdminOverview } from "@inrent/services/vps";
 import { ConfirmDialog, SecretReveal, useAction } from "@/components/dashboard/client-kit";
@@ -27,17 +34,21 @@ import { FieldHint, Input, Label, NativeSelect, Textarea } from "@/components/ui
 import { Switch } from "@/components/ui/switch";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TimeAgo } from "@/components/ui/time-ago";
+import { useResetOnChange } from "@/lib/hooks";
 import { formatCents, formatRam, STATUS_LABEL, STATUS_VARIANT } from "@/components/vps/format";
-import { formatRelative } from "@/lib/format";
 import {
   addIpRangeAction,
+  cancelJobAction,
   createNodeAction,
   createTestServerAction,
   createRegionAction,
   removeIpsAction,
+  retryJobAction,
   serverAction,
   setImageEnabledAction,
   setSuspendedDeleteDaysAction,
+  setVpsBackupPolicyAction,
   setVpsCreateCapsAction,
   setRegionEnabledAction,
   setTemplateAction,
@@ -48,6 +59,7 @@ import {
 
 type Data = VpsAdminOverview;
 type NodeRow = Data["nodes"][number];
+type JobRow = Data["jobs"][number];
 
 function Meter({ used, total, unit }: { used: number; total: number; unit: string }) {
   const pct = total ? Math.min(100, Math.round((used / total) * 100)) : 0;
@@ -92,6 +104,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
     hold?: boolean;
   } | null>(null);
   const [testOpen, setTestOpen] = React.useState(false);
+  const [jobConfirm, setJobConfirm] = React.useState<{ job: JobRow; action: "retry" | "cancel" } | null>(null);
 
   return (
     <Tabs defaultValue="servers">
@@ -292,7 +305,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                       {n.cpuThreads} threads · {formatRam(n.ramMb)} · {n.diskGb} GB
                       {n.apiUrl ? <> · {n.apiUrl}</> : null}
                       {n.credentialHint ? <> · token {n.credentialHint}</> : null}
-                      {n.lastSeenAt ? <> · seen {formatRelative(n.lastSeenAt)}</> : null}
+                      {n.lastSeenAt ? <> · seen <TimeAgo date={n.lastSeenAt} /></> : null}
                     </div>
                     {n.lastError ? (
                       <div className="mt-1 text-[12px] text-danger">{n.lastError}</div>
@@ -435,7 +448,9 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
         <p className="mb-4 text-[13px] text-fg-muted">
           Prices are in rupees and charged hourly from the customer&apos;s wallet at the hourly price
           (or monthly ÷ 730 when no hourly price is set), never more than the monthly price in a
-          calendar month. Existing servers keep the price they were ordered at.
+          calendar month. Existing servers keep the price they were ordered at. Disk and network
+          limits are enforced by the hypervisor on servers built, reinstalled or resized after a
+          change; empty means unlimited.
         </p>
         <div className="panel overflow-x-auto rounded-xl">
           <Table>
@@ -444,6 +459,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                 <TH>Plan</TH>
                 <TH>Size</TH>
                 <TH>Price (₹)</TH>
+                <TH>Limits</TH>
                 <TH>Servers</TH>
                 <TH>On sale</TH>
               </TR>
@@ -494,47 +510,137 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
 
       {/* ── Jobs ── */}
       <TabsContent value="jobs">
-        <div className="panel overflow-x-auto rounded-xl">
-          <Table>
-            <THead>
-              <TR>
-                <TH>Job</TH>
-                <TH>Server</TH>
-                <TH>Status</TH>
-                <TH>Attempts</TH>
-                <TH>When</TH>
-              </TR>
-            </THead>
-            <TBody>
-              {data.jobs.map((j) => (
-                <TR key={j.id}>
-                  <TD className="font-mono text-[12.5px]">{j.kind}</TD>
-                  <TD>{j.server ?? "—"}</TD>
-                  <TD>
-                    <Badge
-                      variant={
-                        j.status === "DONE" ? "success" : j.status === "FAILED" ? "danger" : "amber"
-                      }
-                    >
-                      {j.status.toLowerCase()}
-                    </Badge>
-                    {j.error && j.status !== "DONE" ? (
-                      <div
-                        className="mt-1 max-w-96 truncate text-[11.5px] text-danger"
-                        title={j.error}
-                      >
-                        {j.error}
-                      </div>
-                    ) : null}
-                  </TD>
-                  <TD>{j.attempts}</TD>
-                  <TD className="text-fg-subtle">{formatRelative(j.createdAt)}</TD>
+        <BackupPolicy policy={data.backupPolicy} canWrite={canWrite} />
+        <p className="mb-4 text-[13px] text-fg-muted">
+          Due jobs run by lane: customer actions first, then snapshots and backups a customer asked
+          for, then background work (automatic backups, policy rollouts, clean-up). Jobs of one
+          server run one at a time. Up to {data.jobCounts.activeShown} queued or running jobs are
+          listed, highest lane first, then the latest {data.jobCounts.finishedShown} finished ones.
+        </p>
+        {data.jobCounts.activeTotal > data.jobCounts.activeShown ? (
+          <p className="mb-4 text-[13px] text-amber">
+            Showing {data.jobCounts.activeShown} of {data.jobCounts.activeTotal} queued or running jobs.
+          </p>
+        ) : null}
+        {data.jobs.length === 0 ? (
+          <EmptyState icon={Server} title="No jobs yet" />
+        ) : (
+          <div className="panel overflow-x-auto rounded-xl">
+            <Table>
+              <THead>
+                <TR>
+                  <TH>Job</TH>
+                  <TH>Server</TH>
+                  <TH>Status</TH>
+                  <TH>Attempts</TH>
+                  <TH>When</TH>
+                  {canWrite ? <TH /> : null}
                 </TR>
-              ))}
-            </TBody>
-          </Table>
-        </div>
+              </THead>
+              <TBody>
+                {data.jobs.map((j) => (
+                  <TR key={j.id}>
+                    <TD>
+                      <div className="font-mono text-[12.5px]">{j.kind}</div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {/* The lane matters while a job waits (finished jobs from before lanes existed all read 100). */}
+                        {j.status === "QUEUED" || j.status === "RUNNING" ? (
+                          <Badge variant={LANE_VARIANT[j.lane]}>{j.lane}</Badge>
+                        ) : null}
+                        {j.backup ? <Badge variant="outline">backup</Badge> : null}
+                      </div>
+                    </TD>
+                    <TD>
+                      <div>{j.server ?? "—"}</div>
+                      {j.node ? <div className="text-[12px] text-fg-subtle">{j.node}</div> : null}
+                    </TD>
+                    <TD>
+                      <Badge
+                        variant={
+                          j.status === "DONE" ? "success" : j.status === "FAILED" ? "danger" : "amber"
+                        }
+                      >
+                        {j.status.toLowerCase()}
+                      </Badge>
+                      {j.error && j.status !== "DONE" ? (
+                        <div
+                          className="mt-1 max-w-96 truncate text-[11.5px] text-danger"
+                          title={j.error}
+                        >
+                          {j.error}
+                        </div>
+                      ) : null}
+                    </TD>
+                    <TD className="tabular-nums">
+                      {j.attempts}/{j.maxAttempts}
+                    </TD>
+                    <TD className="whitespace-nowrap text-fg-subtle">
+                      <TimeAgo date={j.createdAt} />
+                      {j.status === "QUEUED" && new Date(j.runAt) > new Date(j.createdAt) ? (
+                        <div className="text-[11.5px]">
+                          due <TimeAgo date={j.runAt} />
+                        </div>
+                      ) : null}
+                    </TD>
+                    {canWrite ? (
+                      <TD className="whitespace-nowrap text-right">
+                        {j.canRetry ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`Retry ${j.kind}${j.server ? ` on ${j.server}` : ""}`}
+                            onClick={() => setJobConfirm({ job: j, action: "retry" })}
+                          >
+                            <RefreshCw aria-hidden /> Retry
+                          </Button>
+                        ) : null}
+                        {j.canCancel ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-danger"
+                            aria-label={`Cancel ${j.kind}${j.server ? ` on ${j.server}` : ""}`}
+                            onClick={() => setJobConfirm({ job: j, action: "cancel" })}
+                          >
+                            Cancel
+                          </Button>
+                        ) : null}
+                      </TD>
+                    ) : null}
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          </div>
+        )}
       </TabsContent>
+
+      <ConfirmDialog
+        open={Boolean(jobConfirm)}
+        onOpenChange={(o) => !o && setJobConfirm(null)}
+        title={
+          jobConfirm
+            ? `${jobConfirm.action === "retry" ? "Retry" : "Cancel"} ${jobConfirm.job.kind}${jobConfirm.job.server ? ` on ${jobConfirm.job.server}` : ""}?`
+            : ""
+        }
+        description={
+          jobConfirm?.action === "retry"
+            ? "The job runs again from its first attempt, in its own lane. A failed delete puts the server back to deleting. This is recorded in the audit log."
+            : "The job will not run. It ends failed with “Cancelled by INRENT staff.”, and the customer sees that message. A cancelled build ends in an error; its address is freed only if no VM was made yet, and the customer's admins get a “could not be created” email and a server.failed webhook. A cancelled reinstall puts the server in an error state, stops its billing and fires a server.failed webhook. A cancelled resize keeps the old size and price. A cancelled backup or snapshot is marked failed (a backup also fires backup.failed); a cancelled restore keeps the copy as it was. Other jobs at most set the server's last error. This is recorded in the audit log."
+        }
+        confirmLabel={jobConfirm?.action === "retry" ? "Retry job" : "Cancel job"}
+        cancelLabel={jobConfirm?.action === "retry" ? "Cancel" : "Keep job"}
+        pending={pending}
+        onConfirm={async () => {
+          if (!jobConfirm) return;
+          const { job, action } = jobConfirm;
+          const ok = await run(
+            () => (action === "retry" ? retryJobAction(job.id) : cancelJobAction(job.id)),
+            { success: action === "retry" ? "Job queued again" : "Job cancelled" },
+          );
+          if (ok) setJobConfirm(null);
+        }}
+      />
 
       <TestServerDialog open={testOpen} onOpenChange={setTestOpen} data={data} />
       <NodeDialog
@@ -725,6 +831,79 @@ function CreateCapsPolicy({ caps, canWrite }: { caps: Data["createCaps"]; canWri
   );
 }
 
+const LANE_VARIANT: Record<JobRow["lane"], "iris" | "neutral" | "outline"> = {
+  interactive: "iris",
+  requested: "neutral",
+  background: "outline",
+};
+
+const WINDOW = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * When automatic daily backups run, and how many backup jobs may run at once on one node. Each
+ * server gets its own minute in the window (a hash of its id), so backups do not all start at once.
+ */
+function BackupPolicy({ policy, canWrite }: { policy: Data["backupPolicy"]; canWrite: boolean }) {
+  const { pending, run } = useAction();
+  const [window, setWindow] = React.useState(policy.window);
+  const [perNode, setPerNode] = React.useState(String(policy.concurrencyPerNode));
+  const text = window.replace(/\s+/g, "");
+  const windowOk = WINDOW.test(text) && text.slice(0, 5) !== text.slice(6);
+  const perNodeOk = whole(perNode, VPS_MIN_BACKUP_CONCURRENCY, VPS_MAX_BACKUP_CONCURRENCY);
+  const dirty = text !== policy.window || Number(perNode) !== policy.concurrencyPerNode;
+  return (
+    <form
+      className="panel mb-4 grid gap-3 rounded-xl p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() => setVpsBackupPolicyAction({ window: text, concurrencyPerNode: Number(perNode) }), {
+          success: "Backup schedule saved",
+        });
+      }}
+    >
+      <div className="text-[13px] font-medium text-fg">Automatic backups</div>
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+        <div className="grid gap-1.5">
+          <Label htmlFor="backup-window">Daily window (IST)</Label>
+          <Input
+            id="backup-window"
+            value={window}
+            onChange={(e) => setWindow(e.target.value)}
+            placeholder="01:00-05:00"
+            className="h-9 w-36 font-mono"
+            disabled={!canWrite}
+            aria-invalid={!windowOk}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="backup-per-node">Backups at once per node</Label>
+          <Input
+            id="backup-per-node"
+            value={perNode}
+            onChange={(e) => setPerNode(e.target.value)}
+            inputMode="numeric"
+            className="h-9 w-20 font-mono"
+            disabled={!canWrite}
+            aria-invalid={!perNodeOk}
+          />
+        </div>
+        {canWrite ? (
+          <Button type="submit" size="sm" disabled={pending || !windowOk || !perNodeOk || !dirty}>
+            Save
+          </Button>
+        ) : null}
+      </div>
+      <FieldHint>
+        Start and end in 24-hour India time; a window may cross midnight (22:00-02:00). Each server
+        with backups on is backed up once a day at its own minute in the window; a server with
+        backups just turned on, or one that missed its minute, is backed up within a few minutes.
+        Backup jobs beyond the per-node limit ({VPS_MIN_BACKUP_CONCURRENCY} to{" "}
+        {VPS_MAX_BACKUP_CONCURRENCY}) wait in the queue, behind customer actions.
+      </FieldHint>
+    </form>
+  );
+}
+
 function PlanRow({ plan, canWrite }: { plan: Data["plans"][number]; canWrite: boolean }) {
   const { pending, run } = useAction();
   const toText = (paise: number | null) => (paise === null ? "" : (paise / 100).toFixed(2));
@@ -735,6 +914,7 @@ function PlanRow({ plan, canWrite }: { plan: Data["plans"][number]; canWrite: bo
   const hourlyCents = toPaise(hourly);
   const valid = (cents === null || Number.isFinite(cents)) && (hourlyCents === null || Number.isFinite(hourlyCents));
   const dirty = valid && (cents !== plan.priceMonthlyCents || hourlyCents !== plan.priceHourlyCents);
+  const [limitsOpen, setLimitsOpen] = React.useState(false);
   return (
     <TR>
       <TD>
@@ -784,6 +964,17 @@ function PlanRow({ plan, canWrite }: { plan: Data["plans"][number]; canWrite: bo
           ) : null}
         </div>
       </TD>
+      <TD>
+        <div className="flex items-center gap-2">
+          <span className="whitespace-nowrap text-[12.5px] text-fg-muted">{formatPlanLimits(plan.limits)}</span>
+          {canWrite ? (
+            <Button size="sm" variant="ghost" onClick={() => setLimitsOpen(true)} aria-label={`Edit limits of ${plan.name}`}>
+              Edit
+            </Button>
+          ) : null}
+        </div>
+        <PlanLimitsDialog plan={plan} open={limitsOpen} onOpenChange={setLimitsOpen} />
+      </TD>
       <TD>{plan.servers}</TD>
       <TD>
         <Switch
@@ -794,6 +985,96 @@ function PlanRow({ plan, canWrite }: { plan: Data["plans"][number]; canWrite: bo
         />
       </TD>
     </TR>
+  );
+}
+
+/** Staff: a plan's disk IOPS, disk MB/s and network rate limits (empty = unlimited). */
+function PlanLimitsDialog({
+  plan,
+  open,
+  onOpenChange,
+}: {
+  plan: Data["plans"][number];
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+}) {
+  const { pending, run } = useAction();
+  const initial = () =>
+    Object.fromEntries(
+      VPS_PLAN_LIMIT_FIELDS.map((k) => [k, plan.limits[k] === null ? "" : String(plan.limits[k])]),
+    ) as Record<keyof VpsPlanLimits, string>;
+  const [values, setValues] = React.useState(initial);
+  // Back to the saved values each time the dialog opens.
+  useResetOnChange(open, () => {
+    if (open) setValues(initial());
+  });
+  const parsed = Object.fromEntries(
+    VPS_PLAN_LIMIT_FIELDS.map((k) => {
+      const t = values[k].trim().replace(/[,_\s]/g, "");
+      return [k, t === "" ? null : /^\d+$/.test(t) ? Number(t) : Number.NaN];
+    }),
+  ) as unknown as VpsPlanLimits;
+  const problem = planLimitsProblem(parsed);
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Limits of {plan.name}</DialogTitle>
+          <DialogDescription>
+            Enforced by the hypervisor on each server of this plan. They apply when a server is
+            built, reinstalled or resized; servers running now keep theirs until then. Leave a field
+            empty for no limit.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="grid gap-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (problem) return;
+            const ok = await run(() => updatePlanAction(plan.id, { limits: parsed }), {
+              success: "Limits saved",
+            });
+            if (ok !== undefined) onOpenChange(false);
+          }}
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            {VPS_PLAN_LIMIT_FIELDS.map((k) => {
+              const b = VPS_PLAN_LIMIT_BOUNDS[k];
+              const id = `limit-${plan.id}-${k}`;
+              return (
+                <div key={k} className={k === "netRateMbps" ? "grid gap-1.5 sm:col-span-2" : "grid gap-1.5"}>
+                  <Label htmlFor={id}>
+                    {b.label} ({b.unit})
+                  </Label>
+                  <Input
+                    id={id}
+                    value={values[k]}
+                    onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))}
+                    inputMode="numeric"
+                    placeholder="Unlimited"
+                    className="font-mono"
+                  />
+                </div>
+              );
+            })}
+          </div>
+          {problem ? <p className="text-[12.5px] text-danger">{problem}</p> : null}
+          <FieldHint>
+            Disk limits are per direction (read, write). The network rate applies to each direction of
+            the server&apos;s public interface; with none set, the node&apos;s own rate (if configured)
+            applies.
+          </FieldHint>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={pending || Boolean(problem)}>
+              Save limits
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

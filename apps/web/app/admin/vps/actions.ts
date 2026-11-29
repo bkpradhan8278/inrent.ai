@@ -6,13 +6,16 @@ import {
   addVpsIpRange,
   adminCreateTestServer,
   adminVpsInstanceAction,
+  cancelVpsJob,
   createVpsNode,
   createVpsPlan,
   createVpsRegion,
   getOrgVpsPolicy,
   removeFreeVpsIps,
+  retryVpsJob,
   setOrgVpsPolicy,
   setSuspendedDeleteDays,
+  setVpsBackupPolicy,
   setVpsCreateCaps,
   setVpsImageEnabled,
   setVpsNodeTemplate,
@@ -24,6 +27,7 @@ import {
   type OrgVpsPolicyInput,
   type VpsCreateCaps,
 } from "@inrent/services/vps";
+import type { VpsPlanLimits } from "@inrent/core";
 import type { VpsCategory } from "@inrent/db";
 import { reauthFlag, requireRecentAuth } from "@/lib/reauth";
 import { requireAdmin } from "@/lib/session";
@@ -91,9 +95,17 @@ export async function removeIpsAction(input: { regionId: string; range: string }
 }
 export async function updatePlanAction(
   id: string,
-  input: { priceMonthlyCents?: number | null; priceHourlyCents?: number | null; active?: boolean },
+  input: {
+    priceMonthlyCents?: number | null;
+    priceHourlyCents?: number | null;
+    active?: boolean;
+    limits?: VpsPlanLimits;
+  },
 ) {
-  return run(true, (a) => updateVpsPlan(a, id, input));
+  return run(true, async (a) => {
+    await updateVpsPlan(a, id, input);
+    return true;
+  });
 }
 export async function createPlanAction(input: {
   slug: string;
@@ -144,4 +156,22 @@ export async function getOrgVpsPolicyAction(organizationId: string) {
 /** Changing the SMTP setting re-pushes the firewall of every server the organization has. */
 export async function setOrgVpsPolicyAction(organizationId: string, input: OrgVpsPolicyInput) {
   return run(true, (a) => setOrgVpsPolicy(a, organizationId, input), "/admin/organizations");
+}
+/** Backup window (IST) and how many backups may run at once on one node. */
+export async function setVpsBackupPolicyAction(input: { window: string; concurrencyPerNode: number }) {
+  return run(true, (a) => setVpsBackupPolicy(a, input));
+}
+/** Runs a failed job again from its first attempt (safe kinds only; audited). */
+export async function retryJobAction(jobId: string) {
+  return run(true, async (a) => {
+    await retryVpsJob(a, jobId);
+    return true;
+  });
+}
+/** Cancels a queued job; the server is tidied up as if the job had failed (audited). */
+export async function cancelJobAction(jobId: string) {
+  return run(true, async (a) => {
+    await cancelVpsJob(a, jobId);
+    return true;
+  });
 }

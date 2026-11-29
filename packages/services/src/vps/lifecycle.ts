@@ -15,6 +15,7 @@ import { requireAdminPermission } from "../authz";
 import { ValidationError } from "../errors";
 import { notify } from "../notifications";
 import { vpsResumeThresholdNano } from "./billing";
+import { VPS_JOB_PRIORITY } from "./lanes";
 import { effectivePrice, hourlyNano } from "./pricing";
 
 /**
@@ -239,6 +240,7 @@ async function queueAutoDelete(id: string, suspendedAt: Date, days: number): Pro
         instanceId: id,
         organizationId: fresh.organizationId,
         payload: { reason: "suspended_expired", suspendedDays: days },
+        priority: VPS_JOB_PRIORITY.BACKGROUND,
       },
     });
     await recordAudit(
@@ -314,6 +316,7 @@ export async function purgeBackupsTurnedOff(now: Date = new Date()): Promise<num
             instanceId: s.id,
             organizationId: s.organizationId,
             payload: { snapshotId: c.id, reason: "backups_off" },
+            priority: VPS_JOB_PRIORITY.BACKGROUND,
           },
         });
         n++;

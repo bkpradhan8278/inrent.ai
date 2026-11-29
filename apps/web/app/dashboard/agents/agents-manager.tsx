@@ -8,7 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldHint, Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
-import { formatRelative, formatRupees } from "@/lib/format";
+import { formatRupees } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import { archiveAgentAction, createAgentAction, createAgentVersionAction } from "../actions";
 
 interface Version {
@@ -167,7 +168,7 @@ export function AgentsManager({ canWrite, models, servers, agents }: { canWrite:
                 <Button size="sm" variant="ghost" disabled title="The hosted runtime is coming soon">
                   Run (soon)
                 </Button>
-                <span className="ml-auto text-[11.5px] text-fg-subtle">{formatRelative(a.updatedAt)}</span>
+                <span className="ml-auto text-[11.5px] text-fg-subtle"><TimeAgo date={a.updatedAt} /></span>
                 {canWrite ? (
                   <Button size="icon-sm" variant="ghost" aria-label={`Archive ${a.name}`} onClick={() => setArchiving(a)}>
                     <Archive />

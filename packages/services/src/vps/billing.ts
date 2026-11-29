@@ -2,6 +2,7 @@ import { formatMoney } from "@inrent/core";
 import { prisma, type TransactionClient, type VpsInstanceStatus } from "@inrent/db";
 import { applyLedgerEntry, notifyLowBalance } from "../billing";
 import { notify } from "../notifications";
+import { busyVpsJobWhere } from "./lanes";
 import { getSuspendedDeleteDays } from "./lifecycle";
 import { accrue, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pricing";
 
@@ -200,7 +201,8 @@ export async function enforceVpsBalances(): Promise<{
       id: true,
       organizationId: true,
       ...priceSelect,
-      jobs: { where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } },
+      // A queued automatic backup does not hold the suspension back: the suspend overtakes it.
+      jobs: { where: busyVpsJobWhere, select: { id: true } },
     },
   });
   const orgs = byOrganization(active);

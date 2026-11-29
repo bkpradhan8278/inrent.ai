@@ -12,6 +12,7 @@ import {
   type NodeUsage,
   type SerialConsole,
   type VirtDriver,
+  type VmLimits,
   type VmSize,
   type VmSpec,
   type VmUsage,
@@ -37,7 +38,8 @@ const PINNED_AGENT = new https.Agent({ keepAlive: true, maxCachedSessions: 0 });
  *   tlsFingerprint   SHA-256 fingerprint of the API certificate. Proxmox ships a self-signed
  *                    certificate; pin it here instead of disabling verification.
  *   nameservers      Space-separated resolvers for guests, default "1.1.1.1 8.8.8.8"
- *   rateMbps         Per-VM network rate limit in megabits per second (optional)
+ *   rateMbps         Per-VM network rate limit in megabits per second (optional; a plan's own
+ *                    netRateMbps takes precedence)
  *
  * Credentials (`VpsNode.credentialsEnc`, AES-256-GCM, opened by the caller): an API token
  * in the form user@realm!tokenid=uuid
@@ -357,24 +359,65 @@ export class ProxmoxDriver implements VirtDriver {
     }
   }
 
-  async configureVm(ref: string, spec: VmSpec): Promise<void> {
-    const vm = `${this.n}/qemu/${ref}`;
-    const current = await this.request<Record<string, string>>("GET", `${vm}/config`);
-    // Keep the NIC's MAC address. A net0 without one makes Proxmox generate a new MAC on every
-    // write, and cloud-init pinned the guest's network configuration to the old one: a repeated
-    // configure would leave the server without network.
+  /**
+   * The net0 line INRENT wants: virtio on the node's bridge with the firewall on, rate-limited to
+   * the plan's rate (or the node's, when the plan has none).
+   *
+   * Keeps the NIC's MAC address. A net0 without one makes Proxmox generate a new MAC on every
+   * write, and cloud-init pinned the guest's network configuration to the old one: a repeated
+   * configure (or a resize) would leave the server without network.
+   */
+  private netLine(currentNet0: string | undefined, limits?: VmLimits): string {
     const mac =
       /(?:virtio|e1000|e1000e|vmxnet3|rtl8139)=([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})/.exec(
-        current.net0 ?? "",
+        currentNet0 ?? "",
       )?.[1];
-    const net = [
+    const mbps = limits?.netRateMbps ?? this.cfg.rateMbps;
+    return [
       mac ? `virtio=${mac}` : "virtio",
       `bridge=${this.cfg.bridge}`,
       "firewall=1",
-      this.cfg.rateMbps ? `rate=${round(this.cfg.rateMbps / 8)}` : "",
+      // Proxmox's rate is in megabytes per second.
+      mbps ? `rate=${round(mbps / 8)}` : "",
     ]
       .filter(Boolean)
       .join(",");
+  }
+
+  /** Disk throttle options INRENT manages on scsi0; every other option on the line is kept. */
+  private static readonly DISK_LIMIT_KEYS = ["iops_rd", "iops_wr", "mbps_rd", "mbps_wr"];
+
+  /**
+   * The scsi0 line with the plan's disk limits: same volume and options, throttles replaced
+   * (removed where the plan has no limit). Proxmox applies throttles without touching the data.
+   */
+  static diskLine(current: string, limits: VmLimits): string {
+    const [volume, ...options] = current.split(",");
+    const kept = options.filter(
+      (o) => !ProxmoxDriver.DISK_LIMIT_KEYS.includes(o.split("=")[0] ?? ""),
+    );
+    const set: Array<[string, number | null]> = [
+      ["iops_rd", limits.diskReadIops],
+      ["iops_wr", limits.diskWriteIops],
+      ["mbps_rd", limits.diskReadMBps],
+      ["mbps_wr", limits.diskWriteMBps],
+    ];
+    return [volume, ...kept, ...set.filter(([, v]) => v).map(([k, v]) => `${k}=${v}`)].join(",");
+  }
+
+  /** The scsi0 form field for `limits`, or nothing when the line would not change. */
+  private static diskLimitField(
+    cfg: { scsi0?: string },
+    limits: VmLimits | undefined,
+  ): { scsi0?: string } {
+    if (!limits || !cfg.scsi0) return {};
+    const line = ProxmoxDriver.diskLine(cfg.scsi0, limits);
+    return line === cfg.scsi0 ? {} : { scsi0: line };
+  }
+
+  async configureVm(ref: string, spec: VmSpec): Promise<void> {
+    const vm = `${this.n}/qemu/${ref}`;
+    const current = await this.request<Record<string, string>>("GET", `${vm}/config`);
     await this.task(
       await this.request<string | null>("POST", `${vm}/config`, {
         cores: spec.vcpu,
@@ -383,7 +426,9 @@ export class ProxmoxDriver implements VirtDriver {
         // Dedicated plans get the highest scheduler weight; the scheduler never overcommits their cores.
         cpuunits: spec.dedicated ? 4096 : 1024,
         onboot: 1,
-        net0: net,
+        net0: this.netLine(current.net0, spec.limits),
+        // The plan's disk throttles; the volume and its other options stay as they are.
+        ...ProxmoxDriver.diskLimitField(current, spec.limits),
         ciuser: "root",
         cipassword: spec.rootPassword,
         // Proxmox requires the key list to be URL-encoded inside the form value (so it is encoded twice on the wire).
@@ -395,7 +440,8 @@ export class ProxmoxDriver implements VirtDriver {
       }),
       "Configuring the VM",
     );
-    // The config write above does not touch scsi0, so the configuration read first still holds.
+    // The config write above changes at most scsi0's throttles, never its size, so the size in the
+    // configuration read first still holds.
     await this.growDisk(ref, spec.diskGb, current);
   }
 
@@ -506,15 +552,28 @@ export class ProxmoxDriver implements VirtDriver {
     );
   }
 
-  async resizeVm(ref: string, spec: VmSize): Promise<VmSize> {
+  async resizeVm(ref: string, spec: VmSize, limits?: VmLimits): Promise<VmSize> {
     const vm = `${this.n}/qemu/${ref}`;
     // The disk first: it is the step that usually fails (storage full or locked), and failing
     // there leaves CPU and memory as they were.
     await this.growDisk(ref, spec.diskGb);
+    // The new plan's limits go in the same write as CPU and memory, read after the disk grew so
+    // the scsi0 line carries its new size. net0 keeps its MAC address (netLine).
+    const before = limits
+      ? await this.request<{ scsi0?: string; net0?: string }>("GET", `${vm}/config`)
+      : null;
     await this.task(
       await this.request<string | null>("POST", `${vm}/config`, {
         cores: spec.vcpu,
         memory: spec.ramMb,
+        ...(before
+          ? {
+              ...(before.net0 && this.netLine(before.net0, limits) !== before.net0
+                ? { net0: this.netLine(before.net0, limits) }
+                : {}),
+              ...ProxmoxDriver.diskLimitField(before, limits),
+            }
+          : {}),
       }),
       "Reconfiguring the VM",
     );
@@ -563,6 +622,84 @@ export class ProxmoxDriver implements VirtDriver {
       netInKbps: round(((last?.netin ?? 0) * 8) / 1000),
       netOutKbps: round(((last?.netout ?? 0) * 8) / 1000),
     };
+  }
+
+  /**
+   * Lifetime network byte counters of each VM at the previous bulk pass, keyed by node and VMID,
+   * to turn them into rates. Kept per worker process: the first pass after a start reports no
+   * rate for a VM (it is left out), and a VM restarted since (counters went down) is left out once.
+   */
+  private static readonly netSamples = new Map<string, { at: number; netin: number; netout: number }>();
+  /** Guest disk usage from the QEMU agent, refreshed at most every DISK_REFRESH_MS per VM. */
+  private static readonly diskSamples = new Map<string, { at: number; pct: number }>();
+  static readonly DISK_REFRESH_MS = 10 * 60_000;
+  /** Guest-agent disk reads per bulk pass, so a pass stays a handful of calls at any size. */
+  static readonly DISK_READS_PER_PASS = 10;
+
+  async vmUsageAll(vms: Array<{ ref: string; size: VmSize }>): Promise<Map<string, VmUsage>> {
+    const out = new Map<string, VmUsage>();
+    if (!vms.length) return out;
+    // One call lists every VM on the node with its status, CPU, memory, disk and net counters.
+    const list = await this.request<
+      Array<{
+        vmid: number | string;
+        status: string;
+        cpu?: number;
+        mem?: number;
+        maxmem?: number;
+        disk?: number;
+        maxdisk?: number;
+        netin?: number;
+        netout?: number;
+      }>
+    >("GET", `${this.n}/qemu`);
+    const byId = new Map(list.map((v) => [String(v.vmid), v]));
+    const now = Date.now();
+    let diskReads = 0;
+    const stopped: VmUsage = { state: "stopped", cpuPct: 0, ramPct: 0, diskPct: 0, netInKbps: 0, netOutKbps: 0 };
+    for (const { ref } of vms) {
+      const key = `${this.base.host}/${this.cfg.pveNode}/${ref}`;
+      const v = byId.get(ref);
+      if (!v || v.status !== "running") {
+        ProxmoxDriver.netSamples.delete(key);
+        out.set(ref, v ? stopped : { ...stopped, state: "unknown" });
+        continue;
+      }
+      const netin = Number(v.netin ?? 0);
+      const netout = Number(v.netout ?? 0);
+      const prev = ProxmoxDriver.netSamples.get(key);
+      ProxmoxDriver.netSamples.set(key, { at: now, netin, netout });
+      const seconds = prev ? (now - prev.at) / 1000 : 0;
+      if (!prev || seconds <= 0 || netin < prev.netin || netout < prev.netout) continue;
+
+      const maxdisk = Number(v.maxdisk ?? 0);
+      const used = Number(v.disk ?? 0);
+      // Real disk usage is only known through the QEMU guest agent; without it Proxmox reports 0.
+      let diskPct = maxdisk > 0 && used > 0 ? (used / maxdisk) * 100 : 0;
+      if (!diskPct) {
+        const cached = ProxmoxDriver.diskSamples.get(key);
+        if (cached && now - cached.at < ProxmoxDriver.DISK_REFRESH_MS) diskPct = cached.pct;
+        else if (diskReads < ProxmoxDriver.DISK_READS_PER_PASS) {
+          diskReads++;
+          const fs = await this.request<{
+            result?: { mountpoint: string; "used-bytes"?: number; "total-bytes"?: number }[];
+          }>("GET", `${this.n}/qemu/${ref}/agent/get-fsinfo`).catch(() => null);
+          const root = fs?.result?.find((f) => f.mountpoint === "/");
+          if (root?.["total-bytes"]) diskPct = ((root["used-bytes"] ?? 0) / root["total-bytes"]) * 100;
+          ProxmoxDriver.diskSamples.set(key, { at: now, pct: diskPct });
+        } else diskPct = cached?.pct ?? 0;
+      }
+      const maxmem = Number(v.maxmem ?? 0);
+      out.set(ref, {
+        state: "running",
+        cpuPct: round(Math.min(100, Number(v.cpu ?? 0) * 100)),
+        ramPct: round(maxmem ? (Number(v.mem ?? 0) / maxmem) * 100 : 0),
+        diskPct: round(diskPct),
+        netInKbps: round(((netin - prev.netin) * 8) / 1000 / seconds),
+        netOutKbps: round(((netout - prev.netout) * 8) / 1000 / seconds),
+      });
+    }
+    return out;
   }
 
   // ── Snapshots and backups ────────────────────────────────────────────────────

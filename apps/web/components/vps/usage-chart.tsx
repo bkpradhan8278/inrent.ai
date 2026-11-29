@@ -1,6 +1,7 @@
 "use client";
 
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { DISPLAY_TIME_ZONE } from "@/lib/format";
 
 export interface UsagePoint {
   t: string;
@@ -16,7 +17,8 @@ type Series = { key: keyof Omit<UsagePoint, "t">; label: string; token: string; 
 const FRAME = "w-full text-fg-subtle [&_.recharts-cartesian-grid_line]:stroke-ink/5";
 const TICK = { fill: "currentColor", fontSize: 11 };
 
-const time = (t: string, long: boolean) => new Date(t).toLocaleString("en-US", long ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+// A fixed zone (DISPLAY_TIME_ZONE), so the server render and the browser agree; the tooltip says "IST".
+const time = (t: string, long: boolean) => new Date(t).toLocaleString("en-US", { timeZone: DISPLAY_TIME_ZONE, ...(long ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" }) });
 
 function fmt(v: number, unit: "pct" | "kbps") {
   if (unit === "pct") return `${Math.round(v)}%`;
@@ -45,7 +47,7 @@ export function UsageChart({ points, series, unit, long = false, height = 160 }:
             content={({ active, payload, label }) =>
               active && payload?.length ? (
                 <div className="rounded-md border border-border-strong bg-surface-2 px-2.5 py-1.5 text-xs shadow-xl">
-                  <div className="text-fg-subtle">{time(String(label), true)}</div>
+                  <div className="text-fg-subtle">{time(String(label), true)} IST</div>
                   {payload.map((p) => {
                     const s = series.find((x) => x.key === p.dataKey);
                     return (

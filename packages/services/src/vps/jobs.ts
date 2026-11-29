@@ -1,4 +1,4 @@
-import { scheduledDeletionAt } from "@inrent/core";
+import { planLimitsOf, scheduledDeletionAt } from "@inrent/core";
 import { Prisma, prisma, type VpsInstanceStatus } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { notify } from "../notifications";
@@ -10,6 +10,7 @@ import {
   getSuspendedDeleteDays,
   purgeBackupsTurnedOff,
 } from "./lifecycle";
+import { getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
 import {
   driverFor,
@@ -17,6 +18,7 @@ import {
   type FirewallRule,
   type NetworkPolicy,
   type VirtDriver,
+  type VmLimits,
   type VmSpec,
 } from "./virt";
 
@@ -37,9 +39,27 @@ export interface VpsJobRow {
   maxAttempts: number;
 }
 
+/** The plan columns that hold its disk and network limits. */
+const LIMIT_SELECT = {
+  diskReadIops: true,
+  diskWriteIops: true,
+  diskReadMBps: true,
+  diskWriteMBps: true,
+  netRateMbps: true,
+} satisfies Prisma.VpsPlanSelect;
+
+/** The disk and network limits of a plan, read fresh (staff may have just changed them). */
+async function limitsOfPlan(planId: string | null | undefined): Promise<VmLimits> {
+  const plan = planId
+    ? await prisma.vpsPlan.findUnique({ where: { id: planId }, select: LIMIT_SELECT })
+    : null;
+  return planLimitsOf(plan);
+}
+
 const loadInclude = {
   node: true,
   image: { select: { name: true } },
+  plan: { select: LIMIT_SELECT },
   ips: { where: { isPrimary: true }, take: 1 },
   organization: { select: { suspendedAt: true } },
 } satisfies Prisma.VpsInstanceInclude;
@@ -126,6 +146,7 @@ async function buildSpec(inst: Loaded, rootPassword: string): Promise<VmSpec> {
     ip: ip ? { address: ip.address, prefixLen: ip.prefixLen, gateway: ip.gateway } : null,
     sshKeys: keys.map((k) => k.sshKey.publicKey),
     rootPassword,
+    limits: planLimitsOf(inst.plan),
   };
 }
 
@@ -617,12 +638,13 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // The server row already holds the new size (reserved when the resize was requested, so no
     // order could take that headroom); the plan and price change only once the VM has it.
     const { to } = job.payload as Partial<ResizePayload>;
+    // The new plan's disk and network limits come with its size.
     if (inst.driverRef)
-      await driver.resizeVm(inst.driverRef, {
-        vcpu: inst.vcpu,
-        ramMb: inst.ramMb,
-        diskGb: inst.diskGb,
-      });
+      await driver.resizeVm(
+        inst.driverRef,
+        { vcpu: inst.vcpu, ramMb: inst.ramMb, diskGb: inst.diskGb },
+        to ? await limitsOfPlan(to.planId) : planLimitsOf(inst.plan),
+      );
     if (to) {
       // Hours so far are charged at the old price; the new one applies from now.
       await settleInstance(inst.id);
@@ -860,11 +882,12 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
     let actualDiskGb = from.diskGb;
     if (row?.driverRef && row.node) {
       try {
-        const actual = await driverFor(row.node).resizeVm(row.driverRef, {
-          vcpu: from.vcpu,
-          ramMb: from.ramMb,
-          diskGb: from.diskGb,
-        });
+        const actual = await driverFor(row.node).resizeVm(
+          row.driverRef,
+          { vcpu: from.vcpu, ramMb: from.ramMb, diskGb: from.diskGb },
+          // The old plan's limits go back with its size.
+          await limitsOfPlan(from.planId),
+        );
         actualDiskGb = Math.max(from.diskGb, actual.diskGb);
       } catch (e) {
         // Keep the new size reserved (the node's capacity stays right) at the old price, and
@@ -928,19 +951,54 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
 
 // ── Worker loop pieces ───────────────────────────────────────────────────────
 
+/** Transaction-scoped advisory lock that serializes claims (see claimVpsJob). */
+const CLAIM_LOCK = 0x76707363; // "vpsc"
+
 /**
- * Claims the next due job. Jobs for one server run one at a time; different servers run in
- * parallel across any number of worker processes (FOR UPDATE SKIP LOCKED).
+ * Claims the next due job: the highest priority first (VPS_JOB_PRIORITY), then the oldest runAt.
+ * Jobs for one server run one at a time, and at most "vps.backup_concurrency_per_node" backup jobs
+ * run at once on one node; anything else runs in parallel across any number of worker processes.
+ *
+ * Priority orders servers, not the jobs of one server: those keep the order they were asked in
+ * (a snapshot taken before a reinstall must copy the old disk). The one exception is background
+ * work (an automatic backup, a policy push), which a later customer action may overtake — except
+ * a lifecycle delete, which nothing overtakes.
+ *
+ * Both limits count RUNNING jobs, which another worker may be claiming at the same moment. Claims
+ * therefore take a transaction-scoped advisory lock: the next claim starts after the previous one
+ * committed, and sees its RUNNING row. A claim is one short statement, so the lock is held for
+ * milliseconds; FOR UPDATE SKIP LOCKED still keeps out rows another transaction holds.
+ *
+ * `minPriority` limits the claim to a lane and above: the worker keeps one slot for customer
+ * actions (VPS_JOB_PRIORITY.INTERACTIVE), so they start at once even while every other slot is
+ * busy with backups on different nodes.
  */
-export async function claimVpsJob(): Promise<VpsJobRow | null> {
-  const rows = await prisma.$queryRaw<VpsJobRow[]>`
-    UPDATE "VpsJob" SET status = 'RUNNING', "lockedAt" = now(), attempts = attempts + 1
-    WHERE id = (
-      SELECT j.id FROM "VpsJob" j
-      WHERE j.status = 'QUEUED' AND j."runAt" <= now()
-        AND NOT EXISTS (SELECT 1 FROM "VpsJob" r WHERE r."instanceId" = j."instanceId" AND r.status = 'RUNNING')
-      ORDER BY j."runAt", j."createdAt" FOR UPDATE SKIP LOCKED LIMIT 1)
-    RETURNING id::text, kind, "instanceId"::text AS "instanceId", "organizationId"::text AS "organizationId", payload, attempts, "maxAttempts"`;
+export async function claimVpsJob(
+  opts: { minPriority?: number } = {},
+): Promise<VpsJobRow | null> {
+  const minPriority = opts.minPriority ?? 0;
+  const { concurrencyPerNode } = await getVpsBackupPolicy();
+  const [, rows] = await prisma.$transaction([
+    prisma.$executeRaw`SELECT pg_advisory_xact_lock(${CLAIM_LOCK}::bigint)`,
+    prisma.$queryRaw<VpsJobRow[]>`
+      UPDATE "VpsJob" SET status = 'RUNNING', "lockedAt" = now(), attempts = attempts + 1
+      WHERE id = (
+        SELECT j.id FROM "VpsJob" j
+        LEFT JOIN "VpsInstance" i ON i.id = j."instanceId"
+        WHERE j.status = 'QUEUED' AND j."runAt" <= now() AND j.priority >= ${minPriority}
+          AND NOT EXISTS (SELECT 1 FROM "VpsJob" r WHERE r."instanceId" = j."instanceId" AND r.status = 'RUNNING')
+          AND NOT EXISTS (
+            SELECT 1 FROM "VpsJob" e
+            WHERE e."instanceId" = j."instanceId" AND e.status = 'QUEUED' AND e."runAt" <= now()
+              AND (e."runAt", e."createdAt", e.id) < (j."runAt", j."createdAt", j.id)
+              AND (e.priority >= j.priority OR e.priority > ${VPS_JOB_PRIORITY.BACKGROUND} OR e.kind = 'instance.delete'))
+          AND (NOT j.backup OR i."nodeId" IS NULL OR (
+            SELECT count(*) FROM "VpsJob" b JOIN "VpsInstance" bi ON bi.id = b."instanceId"
+            WHERE b.status = 'RUNNING' AND b.backup AND bi."nodeId" = i."nodeId") < ${concurrencyPerNode})
+        ORDER BY j.priority DESC, j."runAt", j."createdAt"
+        FOR UPDATE OF j SKIP LOCKED LIMIT 1)
+      RETURNING id::text, kind, "instanceId"::text AS "instanceId", "organizationId"::text AS "organizationId", payload, attempts, "maxAttempts"`,
+  ]);
   return rows[0] ?? null;
 }
 
@@ -1033,7 +1091,10 @@ async function runHandler(
   }
 }
 
-/** Reads usage of every node and every running server through its driver. */
+/**
+ * Reads usage of every node and every running server through its driver: per node, one usage
+ * call and one listing of all its VMs (vmUsageAll), whatever the number of servers.
+ */
 export async function collectVpsMetrics(): Promise<{ nodes: number; servers: number }> {
   const nodes = await prisma.vpsNode.findMany({ where: { status: { not: "MAINTENANCE" } } });
   let servers = 0;
@@ -1059,13 +1120,18 @@ export async function collectVpsMetrics(): Promise<{ nodes: number; servers: num
         where: { nodeId: node.id, status: "RUNNING", driverRef: { not: null }, deletedAt: null },
         select: { id: true, driverRef: true, vcpu: true, ramMb: true, diskGb: true },
       });
-      for (const inst of running) {
-        const u = await driver
-          .vmUsage(inst.driverRef!, { vcpu: inst.vcpu, ramMb: inst.ramMb, diskGb: inst.diskGb })
-          .catch(() => null);
-        if (!u || u.state !== "running") continue;
-        await prisma.vpsInstanceMetric.create({
-          data: {
+      if (!running.length) continue;
+      const usageByRef = await driver.vmUsageAll(
+        running.map((i) => ({
+          ref: i.driverRef!,
+          size: { vcpu: i.vcpu, ramMb: i.ramMb, diskGb: i.diskGb },
+        })),
+      );
+      const rows = running.flatMap((inst) => {
+        const u = usageByRef.get(inst.driverRef!);
+        if (!u || u.state !== "running") return [];
+        return [
+          {
             instanceId: inst.id,
             cpuPct: u.cpuPct,
             ramPct: u.ramPct,
@@ -1074,9 +1140,10 @@ export async function collectVpsMetrics(): Promise<{ nodes: number; servers: num
             netOutKbps: u.netOutKbps,
             simulated: driver.simulated,
           },
-        });
-        servers++;
-      }
+        ];
+      });
+      if (rows.length) await prisma.vpsInstanceMetric.createMany({ data: rows });
+      servers += rows.length;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       await prisma.vpsNode.updateMany({
@@ -1255,6 +1322,7 @@ export async function reconcileNetworkPolicy(
         organizationId: sv.organizationId,
         payload: { reason: scope.reason },
         maxAttempts: NETWORK_POLICY_ATTEMPTS,
+        priority: VPS_JOB_PRIORITY.BACKGROUND,
       })),
     });
     queued += servers.length;

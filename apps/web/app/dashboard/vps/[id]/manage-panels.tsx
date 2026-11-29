@@ -27,7 +27,8 @@ import { Button } from "@/components/ui/button";
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { formatCents, formatHourly, formatRam } from "@/components/vps/format";
-import { formatDateTime, formatRelative } from "@/lib/format";
+import { formatDateTime } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import { cn } from "@/lib/utils";
 import {
   backupNowAction,
@@ -386,7 +387,7 @@ export function BackupsPanel({
             <div className="min-w-[11rem] flex-1">
               <div className="truncate text-[13.5px] font-medium text-fg">{c.name}</div>
               <div className="text-[12px] text-fg-subtle" title={formatDateTime(c.createdAt)}>
-                {formatRelative(c.createdAt)}
+                <TimeAgo date={c.createdAt} />
                 {c.sizeGb ? ` · ${c.sizeGb} GB` : ""}
                 {c.automatic ? " · automatic" : ""}
                 {purgeAt && c.automatic && c.status !== "DELETING" ? (

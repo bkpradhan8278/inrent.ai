@@ -158,9 +158,18 @@ Register each node with its own API URL (clustered or not). Placement picks the 
 |---|---|---|
 | `VPS_BILLING_INTERVAL_HOURS` | 6 | How often whole hours are charged to the wallet. |
 | `VPS_MAX_PER_ORG` | 10 | Servers an organization can run once it has paid. |
-| `VPS_WORKER_CONCURRENCY` | 4 | Hypervisor jobs one worker runs at a time. |
+| `VPS_WORKER_CONCURRENCY` | 4 | Hypervisor jobs one worker runs at a time. With more than one, the first slot only takes customer actions (see Job lanes). |
 | `ALLOW_VPS_SIMULATOR` | unset | `true` allows simulator nodes in production (staging only). |
 | `SIMULATOR_SPEED` | 1 | Development: higher makes simulated operations faster. |
+
+## Job lanes, backups and plan limits
+
+- **Lanes.** Every `VpsJob` has a `priority`; due jobs are claimed highest first, then by `runAt` (`claimVpsJob`). Customer actions (provision, power, reinstall, resize, password, firewall, suspend/resume, delete) are 100, snapshots and backups a customer asked for 50, background work (automatic backups, policy pushes, lifecycle clean-up) 10. Priority orders servers, never the jobs of one server: those run in the order they were asked for, except that a customer action may overtake the server's own background job (not a lifecycle delete). One worker slot only takes customer actions.
+- **Backups per node.** Jobs that write or read a backup archive (`VpsJob.backup`) run at most `vps.backup_concurrency_per_node` at a time on one node (PlatformSetting, default 1, 1–8); the rest wait in the queue.
+- **Backup window.** Automatic daily backups start inside `vps.backup_window` (PlatformSetting, `HH:MM-HH:MM` India time, default `01:00-05:00`, may cross midnight). Each server gets its own minute in the window from a hash of its id; the scheduler runs every 5 minutes and queues a backup once the server's minute has passed and it has no backup since about 12 hours before that minute (a manual evening backup counts). A server with backups just turned on, or one that missed its minute, is backed up at the next run. Both settings are in **Admin → Cloud VPS → Jobs → Automatic backups**; audit action `admin.vps_backup_policy_updated`.
+- **Maintenance queues.** VPS billing, janitor, stale-job recovery and the backup scheduler run on the BullMQ queue `vps-maintenance`, metrics on `vps-metrics`, apart from the AI platform's `maintenance` queue. The worker removes the old VPS schedulers from `maintenance` at start. Metrics read each node with one `GET /nodes/{node}/qemu` listing per pass (CPU, memory and network counters of every VM) plus at most 10 guest-agent disk reads, cached for 10 minutes per VM; a VM's first pass after a worker start has no network rate yet, so it is recorded from the second pass (30 s later).
+- **Plan limits.** A plan may set disk read/write IOPS, disk read/write MB/s and a network rate in Mbit/s (**Admin → Cloud VPS → Plans → Limits**; empty = unlimited, which is what every existing plan has). Proxmox gets `iops_rd`, `iops_wr`, `mbps_rd`, `mbps_wr` on `scsi0` and `rate=` (MB/s) on `net0`, keeping the NIC's MAC address; with no plan rate the node's `rateMbps` applies. Limits are applied when a server is built, reinstalled or resized; servers running at the time keep their old limits until then.
+- **Job controls.** In **Admin → Cloud VPS → Jobs** staff can retry a failed job (only kinds that are safe to repeat: firewall push, power, suspend/resume, delete, snapshot delete; and only a server's newest job) and cancel a queued one (not a delete, not a running job). A cancelled job ends failed with "Cancelled by INRENT staff." and the server is tidied up as if the job had used all its attempts. Audit actions `admin.vps_job_retried`, `admin.vps_job_cancelled`.
 
 ## Abuse controls
 

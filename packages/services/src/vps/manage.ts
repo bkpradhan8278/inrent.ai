@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { backupDue } from "@inrent/core";
 import { prisma, type Prisma } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
@@ -15,6 +16,7 @@ import {
   type ActorMeta,
   type InstanceRow,
 } from "./instances";
+import { busyVpsJobWhere, getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUP_SURCHARGE_PCT, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pricing";
 
 /**
@@ -318,6 +320,7 @@ export async function createSnapshot(
         instanceId: row.id,
         organizationId,
         payload: { snapshotId: snap.id },
+        priority: VPS_JOB_PRIORITY.REQUESTED,
       },
     });
     await audit(organizationId, userId, "vps.snapshot_created", row.id, meta, { name: label }, tx);
@@ -350,6 +353,8 @@ export async function restoreSnapshot(
         instanceId: row.id,
         organizationId,
         payload: { snapshotId: snap.id },
+        priority: VPS_JOB_PRIORITY.REQUESTED,
+        backup: snap.kind === "BACKUP",
       },
     });
     await audit(
@@ -386,6 +391,7 @@ export async function deleteSnapshot(
         instanceId: row.id,
         organizationId,
         payload: { snapshotId: snap.id },
+        priority: VPS_JOB_PRIORITY.REQUESTED,
       },
     });
     await audit(
@@ -464,6 +470,8 @@ export async function backupNow(
         instanceId: row.id,
         organizationId,
         payload: { snapshotId: snap.id },
+        priority: VPS_JOB_PRIORITY.REQUESTED,
+        backup: true,
       },
     });
     await audit(organizationId, userId, "vps.backup_now", row.id, meta, undefined, tx);
@@ -471,43 +479,82 @@ export async function backupNow(
   });
 }
 
-/** Worker: queue a daily backup for every server with backups on that has none from the last 23 hours. */
-export async function scheduleDailyBackups(): Promise<number> {
-  const due = await prisma.vpsInstance.findMany({
-    where: {
-      backupsEnabled: true,
-      deletedAt: null,
-      status: { in: ["RUNNING", "STOPPED"] },
-      driverRef: { not: null },
-      snapshots: {
-        none: { kind: "BACKUP", createdAt: { gt: new Date(Date.now() - 23 * 3_600_000) } },
+/** Automatic backups queued per scheduler run; the rest wait for the next run (every few minutes). */
+const BACKUPS_PER_RUN = 200;
+/** Servers read per page while looking for due backups. */
+const BACKUP_SCAN_PAGE = 500;
+
+/**
+ * Worker (every few minutes): queue the daily backup of every server with backups on whose
+ * backup minute has come round (a hash of its id spreads the servers over "vps.backup_window",
+ * 01:00-05:00 IST by default) and that has no backup from that day. A server with backups just
+ * turned on, or one that missed its slot (the worker was down), is backed up at the next run.
+ * The jobs go in the background lane; at most "vps.backup_concurrency_per_node" run at once on a
+ * node (claimVpsJob).
+ */
+export async function scheduleDailyBackups(
+  now = new Date(),
+  opts: { pageSize?: number } = {},
+): Promise<number> {
+  const { window } = await getVpsBackupPolicy();
+  const pageSize = opts.pageSize ?? BACKUP_SCAN_PAGE;
+  let queued = 0;
+  let cursor: string | undefined;
+  while (queued < BACKUPS_PER_RUN) {
+    const page = await prisma.vpsInstance.findMany({
+      where: {
+        backupsEnabled: true,
+        deletedAt: null,
+        status: { in: ["RUNNING", "STOPPED"] },
+        driverRef: { not: null },
+        jobs: { none: { status: { in: ["QUEUED", "RUNNING"] } } },
+        // Keyset paging: a server queued on the previous page no longer matches the filter, so a
+        // Prisma cursor (id >= cursor, skip 1) would skip the first server of this page.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
-      jobs: { none: { status: { in: ["QUEUED", "RUNNING"] } } },
-    },
-    select: { id: true, organizationId: true },
-    take: 200,
-  });
-  for (const inst of due) {
-    await prisma.$transaction(async (tx) => {
-      const snap = await tx.vpsSnapshot.create({
-        data: {
-          instanceId: inst.id,
-          kind: "BACKUP",
-          name: `auto-${new Date().toISOString().slice(0, 10)}`,
-          automatic: true,
+      select: {
+        id: true,
+        organizationId: true,
+        snapshots: {
+          where: { kind: "BACKUP" },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          select: { createdAt: true },
         },
-      });
-      await tx.vpsJob.create({
-        data: {
-          kind: "snapshot.create",
-          instanceId: inst.id,
-          organizationId: inst.organizationId,
-          payload: { snapshotId: snap.id, auto: true },
-        },
-      });
+      },
+      orderBy: { id: "asc" },
+      take: pageSize,
     });
+    if (!page.length) break;
+    cursor = page[page.length - 1]!.id;
+    for (const inst of page) {
+      if (queued >= BACKUPS_PER_RUN) break;
+      if (!backupDue(inst.id, window, inst.snapshots[0]?.createdAt ?? null, now)) continue;
+      await prisma.$transaction(async (tx) => {
+        const snap = await tx.vpsSnapshot.create({
+          data: {
+            instanceId: inst.id,
+            kind: "BACKUP",
+            name: `auto-${now.toISOString().slice(0, 10)}`,
+            automatic: true,
+          },
+        });
+        await tx.vpsJob.create({
+          data: {
+            kind: "snapshot.create",
+            instanceId: inst.id,
+            organizationId: inst.organizationId,
+            payload: { snapshotId: snap.id, auto: true },
+            priority: VPS_JOB_PRIORITY.BACKGROUND,
+            backup: true,
+          },
+        });
+      });
+      queued++;
+    }
+    if (page.length < pageSize) break;
   }
-  return due.length;
+  return queued;
 }
 
 // ── Resize ───────────────────────────────────────────────────────────────────
@@ -615,7 +662,7 @@ export async function resizeInstance(
     await tx.$queryRaw`SELECT id FROM "VpsNode" WHERE id = ${row.nodeId}::uuid FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${row.id}::uuid FOR UPDATE`;
     const busy = await tx.vpsJob.count({
-      where: { instanceId: row.id, status: { in: ["QUEUED", "RUNNING"] } },
+      where: { AND: [{ instanceId: row.id }, busyVpsJobWhere] },
     });
     if (busy)
       throw new ConflictError(

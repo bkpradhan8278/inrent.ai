@@ -8,7 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
-import { formatDate, formatRelative } from "@/lib/format";
+import { formatDate } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import { inviteMemberAction, removeMemberAction, revokeInvitationAction, updateMemberRoleAction } from "../actions";
 
 type Role = "OWNER" | "ADMIN" | "DEVELOPER" | "BILLING" | "VIEWER";
@@ -91,7 +92,7 @@ export function TeamManager({ isPersonal, canManage, currentUserId, roles, membe
                   <Mail className="size-4 text-fg-subtle" />
                   <span className="min-w-0 flex-1 truncate text-sm text-fg">{i.email}</span>
                   <Badge>{i.role.toLowerCase()}</Badge>
-                  <span className="text-[12px] text-fg-subtle">expires {formatRelative(i.expiresAt)}</span>
+                  <span className="text-[12px] text-fg-subtle">expires <TimeAgo date={i.expiresAt} /></span>
                   {canManage ? (
                     <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(() => revokeInvitationAction(i.id), { success: "Invitation revoked" })}>
                       Revoke

@@ -140,6 +140,12 @@ export class SimulatorDriver implements VirtDriver {
     };
   }
 
+  async vmUsageAll(vms: Array<{ ref: string; size: VmSize }>): Promise<Map<string, VmUsage>> {
+    const out = new Map<string, VmUsage>();
+    for (const vm of vms) out.set(vm.ref, await this.vmUsage(vm.ref, vm.size));
+    return out;
+  }
+
   async createSnapshot(ref: string, name: string): Promise<{ ref: string; sizeGb: number }> {
     await delay(2500 / speed());
     return { ref: `${ref}@${name}`, sizeGb: round(1.5 + 6 * unit(`${ref}:${name}`)) };

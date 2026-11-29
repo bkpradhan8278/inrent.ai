@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { formatRelative } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import { addByokAction, deleteByokAction, rotateByokAction, testByokAction, toggleByokAction } from "../actions";
 
 interface Cred {
@@ -89,7 +89,7 @@ export function ByokManager({ enabled, canWrite, preferByok, providers, creds }:
                 {c.lastTestedAt ? (
                   c.lastTestOk ? (
                     <span className="inline-flex items-center gap-1 text-success">
-                      <CheckCircle2 className="size-3.5" /> Verified {formatRelative(c.lastTestedAt)}
+                      <CheckCircle2 className="size-3.5" /> Verified <TimeAgo date={c.lastTestedAt} />
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-danger" title={c.lastTestError ?? undefined}>

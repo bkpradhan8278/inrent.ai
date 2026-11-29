@@ -9,6 +9,7 @@ export * from "./console";
 export * from "./manage";
 export * from "./lifecycle";
 export * from "./limits";
+export * from "./lanes";
 export * from "./events";
 export {
   DRIVERS,

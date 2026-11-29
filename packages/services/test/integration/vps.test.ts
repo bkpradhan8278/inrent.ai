@@ -346,11 +346,12 @@ describe("Cloud VPS resize", () => {
       .mockRejectedValueOnce(new DriverError("disk is locked", false));
     await resizeInstance(user.id, org.id, server.id, "big");
     expect(await drain()).toEqual(["instance.resize:failed"]);
-    expect(resize).toHaveBeenLastCalledWith(expect.any(String), {
-      vcpu: 1,
-      ramMb: 1024,
-      diskGb: 20,
-    });
+    // The old size goes back with the old plan's disk and network limits (none here).
+    expect(resize).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { vcpu: 1, ramMb: 1024, diskGb: 20 },
+      { diskReadIops: null, diskWriteIops: null, diskReadMBps: null, diskWriteMBps: null, netRateMbps: null },
+    );
     const row = await prisma.vpsInstance.findUniqueOrThrow({
       where: { id: server.id },
       include: { plan: true },

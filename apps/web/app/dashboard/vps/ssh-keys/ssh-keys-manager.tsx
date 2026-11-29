@@ -7,7 +7,7 @@ import { EmptyState } from "@/components/dashboard/ui";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldHint, Input, Label, Textarea } from "@/components/ui/input";
-import { formatRelative } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import { addSshKeyAction, deleteSshKeyAction } from "../actions";
 
 interface Key {
@@ -51,7 +51,7 @@ export function SshKeysManager({ keys, canWrite }: { keys: Key[]; canWrite: bool
                 </div>
               </div>
               <div className="text-[12px] text-fg-subtle">
-                {k.servers} server{k.servers === 1 ? "" : "s"} · added {formatRelative(k.createdAt)}
+                {k.servers} server{k.servers === 1 ? "" : "s"} · added <TimeAgo date={k.createdAt} />
               </div>
               {canWrite ? (
                 <Button variant="ghost" size="icon-sm" aria-label={`Delete ${k.name}`} onClick={() => setDeleting(k)}>

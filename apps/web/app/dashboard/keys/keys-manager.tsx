@@ -30,7 +30,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { formatDate, formatRelative, formatRupees } from "@/lib/format";
+import { formatDate, formatRupees } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import {
   createApiKeyAction,
   deleteApiKeyAction,
@@ -369,7 +370,7 @@ export function KeysManager({
                     </TD>
                     <TD className="whitespace-nowrap text-[12.5px]">
                       {k.lastUsedAt ? (
-                        formatRelative(k.lastUsedAt)
+                        <TimeAgo date={k.lastUsedAt} />
                       ) : (
                         <span className="text-fg-subtle">Never</span>
                       )}
@@ -413,7 +414,7 @@ export function KeysManager({
                   <Badge variant={ENV_VARIANT[k.environment]}>{k.environment.toLowerCase()}</Badge>
                   <span>{k.projectName}</span>
                   <span>
-                    · {k.lastUsedAt ? `used ${formatRelative(k.lastUsedAt)}` : "never used"}
+                    · {k.lastUsedAt ? <>used <TimeAgo date={k.lastUsedAt} /></> : "never used"}
                   </span>
                 </div>
               </li>

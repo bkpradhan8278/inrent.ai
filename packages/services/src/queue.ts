@@ -7,9 +7,17 @@ import { getServerEnv } from "./env";
 export const QUEUES = {
   webhooks: "webhook-delivery",
   usage: "usage",
+  /** AI-platform maintenance: provider health, retention, usage rollups, FinOps, sweeps. */
   maintenance: "maintenance",
   email: "email",
   billing: "billing",
+  /**
+   * Cloud VPS maintenance (billing sweep, janitor, stale-job recovery, backup scheduler), apart
+   * from the AI platform's so a slow retention purge cannot hold up VPS billing.
+   */
+  vpsMaintenance: "vps-maintenance",
+  /** VPS metrics every 30 s, on their own so a slow node cannot delay billing or the janitor. */
+  vpsMetrics: "vps-metrics",
 } as const;
 
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];

@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
-import { scheduledDeletionAt, VPS_MAX_ORG_OVERRIDE } from "@inrent/core";
+import {
+  formatBackupWindow,
+  planLimitsOf,
+  planLimitsProblem,
+  scheduledDeletionAt,
+  VPS_MAX_ORG_OVERRIDE,
+  VPS_PLAN_LIMIT_FIELDS,
+  type VpsPlanLimits,
+} from "@inrent/core";
 import { secretHint } from "@inrent/core/server";
 import { prisma, Prisma, type VpsCategory, type VpsDriver } from "@inrent/db";
 import { recordAudit } from "../audit";
@@ -17,7 +25,8 @@ import {
   nodeCapacity,
   serializeInstance,
 } from "./instances";
-import { reconcileNetworkPolicy } from "./jobs";
+import { onVpsJobExhausted, reconcileNetworkPolicy } from "./jobs";
+import { getVpsBackupPolicy, vpsJobLane } from "./lanes";
 import { getSuspendedDeleteDays } from "./lifecycle";
 import { getVpsCreateCaps, MAX_SERVERS_PER_ORG, orgVpsLimits } from "./limits";
 import { driverFor, DriverError, simulatorAllowed } from "./virt";
@@ -59,7 +68,7 @@ export async function vpsAdminOverview(adminId: string) {
     ipCounts,
     mappings,
     instances,
-    jobs,
+    jobList,
     deleteDays,
     createCaps,
   ] = await Promise.all([
@@ -82,20 +91,22 @@ export async function vpsAdminOverview(adminId: string) {
         orderBy: { createdAt: "desc" },
         take: 200,
       }),
-      prisma.vpsJob.findMany({
-        orderBy: { createdAt: "desc" },
-        take: 30,
-        include: { instance: { select: { name: true } } },
-      }),
+      adminJobList(),
       getSuspendedDeleteDays(),
       getVpsCreateCaps(),
     ]);
+  const backupPolicy = await getVpsBackupPolicy();
   return {
     simulatorAllowed: simulatorAllowed(),
     /** Days after which servers suspended for billing are deleted (0 = never). */
     suspendedDeleteDays: deleteDays,
     /** Ordering caps: servers before the first payment, servers per rolling 24 hours. */
     createCaps: { ...createCaps, maxPerOrg: MAX_SERVERS_PER_ORG() },
+    /** When automatic backups run ("HH:MM-HH:MM" IST) and how many may run at once per node. */
+    backupPolicy: {
+      window: formatBackupWindow(backupPolicy.window),
+      concurrencyPerNode: backupPolicy.concurrencyPerNode,
+    },
     regions: regions.map((r) => {
       const counts = ipCounts.filter((c) => c.regionId === r.id);
       const by = (s: string) => counts.find((c) => c.status === s)?._count ?? 0;
@@ -165,22 +176,120 @@ export async function vpsAdminOverview(adminId: string) {
       tagline: p.tagline,
       active: p.active,
       servers: p._count.instances,
+      limits: planLimitsOf(p),
     })),
     instances: instances.map((i) => ({
       ...serializeInstance(i, { staff: true }),
       organization: i.organization,
       scheduledDeletionAt: scheduledDeletionAt(i, deleteDays)?.toISOString() ?? null,
     })),
-    jobs: jobs.map((j) => ({
-      id: j.id,
-      kind: j.kind,
-      status: j.status,
-      attempts: j.attempts,
-      error: j.error,
-      server: j.instance?.name ?? null,
-      createdAt: j.createdAt.toISOString(),
-    })),
+    jobs: jobList.jobs,
+    /** How many jobs the Jobs tab lists, and how many are queued or running in all. */
+    jobCounts: {
+      activeShown: ADMIN_ACTIVE_JOBS_SHOWN,
+      finishedShown: ADMIN_FINISHED_JOBS_SHOWN,
+      activeTotal: jobList.activeTotal,
+    },
   };
+}
+
+/** Job kinds staff may run again after they failed: repeating them is safe and changes nothing else. */
+const RETRYABLE_JOB_KINDS = new Set([
+  "firewall.apply",
+  "instance.power",
+  "instance.suspend",
+  "instance.unsuspend",
+  "instance.delete",
+  "snapshot.delete",
+]);
+
+/**
+ * Why staff cannot cancel a queued job of this kind, or null when they can. A delete is never
+ * cancelled: billing for the server has already stopped and its customer (or the lifecycle
+ * policy) asked for it.
+ */
+function cancelBlocker(kind: string): string | null {
+  return kind === "instance.delete"
+    ? "A delete cannot be cancelled: billing for the server has stopped. Let it finish, or retry it if it fails."
+    : null;
+}
+
+/**
+ * Why a failed job cannot be retried, or null when it can. Only kinds that are safe to repeat,
+ * and only the newest job of a server that still exists: an older failure would replay intent
+ * that later actions replaced. Provisioning, reinstalls and password resets carried a one-time
+ * root password that was wiped when they failed; resizes and restores were rolled back. The
+ * customer starts those again themselves.
+ */
+function retryBlocker(
+  job: { kind: string; status: string; instanceId: string | null },
+  inst: { deletedAt: Date | null } | null,
+  newest: boolean,
+): string | null {
+  if (job.status !== "FAILED") return "Only a failed job can be retried.";
+  if (!RETRYABLE_JOB_KINDS.has(job.kind))
+    return "This kind of job cannot be retried: it was rolled back, or used a one-time password. The customer can start it again.";
+  if (!job.instanceId || !inst || inst.deletedAt) return "The server no longer exists.";
+  if (!newest) return "The server has newer jobs: only its latest job can be retried.";
+  return null;
+}
+
+/** Queued or running jobs the Jobs tab lists (highest lane first). */
+const ADMIN_ACTIVE_JOBS_SHOWN = 100;
+/** Finished jobs the Jobs tab lists (latest first). */
+const ADMIN_FINISHED_JOBS_SHOWN = 40;
+
+/**
+ * The Jobs tab: up to 100 queued or running jobs (highest lane first), then the latest 40
+ * finished ones, with the total of queued or running jobs so the page can say when it cut rows.
+ */
+async function adminJobList() {
+  const include = {
+    instance: { select: { name: true, deletedAt: true, node: { select: { name: true } } } },
+  } satisfies Prisma.VpsJobInclude;
+  const [active, recent, activeTotal] = await Promise.all([
+    prisma.vpsJob.findMany({
+      where: { status: { in: ["QUEUED", "RUNNING"] } },
+      orderBy: [{ priority: "desc" }, { runAt: "asc" }],
+      take: ADMIN_ACTIVE_JOBS_SHOWN,
+      include,
+    }),
+    prisma.vpsJob.findMany({
+      where: { status: { in: ["DONE", "FAILED"] } },
+      orderBy: { createdAt: "desc" },
+      take: ADMIN_FINISHED_JOBS_SHOWN,
+      include,
+    }),
+    prisma.vpsJob.count({ where: { status: { in: ["QUEUED", "RUNNING"] } } }),
+  ]);
+  const ids = [...new Set(recent.map((j) => j.instanceId).filter((v): v is string => !!v))];
+  const newest = ids.length
+    ? await prisma.vpsJob.findMany({
+        where: { instanceId: { in: ids } },
+        orderBy: [{ instanceId: "asc" }, { createdAt: "desc" }],
+        distinct: ["instanceId"],
+        select: { id: true },
+      })
+    : [];
+  const newestIds = new Set(newest.map((j) => j.id));
+  const jobs = [...active, ...recent].map((j) => ({
+    id: j.id,
+    kind: j.kind,
+    status: j.status,
+    lane: vpsJobLane(j.priority),
+    priority: j.priority,
+    backup: j.backup,
+    attempts: j.attempts,
+    maxAttempts: j.maxAttempts,
+    error: j.error,
+    server: j.instance?.name ?? null,
+    node: j.instance?.node?.name ?? null,
+    createdAt: j.createdAt.toISOString(),
+    runAt: j.runAt.toISOString(),
+    canCancel: j.status === "QUEUED" && !cancelBlocker(j.kind),
+    canRetry: !retryBlocker(j, j.instance, newestIds.has(j.id)),
+  }));
+  return { jobs, activeTotal };
 }
 
 export type VpsAdminOverview = Awaited<ReturnType<typeof vpsAdminOverview>>;
@@ -680,10 +789,21 @@ function checkPlanPrices(input: { priceMonthlyCents?: number | null; priceHourly
 export async function updateVpsPlan(
   adminId: string,
   id: string,
-  input: { priceMonthlyCents?: number | null; priceHourlyCents?: number | null; active?: boolean; tagline?: string },
+  input: {
+    priceMonthlyCents?: number | null;
+    priceHourlyCents?: number | null;
+    active?: boolean;
+    tagline?: string;
+    /** Disk and network limits (null = unlimited); servers get them when built, reinstalled or resized. */
+    limits?: VpsPlanLimits;
+  },
 ) {
   await requireAdminPermission(adminId, "compute:write");
   checkPlanPrices(input);
+  if (input.limits) {
+    const problem = planLimitsProblem(input.limits);
+    if (problem) throw new ValidationError(problem);
+  }
   if (input.priceHourlyCents !== undefined && input.priceHourlyCents !== null && input.priceMonthlyCents === undefined) {
     const current = await prisma.vpsPlan.findUnique({ where: { id }, select: { priceMonthlyCents: true } });
     checkPlanPrices({ priceMonthlyCents: current?.priceMonthlyCents ?? null, priceHourlyCents: input.priceHourlyCents });
@@ -696,6 +816,9 @@ export async function updateVpsPlan(
       priceHourlyCents: input.priceHourlyCents,
       active: input.active,
       tagline: input.tagline,
+      ...(input.limits
+        ? Object.fromEntries(VPS_PLAN_LIMIT_FIELDS.map((k) => [k, input.limits![k] ?? null]))
+        : {}),
     },
   });
   await audit(adminId, "vps.plan_updated", "vps_plan", id, input as Prisma.InputJsonValue);
@@ -838,6 +961,139 @@ export async function adminVpsInstanceAction(
     inst.id,
     { name: inst.name },
     inst.organizationId,
+  );
+}
+
+// ── Job controls ─────────────────────────────────────────────────────────────
+
+async function jobForControl(jobId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(jobId)) throw new NotFoundError("Job");
+  const job = await prisma.vpsJob.findUnique({
+    where: { id: jobId },
+    include: { instance: { select: { id: true, name: true, status: true, deletedAt: true } } },
+  });
+  if (!job) throw new NotFoundError("Job");
+  return job;
+}
+
+/**
+ * Staff: runs a failed job again from its first attempt (see retryBlocker for which ones). The
+ * server is put back where the job expects it: a failed delete goes back to "deleting", a failed
+ * snapshot delete marks the copy as being deleted again. Audited.
+ */
+export async function retryVpsJob(adminId: string, jobId: string): Promise<void> {
+  await requireAdminPermission(adminId, "compute:write");
+  const job = await jobForControl(jobId);
+  const newest = job.instanceId
+    ? await prisma.vpsJob.findFirst({
+        where: { instanceId: job.instanceId },
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+      })
+    : null;
+  const blocker = retryBlocker(job, job.instance, newest?.id === job.id);
+  if (blocker) throw new ConflictError(blocker);
+  await prisma.$transaction(async (tx) => {
+    const moved = await tx.vpsJob.updateMany({
+      where: { id: job.id, status: "FAILED" },
+      data: {
+        status: "QUEUED",
+        attempts: 0,
+        runAt: new Date(),
+        lockedAt: null,
+        finishedAt: null,
+        error: null,
+        result: Prisma.DbNull,
+      },
+    });
+    if (!moved.count) throw new ConflictError("The job changed meanwhile. Reload the page.");
+    if (job.kind === "instance.delete")
+      await tx.vpsInstance.updateMany({
+        where: { id: job.instanceId!, status: "ERROR", deletedAt: null },
+        data: { status: "DELETING" },
+      });
+    if (job.kind === "snapshot.delete") {
+      const snapshotId = String((job.payload as Record<string, unknown>).snapshotId ?? "");
+      await tx.vpsSnapshot.updateMany({
+        where: { id: snapshotId, status: { in: ["READY", "ERROR"] } },
+        data: { status: "DELETING" },
+      });
+    }
+    await recordAudit(
+      {
+        organizationId: job.organizationId,
+        actorType: "ADMIN",
+        actorId: adminId,
+        action: "admin.vps_job_retried",
+        targetType: "vps_job",
+        targetId: job.id,
+        metadata: {
+          kind: job.kind,
+          instanceId: job.instanceId,
+          server: job.instance?.name ?? null,
+          attempts: job.attempts,
+          error: job.error?.slice(0, 500) ?? null,
+        },
+      },
+      tx,
+    );
+  });
+}
+
+/**
+ * Staff: cancels a job that has not started (or is waiting to retry). It ends FAILED with
+ * "Cancelled by INRENT staff.", and the server is tidied up exactly as if the job had used all its
+ * attempts (onVpsJobExhausted): a cancelled build ends in ERROR, frees its address only when no VM
+ * was made yet, emails the org's admins "could not be created" and fires server.failed; a
+ * cancelled reinstall puts the server in ERROR (billing stops) and fires server.failed, even though
+ * the VM was not touched; a cancelled resize gives the reservation back; a cancelled backup or
+ * snapshot marks the copy failed (a backup fires backup.failed); a cancelled suspend, unsuspend or
+ * other job leaves the server as it was and only sets lastError. A root password the job carried
+ * is wiped. Deletes cannot be cancelled. Audited.
+ */
+export async function cancelVpsJob(adminId: string, jobId: string): Promise<void> {
+  await requireAdminPermission(adminId, "compute:write");
+  const job = await jobForControl(jobId);
+  if (job.status !== "QUEUED")
+    throw new ConflictError(
+      job.status === "RUNNING"
+        ? "The job is running now and cannot be cancelled. Wait for it to finish or fail."
+        : "Only a queued job can be cancelled.",
+    );
+  const blocker = cancelBlocker(job.kind);
+  if (blocker) throw new ConflictError(blocker);
+  const error = "Cancelled by INRENT staff.";
+  // Guarded on QUEUED: a worker that claimed it a moment ago keeps it.
+  const moved = await prisma.$executeRaw`
+    UPDATE "VpsJob" SET status = 'FAILED', error = ${error}, "finishedAt" = now(),
+      payload = payload - 'rootPasswordEnc'
+    WHERE id = ${job.id}::uuid AND status = 'QUEUED'`;
+  if (!moved) throw new ConflictError("The job started meanwhile and cannot be cancelled now.");
+  await recordAudit({
+    organizationId: job.organizationId,
+    actorType: "ADMIN",
+    actorId: adminId,
+    action: "admin.vps_job_cancelled",
+    targetType: "vps_job",
+    targetId: job.id,
+    metadata: {
+      kind: job.kind,
+      instanceId: job.instanceId,
+      server: job.instance?.name ?? null,
+      attempts: job.attempts,
+    },
+  });
+  await onVpsJobExhausted(
+    {
+      id: job.id,
+      kind: job.kind,
+      instanceId: job.instanceId,
+      organizationId: job.organizationId,
+      payload: (job.payload ?? {}) as Record<string, unknown>,
+      attempts: job.attempts,
+      maxAttempts: job.maxAttempts,
+    },
+    error,
   );
 }
 

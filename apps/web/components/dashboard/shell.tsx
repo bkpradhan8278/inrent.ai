@@ -15,7 +15,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Input, Label, NativeSelect } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/misc";
 import { signOut } from "@/lib/auth-client";
-import { formatRelative } from "@/lib/format";
+import { TimeAgo } from "@/components/ui/time-ago";
 import { useResetOnChange } from "@/lib/hooks";
 import { toInternalPath } from "@/lib/hosts";
 import { navigate } from "@/lib/navigate";
@@ -251,7 +251,7 @@ function Notifications({ items }: { items: ShellData["notifications"] }) {
                     {n.title}
                   </div>
                   <div className="mt-0.5 text-xs text-fg-muted">{n.body}</div>
-                  <div className="mt-1 text-[10.5px] text-fg-subtle">{formatRelative(n.createdAt)}</div>
+                  <div className="mt-1 text-[10.5px] text-fg-subtle"><TimeAgo date={n.createdAt} /></div>
                 </Link>
               </li>
             ))}

@@ -13,6 +13,7 @@
  *
  * Another hypervisor (libvirt, OpenStack) means implementing this interface.
  */
+import type { VpsPlanLimits } from "@inrent/core";
 import type { VpsDriver } from "@inrent/db";
 
 export interface NodeRecord {
@@ -68,7 +69,15 @@ export interface VmSpec {
   ip: { address: string; prefixLen: number; gateway: string | null } | null;
   sshKeys: string[];
   rootPassword: string;
+  /**
+   * The plan's disk and network limits. Null fields mean unlimited (the network falls back to the
+   * node's own rate, if it has one). Omitted: the VM's limits are left as they are.
+   */
+  limits?: VmLimits;
 }
+
+/** Per-VM disk and network limits, from the server's plan. */
+export type VmLimits = VpsPlanLimits;
 
 export interface VmSize {
   vcpu: number;
@@ -182,11 +191,18 @@ export interface VirtDriver {
    */
   deleteVm(ref: string, instanceId: string): Promise<void>;
   /**
-   * Changes CPU, memory and disk. Disks only grow. CPU and memory apply at the next restart.
-   * Returns the size the VM has afterwards (a disk that was larger before stays larger).
+   * Changes CPU, memory and disk, and the plan's disk and network limits when `limits` is given.
+   * Disks only grow. CPU and memory apply at the next restart. Returns the size the VM has
+   * afterwards (a disk that was larger before stays larger).
    */
-  resizeVm(ref: string, size: VmSize): Promise<VmSize>;
+  resizeVm(ref: string, size: VmSize, limits?: VmLimits): Promise<VmSize>;
   vmUsage(ref: string, size: VmSize): Promise<VmUsage>;
+  /**
+   * Usage of many VMs on this node in one pass (Proxmox: one /nodes/{node}/qemu listing instead
+   * of calls per VM). Keyed by ref. A VM may be missing from the result when there is nothing
+   * trustworthy to report yet (its first sample, or its counters just reset): skip it this pass.
+   */
+  vmUsageAll(vms: Array<{ ref: string; size: VmSize }>): Promise<Map<string, VmUsage>>;
 
   createSnapshot(ref: string, name: string): Promise<{ ref: string; sizeGb: number }>;
   restoreSnapshot(ref: string, snapshotRef: string): Promise<void>;

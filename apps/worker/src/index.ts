@@ -4,7 +4,7 @@ import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { getServerEnv } from "@inrent/services";
-import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, vpsJanitor } from "@inrent/services/vps";
+import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -60,9 +60,21 @@ const workers = [
       case "finops":
         await runFinOps(logger);
         break;
-      case "vps-metrics":
-        await collectVpsMetrics();
-        break;
+      default:
+        logger.warn({ job: job.name }, "unknown maintenance job");
+    }
+    logger.debug({ job: job.name, ms: Date.now() - started }, "maintenance job done");
+  }),
+  // Cloud VPS maintenance has its own queues, so AI maintenance (a long retention purge, say)
+  // cannot hold up VPS billing, and metrics (every 30 s, one call per node) cannot either.
+  worker<Record<string, never>>(QUEUES.vpsMetrics, 1, async (job) => {
+    const started = Date.now();
+    const { nodes, servers } = await collectVpsMetrics();
+    logger.debug({ job: job.name, nodes, servers, ms: Date.now() - started }, "vps metrics collected");
+  }),
+  worker<Record<string, never>>(QUEUES.vpsMaintenance, 1, async (job) => {
+    const started = Date.now();
+    switch (job.name) {
       case "vps-billing": {
         const billed = await sweepVpsBilling();
         const balances = await enforceVpsBalances();
@@ -85,11 +97,14 @@ const workers = [
         break;
       }
       default:
-        logger.warn({ job: job.name }, "unknown maintenance job");
+        logger.warn({ job: job.name }, "unknown VPS maintenance job");
     }
-    logger.debug({ job: job.name, ms: Date.now() - started }, "maintenance job done");
+    logger.debug({ job: job.name, ms: Date.now() - started }, "VPS maintenance job done");
   }),
 ];
+
+/** VPS jobs that ran on the shared maintenance queue before VPS got its own queues. */
+const LEGACY_VPS_SCHEDULERS = ["vps-metrics", "vps-billing", "vps-janitor", "vps-recover", "vps-backups"];
 
 /** Recurring jobs (idempotent scheduler upserts — safe with multiple worker replicas). */
 async function schedule() {
@@ -101,12 +116,20 @@ async function schedule() {
   await maintenance.upsertJobScheduler("auto-recharge-sweep", every(5 * 60_000), { name: "auto-recharge-sweep" });
   await maintenance.upsertJobScheduler("retention", every(6 * 60 * 60_000), { name: "retention" });
   await maintenance.upsertJobScheduler("finops", every(60 * 60_000), { name: "finops" });
-  await maintenance.upsertJobScheduler("vps-metrics", every(30_000), { name: "vps-metrics" });
-  await maintenance.upsertJobScheduler("vps-billing", every(10 * 60_000), { name: "vps-billing" });
-  await maintenance.upsertJobScheduler("vps-janitor", every(60 * 60_000), { name: "vps-janitor" });
-  await maintenance.upsertJobScheduler("vps-recover", every(2 * 60_000), { name: "vps-recover" });
-  await maintenance.upsertJobScheduler("vps-backups", every(60 * 60_000), { name: "vps-backups" });
+  for (const id of LEGACY_VPS_SCHEDULERS) await maintenance.removeJobScheduler(id);
   await maintenance.close();
+
+  const vpsMetrics = new Queue(QUEUES.vpsMetrics, { connection });
+  await vpsMetrics.upsertJobScheduler("vps-metrics", every(30_000), { name: "vps-metrics" });
+  await vpsMetrics.close();
+
+  const vps = new Queue(QUEUES.vpsMaintenance, { connection });
+  await vps.upsertJobScheduler("vps-billing", every(10 * 60_000), { name: "vps-billing" });
+  await vps.upsertJobScheduler("vps-janitor", every(60 * 60_000), { name: "vps-janitor" });
+  await vps.upsertJobScheduler("vps-recover", every(2 * 60_000), { name: "vps-recover" });
+  // Every 5 minutes: each server's backup starts within minutes of its own slot in the window.
+  await vps.upsertJobScheduler("vps-backups", every(5 * 60_000), { name: "vps-backups" });
+  await vps.close();
 }
 
 schedule()
@@ -134,12 +157,16 @@ const heartbeat = setInterval(() => void beat(), WORKER_HEARTBEAT_INTERVAL_MS);
 
 /**
  * Cloud VPS jobs live in Postgres (VpsJob), written in the same transaction as the order or the
- * action, and are claimed with FOR UPDATE SKIP LOCKED. Each slot runs one job at a time.
+ * action, and are claimed with FOR UPDATE SKIP LOCKED. Each slot runs one job at a time, the
+ * highest lane first (claimVpsJob). With more than one slot, the first only takes customer actions,
+ * so a reboot or a new server never waits for backups running on several nodes at once.
  */
 let stopping = false;
-const vpsSlots = Array.from({ length: Math.max(1, Number(process.env.VPS_WORKER_CONCURRENCY ?? 4)) }, async () => {
+const vpsSlotCount = Math.max(1, Number(process.env.VPS_WORKER_CONCURRENCY ?? 4));
+const vpsSlots = Array.from({ length: vpsSlotCount }, async (_, slot) => {
+  const claimOpts = vpsSlotCount > 1 && slot === 0 ? { minPriority: VPS_JOB_PRIORITY.INTERACTIVE } : {};
   while (!stopping) {
-    const job = await claimVpsJob().catch((err: unknown) => {
+    const job = await claimVpsJob(claimOpts).catch((err: unknown) => {
       logger.error({ err }, "cannot claim a VPS job");
       return null;
     });

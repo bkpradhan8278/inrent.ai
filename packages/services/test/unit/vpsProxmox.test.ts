@@ -52,6 +52,8 @@ let ruleCounts: number[] = [];
 let activeTasks: { upid: string; type: string }[] = [];
 /** The backup storage as GET /nodes/pve1/storage/backups/status describes it. */
 let backupStorage: Record<string, unknown> = { storage: "backups", type: "pbs" };
+/** Network byte counters the VM listing reports, per VMID. */
+const netCounters = new Map<number, { netin: number; netout: number }>();
 let server: http.Server;
 let base = "";
 
@@ -101,7 +103,19 @@ beforeAll(async () => {
       if (p === "/nodes/pve1/qemu" && call.method === "GET")
         return send(
           200,
-          [...vms].map(([vmid, vm]) => ({ vmid, name: vm.config.name, status: vm.status })),
+          [...vms].map(([vmid, vm]) => ({
+            vmid,
+            name: vm.config.name,
+            status: vm.status,
+            cpu: 0.42,
+            mem: 2 * 1024 ** 3,
+            maxmem: 4 * 1024 ** 3,
+            disk: 0,
+            maxdisk: 60 * 1024 ** 3,
+            // Lifetime byte counters, as Proxmox reports them in the listing.
+            netin: netCounters.get(vmid)?.netin ?? 0,
+            netout: netCounters.get(vmid)?.netout ?? 0,
+          })),
         );
       if (p === "/nodes/pve1/qemu" && call.method === "POST")
         return send(200, upid("qmrestore", call.form.get("vmid")!));
@@ -143,7 +157,13 @@ beforeAll(async () => {
         }
         if (rest === "/config" && call.method === "GET") return send(200, vm.config);
         if (rest === "/resize") {
-          vm.config.scsi0 = `local-zfs:vm-${id}-disk-0,size=${call.form.get("size")}`;
+          // Like Proxmox: the size changes, the volume's other options stay.
+          const [volume, ...options] = (vm.config.scsi0 ?? `local-zfs:vm-${id}-disk-0`).split(",");
+          vm.config.scsi0 = [
+            volume,
+            `size=${call.form.get("size")}`,
+            ...options.filter((o) => !o.startsWith("size=")),
+          ].join(",");
           return send(200, null);
         }
         if (rest === "/status/start")
@@ -252,6 +272,7 @@ beforeEach(() => {
   failTask = null;
   rejectPath = null;
   vms.clear();
+  netCounters.clear();
   noAgent.clear();
   agentOff.clear();
   passwords.clear();
@@ -834,5 +855,93 @@ describe("ProxmoxDriver", () => {
       type: "nfs",
       shared: true,
     });
+  });
+  it("applies the plan's disk and network limits on configure, keeping the NIC's MAC", async () => {
+    const d = new ProxmoxDriver(node({ driverConfig: { ...node().driverConfig, rateMbps: 200 } }));
+    const { ref } = await d.cloneVm(spec);
+    await d.configureVm(ref, {
+      ...spec,
+      limits: { diskReadIops: 3000, diskWriteIops: 1500, diskReadMBps: 200, diskWriteMBps: null, netRateMbps: 1000 },
+    });
+    const config = vms.get(Number(ref))!.config;
+    // 1,000 Mbit/s = 125 MB/s, the plan's rate over the node's own 200 Mbit/s.
+    expect(config.net0).toBe("virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,firewall=1,rate=125");
+    expect(config.scsi0).toMatch(/^local-zfs:vm-\d+-disk-0,size=60G,iops_rd=3000,iops_wr=1500,mbps_rd=200$/);
+    // Without plan limits the node's rate applies, and throttles come off.
+    await d.configureVm(ref, {
+      ...spec,
+      limits: { diskReadIops: null, diskWriteIops: null, diskReadMBps: null, diskWriteMBps: null, netRateMbps: null },
+    });
+    expect(vms.get(Number(ref))!.config.net0).toBe("virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,firewall=1,rate=25");
+    expect(vms.get(Number(ref))!.config.scsi0).toMatch(/^local-zfs:vm-\d+-disk-0,size=60G$/);
+  });
+
+  it("replaces only the throttles on the disk line, keeping the volume and its other options", () => {
+    const none = { diskReadIops: null, diskWriteIops: null, diskReadMBps: null, diskWriteMBps: null, netRateMbps: null };
+    expect(
+      ProxmoxDriver.diskLine("local-zfs:vm-105-disk-0,discard=on,iops_rd=100,size=60G,ssd=1", {
+        ...none,
+        diskWriteIops: 800,
+      }),
+    ).toBe("local-zfs:vm-105-disk-0,discard=on,size=60G,ssd=1,iops_wr=800");
+    expect(ProxmoxDriver.diskLine("local-zfs:vm-105-disk-0,size=60G,mbps_wr=50", none)).toBe(
+      "local-zfs:vm-105-disk-0,size=60G",
+    );
+  });
+
+  it("applies the new plan's limits on resize, and leaves them alone when none are given", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    calls = [];
+    await d.resizeVm(ref, { vcpu: 4, ramMb: 8192, diskGb: 60 });
+    const plain = calls.filter((c) => c.method === "POST" && c.path.endsWith("/config")).at(-1)!;
+    expect(plain.form.has("net0")).toBe(false);
+    expect(plain.form.has("scsi0")).toBe(false);
+    await d.resizeVm(
+      ref,
+      { vcpu: 4, ramMb: 8192, diskGb: 120 },
+      { diskReadIops: 6000, diskWriteIops: 3000, diskReadMBps: null, diskWriteMBps: null, netRateMbps: 2000 },
+    );
+    const config = vms.get(Number(ref))!.config;
+    expect(config.net0).toBe("virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,firewall=1,rate=250");
+    // The throttles sit on the grown disk.
+    expect(config.scsi0).toMatch(/size=120G,iops_rd=6000,iops_wr=3000$/);
+    expect(config.cores).toBe("4");
+  });
+
+  it("reads the usage of every VM on a node with one listing, rating traffic between passes", async () => {
+    const d = new ProxmoxDriver(node());
+    nextIds = [105, 106];
+    const a = await d.createVm(spec);
+    const b = await d.createVm({ ...spec, instanceId: "7a1b2c3d-0000-4000-8000-000000000002", hostname: "web-2" });
+    await d.stopVm(b.ref);
+    const size = { vcpu: 2, ramMb: 4096, diskGb: 60 };
+    const vmsAsked = [
+      { ref: a.ref, size },
+      { ref: b.ref, size },
+      { ref: "999", size },
+    ];
+    netCounters.set(Number(a.ref), { netin: 1_000_000, netout: 2_000_000 });
+    calls = [];
+    const first = await d.vmUsageAll(vmsAsked);
+    // No rate yet for the running VM; the stopped and the missing one are reported as such.
+    expect(first.has(a.ref)).toBe(false);
+    expect(first.get(b.ref)?.state).toBe("stopped");
+    expect(first.get("999")?.state).toBe("unknown");
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /nodes/pve1/qemu"]);
+
+    await new Promise((r) => setTimeout(r, 50));
+    netCounters.set(Number(a.ref), { netin: 1_000_000 + 125_000, netout: 2_000_000 + 250_000 });
+    calls = [];
+    const second = await d.vmUsageAll(vmsAsked);
+    const u = second.get(a.ref)!;
+    expect(u).toMatchObject({ state: "running", cpuPct: 42, ramPct: 50, diskPct: 25 });
+    expect(u.netInKbps).toBeGreaterThan(0);
+    expect(u.netOutKbps).toBeCloseTo(u.netInKbps * 2, 0);
+    // One listing, plus one guest-agent read for the disk (cached for the next passes).
+    expect(calls.map((c) => c.path)).toEqual(["/nodes/pve1/qemu", `/nodes/pve1/qemu/${a.ref}/agent/get-fsinfo`]);
+    calls = [];
+    await d.vmUsageAll(vmsAsked);
+    expect(calls.map((c) => c.path)).toEqual(["/nodes/pve1/qemu"]);
   });
 });

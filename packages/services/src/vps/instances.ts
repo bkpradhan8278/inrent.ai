@@ -8,6 +8,7 @@ import { getBalance } from "../billing";
 import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
 import { emitServerEvent } from "./events";
+import { busyVpsJobWhere } from "./lanes";
 import { assertCanCreateServer } from "./limits";
 import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
 import { settleInstance } from "./billing";
@@ -44,7 +45,8 @@ export const instanceInclude = {
   node: { select: { name: true, driver: true } },
   ips: { where: { isPrimary: true }, take: 1 },
   jobs: {
-    where: { status: { in: ["QUEUED", "RUNNING"] } },
+    // Busy jobs only: a queued automatic backup does not block (or show) — actions overtake it.
+    where: busyVpsJobWhere,
     orderBy: { createdAt: "asc" },
     take: 1,
     select: { kind: true },
