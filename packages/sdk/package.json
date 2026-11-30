@@ -41,7 +41,7 @@
     "@inrent/config": "workspace:*",
     "@types/node": "^22.18.0",
     "tsup": "^8.5.0",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=18"
