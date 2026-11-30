@@ -93,6 +93,9 @@ export interface VmSize {
   diskGb: number;
 }
 
+/** What a guest says about its first-boot setup (see VirtDriver.guestSetupState). */
+export type GuestSetupState = "pending" | "complete" | "errors" | "no_agent" | "unobservable";
+
 export interface VmUsage {
   state: "running" | "stopped" | "unknown";
   cpuPct: number;
@@ -261,12 +264,19 @@ export interface VirtDriver {
    */
   setPassword(ref: string, user: string, password: string): Promise<void>;
   /**
-   * Windows first boot: "complete" once the guest agent answers and Cloudbase-Init wrote INRENT's
-   * marker (C:\ProgramData\INRENT\setup-complete.txt, from the template's
-   * LocalScripts\90-inrent-ready.ps1), "pending" before that or when the agent does not answer
-   * yet. `since` is when the setup started (the simulator uses it to pretend).
+   * Whether the guest's first-boot setup has finished. `since` is when the setup started (the
+   * simulator uses it to pretend).
+   * - Windows: "complete" once the guest agent answers and Cloudbase-Init wrote INRENT's marker
+   *   (C:\ProgramData\INRENT\setup-complete.txt, from the template's
+   *   LocalScripts\90-inrent-ready.ps1); "pending" before that or while the agent does not answer.
+   * - Linux (the default): cloud-init writes /run/cloud-init/result.json when its last stage is
+   *   done (in /run, so only this boot's run counts), read through the guest agent: "complete", or
+   *   "errors" when cloud-init reported errors; "pending" while the agent answers but the file is
+   *   not there yet; "no_agent" while the agent does not answer; "unobservable" when the VM has no
+   *   agent or the agent refuses to read files (RHEL's default allow-list).
+   * Throws a DriverError when the hypervisor itself cannot be reached.
    */
-  guestSetupState(ref: string, since: Date): Promise<"pending" | "complete">;
+  guestSetupState(ref: string, since: Date, os?: VpsGuestOs): Promise<GuestSetupState>;
   /**
    * Removes the cloud-init password from the hypervisor's VM configuration once the guest has
    * applied it. Proxmox keeps a Windows cloud-init password in plain text (Cloudbase-Init cannot

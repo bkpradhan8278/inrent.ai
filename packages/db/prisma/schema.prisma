@@ -1291,6 +1291,17 @@ enum VpsInstanceStatus {
   DELETED
 }
 
+// The steps of a server build (a new server or a reinstall), shown as a progress bar. See
+// packages/core/src/vpsProvision.ts.
+enum VpsProvisionStage {
+  QUEUED
+  PREPARING_DISK
+  CONFIGURING
+  STARTING
+  FIRST_BOOT
+  READY
+}
+
 enum VpsIpStatus {
   FREE
   ASSIGNED
@@ -1463,10 +1474,17 @@ model VpsInstance {
   // A free acceptance-test server created by INRENT staff (Admin -> Cloud VPS -> Create test
   // server). Only these may run evaluation-licensed images (Windows Server evaluation).
   staffTest           Boolean           @default(false)
-  // Windows first boot (specialize + Cloudbase-Init) still running: set when the VM starts, cleared
-  // when the guest reports setup finished (or after a timeout, with guestSetupNote saying so).
+  // First boot (cloud-init on Linux; specialize + Cloudbase-Init on Windows) still running: set
+  // when the VM starts, cleared when the guest reports setup finished (or after a timeout, with
+  // guestSetupNote saying so).
   guestSetupStartedAt DateTime?
   guestSetupNote      String?
+  // Build progress (a new server or a reinstall): the current step, when the build started, and
+  // a ProvisionTrack (packages/core/src/vpsProvision.ts) with each step's start time, the estimate
+  // made when it started and how it ended. Null for servers built before steps were recorded.
+  provisionStage      VpsProvisionStage?
+  provisionStartedAt  DateTime?
+  provision           Json?
   firewallEnabled     Boolean           @default(true)
   // Automated daily backups (7 kept). Adds BACKUP_SURCHARGE_PCT to the monthly price while on.
   backupsEnabled      Boolean           @default(false)

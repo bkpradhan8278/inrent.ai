@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { backupDue, planImageProblem, windowsLicenseAddonCents } from "@inrent/core";
+import { backupDue, isWindowsImage, planImageProblem, windowsLicenseAddonCents } from "@inrent/core";
 import { prisma, type Prisma } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
@@ -119,11 +119,13 @@ export async function resetRootPassword(
         ? "Power the server on first: the password is changed inside the running system."
         : `The password cannot be reset while the server is ${row.status.toLowerCase()}.`,
     );
-  // Cloudbase-Init sets the Administrator password during Windows' first boot and would
-  // overwrite a reset made before it finished.
+  // cloud-init (Linux) or Cloudbase-Init (Windows) sets the password during the first boot and
+  // would overwrite a reset made before it finished.
   if (row.guestSetupStartedAt)
     throw new ConflictError(
-      "Windows is still finishing its first-boot setup (about 5–10 minutes). Reset the password once the server shows as ready.",
+      isWindowsImage(row.image)
+        ? "Windows is still finishing its first-boot setup (about 5–10 minutes). Reset the password once the server shows as ready."
+        : "The server is still finishing its first-boot setup. Reset the password once the server shows as ready.",
     );
   // Windows: Administrator, with a password that meets Windows' complexity rule.
   const rootPassword = passwordFor(row.image);

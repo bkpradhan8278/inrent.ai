@@ -46,8 +46,13 @@ describe("simulated Windows first boot", () => {
       ramMb: 8192,
       diskGb: 100,
     });
+    expect(await d.guestSetupState("sim-1", new Date(), "windows")).toBe("pending");
+    expect(await d.guestSetupState("sim-1", new Date(Date.now() - SimulatorDriver.WINDOWS_SETUP_MS - 1), "windows")).toBe("complete");
+    // Linux (cloud-init) is pretended to be quicker.
+    const linuxDone = new Date(Date.now() - SimulatorDriver.LINUX_SETUP_MS - 1);
     expect(await d.guestSetupState("sim-1", new Date())).toBe("pending");
-    expect(await d.guestSetupState("sim-1", new Date(Date.now() - SimulatorDriver.WINDOWS_SETUP_MS - 1))).toBe("complete");
+    expect(await d.guestSetupState("sim-1", linuxDone)).toBe("complete");
+    expect(await d.guestSetupState("sim-1", linuxDone, "windows")).toBe("pending");
     await expect(d.forgetCloudInitPassword()).resolves.toBeUndefined();
   });
 });

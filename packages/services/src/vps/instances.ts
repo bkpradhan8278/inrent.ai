@@ -8,6 +8,8 @@ import {
   planImageProblem,
   remoteAccessRule,
   windowsLicenseAddonCents,
+  type ProvisionStage,
+  type ProvisionTrack,
 } from "@inrent/core";
 import type { Prisma, VpsImageLicense } from "@inrent/db";
 import { prisma, type TransactionClient, type VpsInstanceStatus } from "@inrent/db";
@@ -21,6 +23,7 @@ import { busyVpsJobWhere } from "./lanes";
 import { assertCanCreateServer } from "./limits";
 import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
 import { settleInstance } from "./billing";
+import { startProvisionData, trackOf } from "./provision";
 import { generateWindowsPassword, getWindowsCustomerEnabled, templateAllowed } from "./windows";
 
 /**
@@ -89,13 +92,15 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
       defaultUser: row.image.defaultUser,
     },
     /**
-     * Windows first boot still running (null otherwise): the page says "Windows is finishing
-     * setup" until it is done. `setupNote` explains a setup INRENT could not confirm.
+     * First boot still running (null otherwise): cloud-init on Linux, Cloudbase-Init on Windows.
+     * `setupNote` explains a setup INRENT could not confirm.
      */
     setup: row.guestSetupStartedAt
       ? { pending: true as const, startedAt: row.guestSetupStartedAt.toISOString() }
       : null,
     setupNote: row.guestSetupNote,
+    /** Build progress (a new server or a reinstall); null for servers built before it was recorded. */
+    provision: provisionOf(row),
     /** A free staff acceptance-test server. */
     staffTest: row.staffTest,
     plan: row.plan ? { slug: row.plan.slug, name: row.plan.name } : null,
@@ -128,6 +133,36 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
 }
 
 export type SerializedInstance = ReturnType<typeof serializeInstance>;
+
+/**
+ * A server's build progress for the console and the API: the current step, when the build and
+ * each step started, the estimate made when it started, and whether it failed at that step.
+ */
+export function provisionOf(row: {
+  status: VpsInstanceStatus;
+  provisionStage: ProvisionStage | null;
+  provisionStartedAt: Date | null;
+  provision: unknown;
+}): SerializedProvision | null {
+  const track = trackOf(row.provision);
+  if (!row.provisionStage || !row.provisionStartedAt || !track) return null;
+  return {
+    stage: row.provisionStage,
+    kind: track.kind === "reinstall" ? "reinstall" : "create",
+    startedAt: row.provisionStartedAt.toISOString(),
+    // Gave up at this step: the job used its attempts (the server is in the error state).
+    failed: Boolean(track.failedAt) && row.provisionStage !== "READY",
+    track,
+  };
+}
+
+export interface SerializedProvision {
+  stage: ProvisionStage;
+  kind: "create" | "reinstall";
+  startedAt: string;
+  failed: boolean;
+  track: ProvisionTrack;
+}
 
 export async function listInstances(organizationId: string) {
   const rows = await prisma.vpsInstance.findMany({
@@ -527,8 +562,11 @@ export async function createInstance(
         "No public IPv4 addresses are free in this region right now. Contact support.",
       );
 
+    // The progress bar starts at "Queued", with an estimate from recent builds on this node.
+    const progress = await startProvisionData({ nodeId: node.id, os, kind: "create" }, tx);
     const inst = await tx.vpsInstance.create({
       data: {
+        ...progress,
         organizationId,
         createdById: userId,
         nodeId: node.id,
@@ -730,6 +768,7 @@ export async function reinstallInstance(
       where: { instanceId: row.id, direction: "in", protocol: accessProto, portRange: accessPort },
       select: { id: true },
     }));
+  const progress = await startProvisionData({ nodeId: row.nodeId, os: toOs, kind: "reinstall" });
   await prisma.$transaction(async (tx) => {
     await tx.vpsInstance.update({
       where: { id: row.id },
@@ -739,6 +778,7 @@ export async function reinstallInstance(
         lastError: null,
         guestSetupStartedAt: null,
         guestSetupNote: null,
+        ...progress,
       },
     });
     if (needsAccessRule) {

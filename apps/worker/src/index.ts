@@ -4,7 +4,7 @@ import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { backfillInvoices, getServerEnv } from "@inrent/services";
-import { checkWindowsSetup, claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
+import { checkGuestSetup, claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -76,11 +76,15 @@ const workers = [
   // cannot hold up VPS billing, and metrics (every 30 s, one call per node) cannot either.
   worker<Record<string, never>>(QUEUES.vpsMetrics, 1, async (job) => {
     const started = Date.now();
+    if (job.name === "vps-setup") {
+      // Servers finishing their first boot (cloud-init, Cloudbase-Init): each is asked at most every
+      // 10-60 s, so this is a few quick calls, never a job slot held for minutes.
+      const setup = await checkGuestSetup();
+      if (setup.ready || setup.timedOut) logger.info({ ...setup, ms: Date.now() - started }, "vps first-boot setup finished");
+      return;
+    }
     const { nodes, servers } = await collectVpsMetrics();
     logger.debug({ job: job.name, nodes, servers, ms: Date.now() - started }, "vps metrics collected");
-    // Windows servers finishing their first boot: marked ready once Cloudbase-Init is done.
-    const setup = await checkWindowsSetup();
-    if (setup.ready || setup.timedOut) logger.info(setup, "windows first-boot setup finished");
   }),
   worker<Record<string, never>>(QUEUES.vpsMaintenance, 1, async (job) => {
     const started = Date.now();
@@ -132,6 +136,7 @@ async function schedule() {
 
   const vpsMetrics = new Queue(QUEUES.vpsMetrics, { connection });
   await vpsMetrics.upsertJobScheduler("vps-metrics", every(30_000), { name: "vps-metrics" });
+  await vpsMetrics.upsertJobScheduler("vps-setup", every(10_000), { name: "vps-setup" });
   await vpsMetrics.close();
 
   const vps = new Queue(QUEUES.vpsMaintenance, { connection });

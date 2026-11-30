@@ -12,6 +12,7 @@ import {
 } from "./lifecycle";
 import { getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
+import { advanceProvision, failProvision } from "./provision";
 import {
   driverFor,
   DriverError,
@@ -226,15 +227,20 @@ async function buildVm(
   opts: { start: boolean } = { start: true },
 ): Promise<string> {
   let ref = inst.driverRef;
-  if (!ref && job.attempts > 1) ref = await driver.findVm(inst.id, spec.hostname);
-  if (!ref) ref = (await driver.cloneVm(spec)).ref;
-  if (ref !== inst.driverRef)
+  if (!ref) {
+    await advanceProvision(inst.id, "PREPARING_DISK");
+    if (job.attempts > 1) ref = await driver.findVm(inst.id, spec.hostname);
+    if (!ref) ref = (await driver.cloneVm(spec)).ref;
     await prisma.vpsInstance.update({ where: { id: inst.id }, data: { driverRef: ref } });
+  }
+  await advanceProvision(inst.id, "CONFIGURING");
   const running = await driver.vmRunning(ref);
   if (!running) await driver.configureVm(ref, spec);
   await pushFirewall(driver, ref, inst);
-  if (opts.start) await driver.startVm(ref);
-  else if (running) await driver.stopVm(ref, true);
+  if (opts.start) {
+    await advanceProvision(inst.id, "STARTING");
+    await driver.startVm(ref);
+  } else if (running) await driver.stopVm(ref, true);
   return ref;
 }
 
@@ -334,42 +340,25 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         ]);
         if (moved) await emitSuspended(inst, "org");
       }
+      // Built and left off: nothing boots until the server is resumed.
+      await advanceProvision(inst.id, "READY");
       await scrub(job);
       return { ref, held: true, simulated: driver.simulated };
     }
-    // Windows is not ready when its VM starts: sysprep's specialize pass and Cloudbase-Init take
-    // several minutes (network, disk, Administrator password). checkWindowsSetup (windows.ts)
-    // watches it, then sends the ready event and notice.
-    const windows = spec.os === "windows";
-    const ready = await setStatus(
+    // The server is running (and billed) from here, but not ready yet: cloud-init (Linux), or
+    // sysprep's specialize pass and Cloudbase-Init (Windows), still set it up inside. The
+    // first-boot watch (checkGuestSetup, provision.ts) sees it finish, then sends the server.ready
+    // event and the notice. The organization may have been suspended while this build ran; its
+    // hold queued a suspend for this server, which runs next and powers it off again.
+    const running = await setStatus(
       inst,
       "RUNNING",
-      { lastError: null, guestSetupStartedAt: windows ? new Date() : null, guestSetupNote: null },
+      { lastError: null, guestSetupStartedAt: new Date(), guestSetupNote: null },
       ["PROVISIONING"],
     );
+    if (running) await advanceProvision(inst.id, "FIRST_BOOT");
     await scrub(job);
-    if (windows) return { ref, simulated: driver.simulated, setup: "windows" };
-    if (ready) await emitServerEvent("server.ready", inst.organizationId, inst.id);
-    // The organization may have been suspended while this build ran; its hold queued a suspend
-    // for this server, which runs next and powers it off again.
-    await notify({
-      organizationId: inst.organizationId,
-      type: "vps.ready",
-      title: `${inst.name} is running`,
-      body: `Your server is running ${inst.image.name} on ${inst.ips[0]?.address ?? "a private address"}. Billing started now.${driver.simulated ? " (Simulated server — no real machine.)" : ""}`,
-      link: `/dashboard/vps/${inst.id}`,
-      dedupeKey: `vps-ready:${inst.id}:${job.id}`,
-      email: {
-        audience: "admins",
-        subject: `Your server ${inst.name} is ready`,
-        lines: [
-          ...(inst.ips[0]?.address ? [`Connect: ssh root@${inst.ips[0].address}`] : []),
-          "Log in as root with the root password shown when the server was created, or with your SSH key. You can also open the browser console from the server page.",
-        ],
-        actionLabel: "Open server",
-      },
-    });
-    return { ref, simulated: driver.simulated };
+    return { ref, simulated: driver.simulated, setup: spec.os ?? "linux" };
   },
 
   async "instance.power"(job) {
@@ -429,6 +418,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // VM was cloned (and recorded) finishes that VM instead of deleting it too.
     let current = inst.driverRef;
     if (!job.payload.wiped) {
+      await advanceProvision(inst.id, "PREPARING_DISK");
       if (current) await driver.deleteVm(current, inst.id);
       job.payload = { ...job.payload, wiped: true };
       await prisma.$transaction([
@@ -451,21 +441,19 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         ]);
         if (moved) await emitSuspended(inst, "org");
       }
+      await advanceProvision(inst.id, "READY");
       await scrub(job);
       return { ref, held: true };
     }
-    // Only from REINSTALLING: a suspension that ran meanwhile is not overwritten. A Windows
-    // reinstall is watched through its first boot like a new server.
-    await setStatus(
+    // Only from REINSTALLING: a suspension that ran meanwhile is not overwritten. A reinstall is
+    // watched through its first boot like a new server.
+    const running = await setStatus(
       inst,
       "RUNNING",
-      {
-        lastError: null,
-        guestSetupStartedAt: spec.os === "windows" ? new Date() : null,
-        guestSetupNote: null,
-      },
+      { lastError: null, guestSetupStartedAt: new Date(), guestSetupNote: null },
       ["REINSTALLING"],
     );
+    if (running) await advanceProvision(inst.id, "FIRST_BOOT");
     await scrub(job);
     return { ref };
   },
@@ -478,11 +466,11 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         `The password was not changed: the server is ${inst.status.toLowerCase()}. Power it on and reset the password again.`,
         false,
       );
-    // Cloudbase-Init sets the Administrator password during Windows' first boot; a reset before
-    // it finished would be overwritten.
+    // cloud-init (Linux) or Cloudbase-Init (Windows) sets the password during the first boot; a
+    // reset before it finished would be overwritten.
     if (inst.guestSetupStartedAt)
       throw new DriverError(
-        "The password was not changed: Windows is still finishing its first-boot setup. Wait until the server page shows it as ready, then reset the password again.",
+        `The password was not changed: ${guestOsOf(inst.image) === "windows" ? "Windows" : "the server"} is still finishing its first-boot setup. Wait until the server page shows it as ready, then reset the password again.`,
         false,
       );
     const user = inst.image.defaultUser || "root";
@@ -840,6 +828,9 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
   });
   if (!inst) return;
   const message = error.slice(0, 500);
+  // The progress bar shows the step the build stopped at.
+  if (job.kind === "instance.provision" || job.kind === "instance.reinstall")
+    await failProvision(inst.id).catch(() => undefined);
   if (job.kind === "instance.provision") {
     // The customer never got a server and billing never started. Release the address only when no
     // VM was made: a half-built VM is configured with it, and handing it to another customer would

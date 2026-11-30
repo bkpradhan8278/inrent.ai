@@ -13,6 +13,7 @@ import {
   purgeBackupsTurnedOff,
 } from "../../src/vps/lifecycle";
 import { backupNow, resizeInstance, setBackups } from "../../src/vps/manage";
+import { checkGuestSetup } from "../../src/vps/provision";
 import { DriverError, SimulatorDriver } from "../../src/vps/virt";
 
 /**
@@ -503,7 +504,10 @@ describe("Server and backup webhooks", () => {
     const { user, org } = await setup();
     await subscribe(org.id);
     const server = await runningServer(user.id, org.id);
-    // Created, then ready.
+    // Created; ready only once the first-boot setup finished (the watch sees it), and only once.
+    expect((await events()).map((e) => e.type)).toEqual(["server.created"]);
+    expect(await checkGuestSetup()).toEqual({ ready: 1, timedOut: 0 });
+    expect(await checkGuestSetup()).toEqual({ ready: 0, timedOut: 0 });
     expect((await events()).map((e) => e.type)).toEqual(["server.created", "server.ready"]);
     const ready = (await events())[1]!;
     expect(ready.data.server).toEqual({
