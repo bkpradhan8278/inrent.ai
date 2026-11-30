@@ -44,7 +44,8 @@ export async function sendSignInAlert(session: { id: string; userId: string; ipA
         actionUrl: passwordResetUrl(),
         note: "If you don't recognise this sign-in, reset your password from the sign-in page right away. Resetting it signs you out everywhere. Then check your API keys and team members in the dashboard; the audit log in Settings lists recent account activity.",
       },
-      { jobId: `email:signin-${session.id}` },
+      // BullMQ rejects a custom id with a colon unless it has exactly three parts ("a:b:c").
+      { jobId: `email:signin:${session.id}` },
     );
   } catch (err) {
     console.error(`Could not queue the sign-in alert: ${err instanceof Error ? err.message : String(err)}`);
