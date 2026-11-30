@@ -63,7 +63,9 @@ describe("notify with email", () => {
     expect(name).toBe("notification");
     expect(job.to).toBe("owner@acme.test");
     expect(job.data).toMatchObject({ name: "Asha", title: "Low credit balance", subject: "Low credit balance", actionLabel: "Add credits", actionUrl: `https://app.inrent.ai/billing?org=${ORG}` });
-    expect(opts.jobId).toMatch(/^email:notify-[0-9a-f]{24}-u1$/);
+    expect(opts.jobId).toMatch(/^email:notify:[0-9a-f]{24}-u1$/);
+    // BullMQ refuses a custom id with a colon unless it has exactly three parts.
+    expect(opts.jobId.split(":")).toHaveLength(3);
     const rendered = emailFromJob(job);
     expect(rendered.intro).toBe("Hi Asha,");
     expect(rendered.preheader).toBe("Your balance is ₹42.00.");

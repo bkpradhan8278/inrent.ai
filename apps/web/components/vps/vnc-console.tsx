@@ -22,7 +22,7 @@ type State = "connecting" | "connected" | "closed" | "error";
  * the hypervisor's VNC password itself and then relays the VNC stream, so no VNC password is ever
  * sent to the browser (the gateway offers this page a session without a password).
  */
-export function VncConsole({ id, name, running, simulated }: { id: string; name: string; running: boolean; simulated: boolean }) {
+export function VncConsole({ id, name, running, simulated, windows = false }: { id: string; name: string; running: boolean; simulated: boolean; windows?: boolean }) {
   // Opening a console needs a recent password or authenticator check (the action asks; this confirms).
   const requestReauth = useReauth();
   const screen = React.useRef<HTMLDivElement>(null);
@@ -116,7 +116,7 @@ export function VncConsole({ id, name, running, simulated }: { id: string; name:
           <h1 className="inline-flex items-center gap-2 text-[15px] font-semibold text-fg">
             <Monitor className="size-4 text-accent" /> Console
           </h1>
-          <ConsoleModeSwitch id={id} view="screen" />
+          <ConsoleModeSwitch id={id} view="screen" textUnavailable={windows ? "Windows servers have no text console: use this screen (with Ctrl+Alt+Del to log in) or Remote Desktop." : undefined} />
           {simulated ? (
             <Badge variant="outline">
               <FlaskConical /> Simulated
@@ -154,13 +154,17 @@ export function VncConsole({ id, name, running, simulated }: { id: string; name:
             </span>
             <p className="text-[15px] font-medium text-fg">The screen is not available for simulated servers</p>
             <p className="max-w-md text-[13px] text-fg-muted">
-              This server runs on a simulator node, so there is no real machine with a display to show. The text console works and lets you try the login flow.
+              {windows
+                ? "This server runs on a simulator node, so there is no real machine with a display to show. A real Windows server shows its screen here (Windows has no text console)."
+                : "This server runs on a simulator node, so there is no real machine with a display to show. The text console works and lets you try the login flow."}
             </p>
-            <Button asChild size="sm" variant="secondary">
-              <Link href={`/dashboard/vps/${id}/console`}>
-                <TerminalSquare /> Open the text console
-              </Link>
-            </Button>
+            {windows ? null : (
+              <Button asChild size="sm" variant="secondary">
+                <Link href={`/dashboard/vps/${id}/console`}>
+                  <TerminalSquare /> Open the text console
+                </Link>
+              </Button>
+            )}
           </div>
         ) : (
           <div ref={screen} className="h-full w-full" />
@@ -179,7 +183,7 @@ export function VncConsole({ id, name, running, simulated }: { id: string; name:
 
       <p className={cn("mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-fg-subtle", simulated && "invisible")}>
         <span>Click the screen to type into it. Use “Type text” to enter a long password.</span>
-        <span>Copy and paste work better in the text console.</span>
+        {windows ? <span>Windows has no text console. Log in with Ctrl+Alt+Del, then type the Administrator password.</span> : <span>Copy and paste work better in the text console.</span>}
         <span>Closes after 30 minutes without input.</span>
       </p>
 

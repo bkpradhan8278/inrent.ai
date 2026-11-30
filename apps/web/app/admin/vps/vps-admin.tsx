@@ -1,11 +1,12 @@
 "use client";
 
-import { FlaskConical, Plus, RefreshCw, Server } from "lucide-react";
+import { AlertTriangle, FlaskConical, Plus, RefreshCw, Server } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 import {
   formatLifecycleDate,
   formatPlanLimits,
+  planImageProblem,
   planLimitsProblem,
   VPS_MAX_BACKUP_CONCURRENCY,
   VPS_MAX_DAILY_CREATE_CAP,
@@ -52,6 +53,7 @@ import {
   setVpsCreateCapsAction,
   setRegionEnabledAction,
   setTemplateAction,
+  setWindowsCustomerEnabledAction,
   testNodeAction,
   updateNodeAction,
   updatePlanAction,
@@ -475,23 +477,57 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
 
       {/* ── Images ── */}
       <TabsContent value="images">
+        <WindowsLicensing data={data} canWrite={canWrite} />
         <div className="panel overflow-x-auto rounded-xl">
           <Table>
             <THead>
               <TR>
                 <TH>Image</TH>
                 <TH>Slug</TH>
-                <TH>Nodes with a template</TH>
+                <TH>Minimum</TH>
+                <TH>Templates</TH>
                 <TH>Offered</TH>
               </TR>
             </THead>
             <TBody>
               {data.images.map((i) => (
                 <TR key={i.id}>
-                  <TD className="font-medium text-fg">{i.name}</TD>
+                  <TD className="font-medium text-fg">
+                    {i.name}
+                    {i.windows ? (
+                      <div className="mt-0.5 text-[11.5px] font-normal text-fg-subtle">
+                        Login {i.defaultUser} · Remote Desktop · Screen console only
+                      </div>
+                    ) : null}
+                  </TD>
                   <TD className="font-mono text-[12.5px] text-fg-subtle">{i.slug}</TD>
+                  <TD className="text-[12.5px] text-fg-muted">
+                    {i.minDiskGb} GB{i.minRamMb ? ` · ${formatRam(i.minRamMb)}` : ""}
+                  </TD>
                   <TD>
-                    {data.nodes.filter((n) => n.templates.some((t) => t.imageId === i.id)).length}
+                    <div className="grid gap-1">
+                      {data.nodes.flatMap((n) =>
+                        n.templates
+                          .filter((t) => t.imageId === i.id)
+                          .map((t) => (
+                            <div key={n.id} className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
+                              <span className="text-fg-muted">
+                                {n.name} <span className="font-mono text-fg-subtle">{t.templateRef}</span>
+                              </span>
+                              {t.license === "EVALUATION" ? (
+                                <Badge variant="amber" title="Built from Microsoft's evaluation media: internal testing only. Staff test servers only; never offered to customers.">
+                                  <AlertTriangle /> Evaluation · staff only
+                                </Badge>
+                              ) : t.license === "LICENSED" ? (
+                                <Badge variant="success" title="Covered by INRENT's SPLA licence">Licensed (SPLA)</Badge>
+                              ) : null}
+                            </div>
+                          )),
+                      )}
+                      {data.nodes.every((n) => !n.templates.some((t) => t.imageId === i.id)) ? (
+                        <span className="text-[12.5px] text-fg-subtle">None</span>
+                      ) : null}
+                    </div>
                   </TD>
                   <TD>
                     <Switch
@@ -1256,6 +1292,47 @@ function NodeDialog({
   );
 }
 
+/**
+ * Windows Server licensing on the Images tab: who may use Windows templates, the customer switch,
+ * and a warning while any template is an evaluation build.
+ */
+function WindowsLicensing({ data, canWrite }: { data: Data; canWrite: boolean }) {
+  const { pending, run } = useAction();
+  const w = data.windows;
+  if (!data.images.some((i) => i.windows)) return null;
+  return (
+    <div className="panel mb-4 grid gap-3 rounded-xl p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="max-w-3xl">
+          <h3 className="text-[14px] font-semibold text-fg">Windows Server</h3>
+          <p className="mt-1 text-[12.5px] text-fg-muted">
+            Staff-only until INRENT holds a Microsoft SPLA licence. Evaluation templates (built from Microsoft&apos;s evaluation media,
+            internal testing only, 180 days) only ever build staff test servers. Customers see Windows only through a template marked
+            Licensed (SPLA), only while the switch is on, and only on plans with a Windows licence price.
+          </p>
+        </div>
+        <label className="flex items-center gap-2 text-[13px] text-fg">
+          <Switch
+            checked={w.customerEnabled}
+            disabled={!canWrite || pending || (!w.customerEnabled && w.licensedTemplates === 0)}
+            onCheckedChange={(v) => run(() => setWindowsCustomerEnabledAction(v), { success: v ? "Windows opened to customers" : "Windows closed to customers" })}
+            aria-label="Offer licensed Windows templates to customers"
+          />
+          Offer to customers
+        </label>
+      </div>
+      {w.evaluationTemplates > 0 ? (
+        <p role="note" className="flex items-start gap-2 rounded-md border border-amber/30 bg-amber-soft px-3 py-2 text-[12.5px] text-amber">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          {w.evaluationTemplates === 1 ? "1 Windows template is" : `${w.evaluationTemplates} Windows templates are`} an evaluation build:
+          staff test servers only. It can never be offered to customers, whatever the switch says.
+          {w.licensedTemplates === 0 ? " The switch stays off until a template built from SPLA-licensed media is mapped and marked Licensed." : ""}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function TemplatesDialog({
   node,
   images,
@@ -1270,6 +1347,13 @@ function TemplatesDialog({
   const [refs, setRefs] = React.useState<Record<string, string>>(() =>
     Object.fromEntries((node?.templates ?? []).map((t) => [t.imageId, t.templateRef])),
   );
+  const [licenses, setLicenses] = React.useState<Record<string, "EVALUATION" | "LICENSED">>(() =>
+    Object.fromEntries(
+      (node?.templates ?? [])
+        .filter((t) => t.license === "EVALUATION" || t.license === "LICENSED")
+        .map((t) => [t.imageId, t.license as "EVALUATION" | "LICENSED"]),
+    ),
+  );
   return (
     <Dialog open={Boolean(node)} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-lg">
@@ -1283,28 +1367,52 @@ function TemplatesDialog({
         </DialogHeader>
         <div className="grid gap-2">
           {images.map((i) => {
-            const current = node?.templates.find((t) => t.imageId === i.id)?.templateRef ?? "";
+            const mapping = node?.templates.find((t) => t.imageId === i.id);
+            const current = mapping?.templateRef ?? "";
             const value = refs[i.id] ?? "";
+            const license = licenses[i.id] ?? "EVALUATION";
+            const currentLicense = mapping?.license === "LICENSED" ? "LICENSED" : "EVALUATION";
+            const changed = value !== current || (i.windows && Boolean(value) && license !== currentLicense);
             return (
-              <div key={i.id} className="flex items-center gap-2">
-                <span className="w-44 shrink-0 text-[13px] text-fg">{i.name}</span>
-                <Input
-                  value={value}
-                  onChange={(e) => setRefs((r) => ({ ...r, [i.id]: e.target.value }))}
-                  placeholder="—"
-                  className="h-8 font-mono"
-                />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={pending || value === current || !node}
-                  onClick={() =>
-                    node &&
-                    run(() => setTemplateAction(node.id, i.id, value || null), { success: "Saved" })
-                  }
-                >
-                  Save
-                </Button>
+              <div key={i.id} className="grid gap-1">
+                <div className="flex items-center gap-2">
+                  <span className="w-44 shrink-0 text-[13px] text-fg">{i.name}</span>
+                  <Input
+                    value={value}
+                    onChange={(e) => setRefs((r) => ({ ...r, [i.id]: e.target.value }))}
+                    placeholder="—"
+                    className="h-8 font-mono"
+                  />
+                  {i.windows ? (
+                    <NativeSelect
+                      aria-label={`Licence of the ${i.name} template`}
+                      value={license}
+                      onChange={(e) => setLicenses((l) => ({ ...l, [i.id]: e.target.value as "EVALUATION" | "LICENSED" }))}
+                      className="h-8 w-36"
+                    >
+                      <option value="EVALUATION">Evaluation</option>
+                      <option value="LICENSED">Licensed (SPLA)</option>
+                    </NativeSelect>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={pending || !changed || !node}
+                    onClick={() =>
+                      node &&
+                      run(() => setTemplateAction(node.id, i.id, value || null, i.windows ? license : undefined), { success: "Saved" })
+                    }
+                  >
+                    Save
+                  </Button>
+                </div>
+                {i.windows && value ? (
+                  <p className={license === "LICENSED" ? "pl-[11.5rem] text-[11.5px] text-fg-subtle" : "pl-[11.5rem] text-[11.5px] text-amber"}>
+                    {license === "LICENSED"
+                      ? "Only for a template built from SPLA-licensed media. Customers can use it once Windows is offered to them."
+                      : "Evaluation build (e.g. tpl-windows-2022-eval, VMID 9010): staff test servers only, never customers."}
+                  </p>
+                ) : null}
               </div>
             );
           })}
@@ -1485,9 +1593,14 @@ function TestServerDialog({
     image: data.images[0]?.slug ?? "",
     plan: data.plans[0]?.slug ?? "",
   });
-  const [created, setCreated] = React.useState<{ name: string; rootPassword: string } | null>(null);
+  const [created, setCreated] = React.useState<{ name: string; rootPassword: string; user: string } | null>(null);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setF((x) => ({ ...x, [k]: e.target.value }));
+  const image = data.images.find((i) => i.slug === f.image);
+  // Sizes too small for the image (Windows Server: 40 GB disk, 2 GB memory) cannot be picked.
+  const unfit = (p: Data["plans"][number]) => (image ? planImageProblem(p, image) : null);
+  const chosenPlan = data.plans.find((p) => p.slug === f.plan);
+  const planProblem = chosenPlan ? unfit(chosenPlan) : null;
   const close = () => {
     onOpenChange(false);
     setCreated(null);
@@ -1501,12 +1614,12 @@ function TestServerDialog({
           </DialogTitle>
           <DialogDescription>
             {created
-              ? "Save the root password now: it is shown only once. The server is in your own console under Cloud VPS."
+              ? `Save the ${created.user} password now: it is shown only once. The server is in your own console under Cloud VPS.`
               : "Free, in your own organization. Any region, including ones hidden from customers."}
           </DialogDescription>
         </DialogHeader>
         {created ? (
-          <SecretReveal secret={created.rootPassword} label="Root password" hashedOnly={false} />
+          <SecretReveal secret={created.rootPassword} label={`${created.user} password`} hashedOnly={false} />
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid gap-1.5 sm:col-span-2">
@@ -1525,7 +1638,18 @@ function TestServerDialog({
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="t-image">Image</Label>
-              <NativeSelect id="t-image" value={f.image} onChange={set("image")}>
+              <NativeSelect
+                id="t-image"
+                value={f.image}
+                onChange={(e) => {
+                  const img = data.images.find((i) => i.slug === e.target.value);
+                  setF((x) => {
+                    const plan = data.plans.find((p) => p.slug === x.plan);
+                    const fits = (p: Data["plans"][number]) => !img || !planImageProblem(p, img);
+                    return { ...x, image: e.target.value, plan: plan && fits(plan) ? x.plan : (data.plans.find(fits)?.slug ?? x.plan) };
+                  });
+                }}
+              >
                 {data.images.map((i) => (
                   <option key={i.slug} value={i.slug}>
                     {i.name}
@@ -1533,11 +1657,18 @@ function TestServerDialog({
                 ))}
               </NativeSelect>
             </div>
+            {image?.windows ? (
+              <p className="flex items-start gap-1.5 rounded-md border border-amber/30 bg-amber-soft px-3 py-2 text-[12.5px] text-amber sm:col-span-2">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                Windows Server evaluation: for INRENT&apos;s own testing only (Microsoft evaluation licence, 180 days). Log in as Administrator over
+                Remote Desktop or the Screen console; first boot takes about 5–10 minutes.
+              </p>
+            ) : null}
             <div className="grid gap-1.5 sm:col-span-2">
               <Label htmlFor="t-plan">Size</Label>
               <NativeSelect id="t-plan" value={f.plan} onChange={set("plan")}>
                 {data.plans.map((p) => (
-                  <option key={p.slug} value={p.slug}>
+                  <option key={p.slug} value={p.slug} disabled={Boolean(unfit(p))}>
                     {p.name +
                       " · " +
                       p.vcpu +
@@ -1545,10 +1676,12 @@ function TestServerDialog({
                       formatRam(p.ramMb) +
                       " · " +
                       p.diskGb +
-                      " GB"}
+                      " GB" +
+                      (unfit(p) ? " (too small for " + (image?.name ?? "this image") + ")" : "")}
                   </option>
                 ))}
               </NativeSelect>
+              {planProblem ? <FieldHint className="text-danger">{planProblem}</FieldHint> : null}
             </div>
           </div>
         )}
@@ -1561,10 +1694,10 @@ function TestServerDialog({
                 Cancel
               </Button>
               <Button
-                disabled={pending}
+                disabled={pending || Boolean(planProblem)}
                 onClick={async () => {
                   const r = await run(() => createTestServerAction(f));
-                  if (r) setCreated({ name: r.name, rootPassword: r.rootPassword });
+                  if (r) setCreated({ name: r.name, rootPassword: r.rootPassword, user: image?.defaultUser ?? "root" });
                 }}
               >
                 {pending ? "Creating..." : "Create test server"}

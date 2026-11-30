@@ -19,6 +19,7 @@ import {
   setVpsCreateCaps,
   setVpsImageEnabled,
   setVpsNodeTemplate,
+  setWindowsCustomerEnabled,
   setVpsRegionEnabled,
   testVpsNode,
   updateVpsNode,
@@ -79,8 +80,26 @@ export async function setTemplateAction(
   nodeId: string,
   imageId: string,
   templateRef: string | null,
+  license?: "NONE" | "EVALUATION" | "LICENSED",
 ) {
-  return run(true, (a) => setVpsNodeTemplate(a, nodeId, imageId, templateRef));
+  return run(true, async (a) => {
+    // Marking a Windows template LICENSED decides what customers can buy: it needs a recent
+    // re-authentication. Re-pointing a mapping without confirming LICENSED falls back to
+    // EVALUATION in the service, so that direction needs no extra check.
+    if (license === "LICENSED") await requireRecentAuth();
+    return setVpsNodeTemplate(a, nodeId, imageId, templateRef, license);
+  });
+}
+/**
+ * Opens LICENSED Windows templates to customers (or closes them). The service refuses to open while
+ * every Windows template is an evaluation build. Needs a recent re-authentication: it decides what
+ * customers can buy.
+ */
+export async function setWindowsCustomerEnabledAction(enabled: boolean) {
+  return run(true, async (a) => {
+    if (enabled) await requireRecentAuth();
+    return setWindowsCustomerEnabled(a, enabled);
+  });
 }
 export async function addIpRangeAction(input: {
   regionId: string;

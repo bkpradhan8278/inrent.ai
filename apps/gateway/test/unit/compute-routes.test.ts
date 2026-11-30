@@ -66,7 +66,10 @@ const server = {
   bandwidthGb: 1000,
   ipv4: "203.0.113.10",
   region: { slug: "in-lab-1", name: "Lab", city: "Simulator" },
-  image: { slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", defaultUser: "root" },
+  image: { slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", os: "linux" as const, defaultUser: "root" },
+  setup: null,
+  setupNote: null,
+  staffTest: false,
   plan: { slug: "nano", name: "Nano" },
   firewallEnabled: true,
   priceMonthlyCents: 400,
@@ -466,7 +469,7 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
     authMock.authenticate.mockResolvedValue(auth(["compute:write"], { keySpendLimitNano: null }));
     vps.orderCatalog.mockResolvedValue({
       regions: [{ slug: "in-lab-1", name: "Lab", city: "Simulator", country: "IN", simulated: true, freeIps: 3, availablePlans: ["nano"], images: ["ubuntu-24.04"] }],
-      images: [{ slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", version: "24.04", minDiskGb: 10, defaultUser: "root" }],
+      images: [{ slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", os: "linux", version: "24.04", minDiskGb: 10, minRamMb: 0, defaultUser: "root" }],
       plans: [
         { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramMb: 1024, diskGb: 20, bandwidthGb: 1000, tagline: "Small sites", priceMonthlyCents: 400, hourlyNano: "5479453" },
         { slug: "xl", name: "XL", category: "DEDICATED", vcpu: 8, ramMb: 32768, diskGb: 320, bandwidthGb: 8000, tagline: "", priceMonthlyCents: null, hourlyNano: null },

@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { backupDue } from "@inrent/core";
+import { backupDue, planImageProblem, windowsLicenseAddonCents } from "@inrent/core";
 import { prisma, type Prisma } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
@@ -8,10 +8,10 @@ import { aad, encrypt } from "../secrets";
 import { settleInstance } from "./billing";
 import {
   ConflictError,
-  generatePassword,
   HOSTNAME,
   loadInstance,
   nodeCapacity,
+  passwordFor,
   UnavailableError,
   type ActorMeta,
   type InstanceRow,
@@ -119,7 +119,14 @@ export async function resetRootPassword(
         ? "Power the server on first: the password is changed inside the running system."
         : `The password cannot be reset while the server is ${row.status.toLowerCase()}.`,
     );
-  const rootPassword = generatePassword();
+  // Cloudbase-Init sets the Administrator password during Windows' first boot and would
+  // overwrite a reset made before it finished.
+  if (row.guestSetupStartedAt)
+    throw new ConflictError(
+      "Windows is still finishing its first-boot setup (about 5–10 minutes). Reset the password once the server shows as ready.",
+    );
+  // Windows: Administrator, with a password that meets Windows' complexity rule.
+  const rootPassword = passwordFor(row.image);
   const job = await prisma.$transaction(async (tx) => {
     const j = await tx.vpsJob.create({
       data: {
@@ -573,9 +580,16 @@ export async function resizeOptions(organizationId: string, id: string) {
   });
   return plans
     .filter((p) => p.slug !== row.plan?.slug)
+    // The image's minimums (Windows Server: 40 GB, 2 GB of memory) and, for Windows, a plan the
+    // licence is sold on.
+    .filter((p) => !planImageProblem(p, row.image, { customer: !row.staffTest }))
     .map((p) => {
+      // A Windows server keeps paying its licence add-on, at the new plan's rate.
+      const planCents = p.priceMonthlyCents! + windowsLicenseAddonCents(p, row.image, { staffTest: row.staffTest });
+      const planHourly =
+        p.priceHourlyCents === null ? null : p.priceHourlyCents + Math.ceil((planCents - p.priceMonthlyCents!) / 730);
       // A resize keeps backups as they are, so the server is billed the new plan plus any surcharge.
-      const eff = effectivePrice({ priceMonthlyCents: p.priceMonthlyCents!, priceHourlyCents: p.priceHourlyCents, backupsEnabled: row.backupsEnabled });
+      const eff = effectivePrice({ priceMonthlyCents: planCents, priceHourlyCents: planHourly, backupsEnabled: row.backupsEnabled });
       return {
         slug: p.slug,
         name: p.name,
@@ -583,11 +597,11 @@ export async function resizeOptions(organizationId: string, id: string) {
         ramMb: p.ramMb,
         diskGb: p.diskGb,
         bandwidthGb: p.bandwidthGb,
-        /** Plan price, without the backup surcharge. */
-        priceMonthlyCents: p.priceMonthlyCents!,
+        /** Plan price (Windows licence included), without the backup surcharge. */
+        priceMonthlyCents: planCents,
         /** What the server costs a month after resizing (backup surcharge included when backups are on). */
         effectiveMonthlyCents: eff.priceMonthlyCents,
-        priceHourlyCents: p.priceHourlyCents,
+        priceHourlyCents: planHourly,
         /** Hourly rate after resizing, backup surcharge included. */
         hourlyNano: hourlyNano(eff).toString(),
       };
@@ -640,7 +654,11 @@ export async function resizeInstance(
     throw new ValidationError("Resize stays within the same CPU type (shared or dedicated).");
   if (plan.diskGb < row.diskGb)
     throw new ValidationError(`Disks cannot shrink: choose a plan with at least ${row.diskGb} GB.`);
+  const unfit = planImageProblem(plan, row.image, { customer: !row.staffTest });
+  if (unfit) throw new ValidationError(unfit);
   if (!row.nodeId) throw new UnavailableError("The server is not assigned to a machine.");
+  // Windows: the licence add-on goes with the plan (fixed at order time, like the plan price).
+  const licenseCents = windowsLicenseAddonCents(plan, row.image, { staffTest: row.staffTest });
 
   const payload: ResizePayload = {
     to: {
@@ -650,8 +668,9 @@ export async function resizeInstance(
       ramMb: plan.ramMb,
       diskGb: plan.diskGb,
       bandwidthGb: plan.bandwidthGb,
-      priceMonthlyCents: plan.priceMonthlyCents,
-      priceHourlyCents: plan.priceHourlyCents,
+      priceMonthlyCents: plan.priceMonthlyCents + licenseCents,
+      priceHourlyCents:
+        plan.priceHourlyCents === null ? null : plan.priceHourlyCents + Math.ceil(licenseCents / 730),
     },
     from: { planId: row.planId, vcpu: row.vcpu, ramMb: row.ramMb, diskGb: row.diskGb },
   };

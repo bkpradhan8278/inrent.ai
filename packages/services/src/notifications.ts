@@ -118,7 +118,8 @@ async function emailNotification(input: NotifyInput, email: NotifyEmail) {
         actionUrl: notificationActionUrl(input, email),
         note: email.note ?? "You get this email because you are a member of this INRENT workspace.",
       },
-      { jobId: `email:notify-${key}-${person.id}` },
+      // BullMQ only accepts a custom id with a colon when it has exactly three parts ("a:b:c").
+      { jobId: `email:notify:${key}-${person.id}` },
     );
   }
 }

@@ -467,6 +467,8 @@ const VPS_IMAGES = [
   { slug: "debian-12", name: "Debian 12", family: "debian", version: "12", minDiskGb: 10 },
   { slug: "almalinux-9", name: "AlmaLinux 9", family: "almalinux", version: "9", minDiskGb: 10 },
   { slug: "rocky-9", name: "Rocky Linux 9", family: "rocky", version: "9", minDiskGb: 10 },
+  // Staff-only until INRENT holds a Microsoft SPLA licence (docs/cloud-vps.md, "Windows Server").
+  { slug: "windows-server-2022", name: "Windows Server 2022", family: "windows", version: "2022", minDiskGb: 40, minRamMb: 2048, defaultUser: "Administrator" },
 ] as const;
 
 // Launch catalogue, priced by the owner in paise (₹1 = 100). Prices can be changed later in
@@ -482,7 +484,7 @@ const VPS_PLANS = [
 
 async function seedVpsCatalog() {
   for (const [i, img] of VPS_IMAGES.entries()) {
-    await prisma.vpsImage.upsert({ where: { slug: img.slug }, create: { ...img, sortOrder: i }, update: {} });
+    await prisma.vpsImage.upsert({ where: { slug: img.slug }, create: { ...img, sortOrder: img.family === "windows" ? 100 : i }, update: {} });
   }
   for (const [i, p] of VPS_PLANS.entries()) {
     await prisma.vpsPlan.upsert({
@@ -523,7 +525,9 @@ async function seedVpsLab() {
     update: {},
   });
   for (const img of await prisma.vpsImage.findMany()) {
-    await prisma.vpsNodeImage.upsert({ where: { nodeId_imageId: { nodeId: node.id, imageId: img.id } }, create: { nodeId: node.id, imageId: img.id, templateRef: "simulated" }, update: {} });
+    // A simulated Windows template is an evaluation build, like the real one: staff test servers only.
+    const license = img.family === "windows" ? "EVALUATION" : "NONE";
+    await prisma.vpsNodeImage.upsert({ where: { nodeId_imageId: { nodeId: node.id, imageId: img.id } }, create: { nodeId: node.id, imageId: img.id, templateRef: "simulated", license }, update: {} });
   }
   await prisma.vpsIpAddress.createMany({
     data: Array.from({ length: 64 }, (_, i) => ({ regionId: region.id, address: `203.0.113.${i + 10}`, gateway: "203.0.113.1", prefixLen: 24 })),

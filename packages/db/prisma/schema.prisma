@@ -1357,13 +1357,28 @@ model VpsNode {
   @@index([regionId])
 }
 
+/// How the operating system in a template is licensed. Linux images need nothing (NONE).
+/// Windows Server: EVALUATION = built from Microsoft's evaluation media, licensed for internal
+/// testing only: staff test servers, never customers. LICENSED = covered by INRENT's SPLA licence;
+/// customers see it only when "vps.windows.customer_enabled" is on. A Windows mapping left at NONE
+/// is treated as EVALUATION.
+enum VpsImageLicense {
+  NONE
+  EVALUATION
+  LICENSED
+}
+
 model VpsImage {
   id          String   @id @default(uuid()) @db.Uuid
   slug        String   @unique
   name        String
+  /// "windows" for Windows Server images (RDP, Administrator, Screen console only); otherwise the
+  /// Linux distribution family.
   family      String
   version     String
   minDiskGb   Int      @default(10)
+  /// Smallest plan memory the image runs on (Windows Server: 2048). 0 = no minimum.
+  minRamMb    Int      @default(0)
   defaultUser String   @default("root")
   enabled     Boolean  @default(true)
   sortOrder   Int      @default(0)
@@ -1375,90 +1390,103 @@ model VpsImage {
 
 /// Which template on which node provides an image. Proxmox: templateRef is the template VMID.
 model VpsNodeImage {
-  nodeId      String   @db.Uuid
-  node        VpsNode  @relation(fields: [nodeId], references: [id], onDelete: Cascade)
-  imageId     String   @db.Uuid
-  image       VpsImage @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  nodeId      String          @db.Uuid
+  node        VpsNode         @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  imageId     String          @db.Uuid
+  image       VpsImage        @relation(fields: [imageId], references: [id], onDelete: Cascade)
   templateRef String
+  /// The licence of the OS in this template (see VpsImageLicense). Never shown to customers.
+  license     VpsImageLicense @default(NONE)
 
   @@id([nodeId, imageId])
   @@index([imageId])
 }
 
 model VpsPlan {
-  id                String      @id @default(uuid()) @db.Uuid
-  slug              String      @unique
-  name              String
-  category          VpsCategory @default(SHARED)
-  vcpu              Int
-  ramMb             Int
-  diskGb            Int
-  bandwidthGb       Int
+  id                         String      @id @default(uuid()) @db.Uuid
+  slug                       String      @unique
+  name                       String
+  category                   VpsCategory @default(SHARED)
+  vcpu                       Int
+  ramMb                      Int
+  diskGb                     Int
+  bandwidthGb                Int
   // Prices are in minor units of the account currency (paise; ₹1 = 100). Null = not priced yet;
   // the plan is shown as unavailable and cannot be ordered.
-  priceMonthlyCents Int?
+  priceMonthlyCents          Int?
   // Hourly rate in paise. Null = monthly / 730. Either way a month never costs more than the monthly price.
-  priceHourlyCents  Int?
-  tagline           String      @default("")
-  active            Boolean     @default(true)
-  sortOrder         Int         @default(0)
+  priceHourlyCents           Int?
+  tagline                    String      @default("")
+  active                     Boolean     @default(true)
+  sortOrder                  Int         @default(0)
   // Per-server limits the hypervisor enforces (Proxmox: iops_rd/iops_wr/mbps_rd/mbps_wr on the
   // disk, rate= on the NIC). Null = unlimited (for the network: the node's own rate, if it has one).
   // Applied when a server is built, reinstalled or resized.
-  diskReadIops      Int?
-  diskWriteIops     Int?
-  diskReadMBps      Int?
-  diskWriteMBps     Int?
-  netRateMbps       Int?
-  createdAt         DateTime    @default(now())
-  updatedAt         DateTime    @updatedAt
+  diskReadIops               Int?
+  diskWriteIops              Int?
+  diskReadMBps               Int?
+  diskWriteMBps              Int?
+  netRateMbps                Int?
+  // Monthly Windows Server licence add-on in paise (SPLA), charged on top of the plan for a
+  // Windows server. Null = Windows is not sold on this plan: customers cannot order Windows on it
+  // even when Windows is open to customers. Staff test servers are free either way.
+  windowsLicenseMonthlyCents Int?
+  createdAt                  DateTime    @default(now())
+  updatedAt                  DateTime    @updatedAt
 
   instances VpsInstance[]
 }
 
 model VpsInstance {
-  id                String            @id @default(uuid()) @db.Uuid
-  organizationId    String            @db.Uuid
-  organization      Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  createdById       String?
-  nodeId            String?           @db.Uuid
-  node              VpsNode?          @relation(fields: [nodeId], references: [id])
-  regionId          String            @db.Uuid
-  region            VpsRegion         @relation(fields: [regionId], references: [id])
-  planId            String?           @db.Uuid
-  plan              VpsPlan?          @relation(fields: [planId], references: [id])
-  imageId           String            @db.Uuid
-  image             VpsImage          @relation(fields: [imageId], references: [id])
-  name              String
-  hostname          String
-  status            VpsInstanceStatus @default(PROVISIONING)
-  category          VpsCategory       @default(SHARED)
-  vcpu              Int
-  ramMb             Int
-  diskGb            Int
-  bandwidthGb       Int
+  id                  String            @id @default(uuid()) @db.Uuid
+  organizationId      String            @db.Uuid
+  organization        Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdById         String?
+  nodeId              String?           @db.Uuid
+  node                VpsNode?          @relation(fields: [nodeId], references: [id])
+  regionId            String            @db.Uuid
+  region              VpsRegion         @relation(fields: [regionId], references: [id])
+  planId              String?           @db.Uuid
+  plan                VpsPlan?          @relation(fields: [planId], references: [id])
+  imageId             String            @db.Uuid
+  image               VpsImage          @relation(fields: [imageId], references: [id])
+  name                String
+  hostname            String
+  status              VpsInstanceStatus @default(PROVISIONING)
+  category            VpsCategory       @default(SHARED)
+  vcpu                Int
+  ramMb               Int
+  diskGb              Int
+  bandwidthGb         Int
   // Hypervisor handle (Proxmox VMID). Written before any later step so a retried job never makes a second VM.
-  driverRef         String?
-  firewallEnabled   Boolean           @default(true)
+  driverRef           String?
+  // A free acceptance-test server created by INRENT staff (Admin -> Cloud VPS -> Create test
+  // server). Only these may run evaluation-licensed images (Windows Server evaluation).
+  staffTest           Boolean           @default(false)
+  // Windows first boot (specialize + Cloudbase-Init) still running: set when the VM starts, cleared
+  // when the guest reports setup finished (or after a timeout, with guestSetupNote saying so).
+  guestSetupStartedAt DateTime?
+  guestSetupNote      String?
+  firewallEnabled     Boolean           @default(true)
   // Automated daily backups (7 kept). Adds BACKUP_SURCHARGE_PCT to the monthly price while on.
-  backupsEnabled    Boolean           @default(false)
+  backupsEnabled      Boolean           @default(false)
   // When backups were last turned off. Automatic backups still kept are deleted 7 days later,
   // unless backups are turned on again (which clears this).
-  backupsDisabledAt DateTime?
-  suspendedReason   String?
+  backupsDisabledAt   DateTime?
+  suspendedReason     String?
   // When the current suspension started (or, for a wallet suspension, when it became one). Servers
   // suspended for billing are deleted "vps.suspended_delete_days" after this. Null when not suspended.
-  suspendedAt       DateTime?
-  lastError         String?
+  suspendedAt         DateTime?
+  lastError           String?
   // Prices fixed at order time, in paise: hourly rate (null = monthly / 730), capped at the monthly
   // price per calendar month.
-  priceMonthlyCents Int
-  priceHourlyCents  Int?
+  priceMonthlyCents   Int
+  priceHourlyCents    Int?
   // Billing cursor: every hour before this instant has been charged to the wallet.
-  billedThrough     DateTime          @default(now())
-  createdAt         DateTime          @default(now())
-  updatedAt         DateTime          @updatedAt
-  deletedAt         DateTime?
+  billedThrough       DateTime          @default(now())
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  deletedAt           DateTime?
 
   ips       VpsIpAddress[]
   sshKeys   VpsInstanceSshKey[]

@@ -60,6 +60,7 @@ import { TimeAgo } from "@/components/ui/time-ago";
 import { hrefFor } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
 import { BackupsPanel, FirewallPanel, RenameField, ResizePanel } from "./manage-panels";
+import { WindowsConnect } from "./windows-connect";
 import {
   deleteServerAction,
   jobStatusAction,
@@ -103,7 +104,7 @@ export function ServerDetail({
   initial: State;
   activity: Activity[];
   canWrite: boolean;
-  images: Array<{ slug: string; name: string; minDiskGb: number }>;
+  images: Array<{ slug: string; name: string; minDiskGb: number; minRamMb: number; os: "linux" | "windows" }>;
   sshKeys: Array<{ id: string; name: string }>;
   spentThisMonthNano: string;
   firewall: React.ComponentProps<typeof FirewallPanel>["initial"];
@@ -123,9 +124,18 @@ export function ServerDetail({
     image: initial.server.image.slug,
     keys: [] as string[],
   });
-  const [password, setPassword] = React.useState<string | null>(null);
+  const [password, setPassword] = React.useState<{ value: string; user: string } | null>(null);
   const [confirmReset, setConfirmReset] = React.useState(false);
   const s = state.server;
+  const windows = s.image.os === "windows";
+  const loginUser = s.image.defaultUser;
+  const settingUp = Boolean(s.setup);
+  // Reinstall: images that fit this server's size. A customer's server keeps its OS family (a
+  // Windows licence is priced per server); staff test servers may switch.
+  const reinstallImages = images.filter(
+    (i) => i.minDiskGb <= s.diskGb && i.minRamMb <= s.ramMb && (s.staffTest || i.os === s.image.os),
+  );
+  const reinstallWindows = images.find((i) => i.slug === reinstall.image)?.os === "windows";
   const deletionAt = scheduledDeletionAt(s, suspendedDeleteDays);
   const busy =
     Boolean(s.pendingJob) ||
@@ -152,9 +162,9 @@ export function ServerDetail({
 
   // Poll quickly while a job runs, and slowly otherwise so the charts stay live.
   React.useEffect(() => {
-    const t = setInterval(() => void refresh(), busy ? 2500 : 30_000);
+    const t = setInterval(() => void refresh(), busy ? 2500 : settingUp ? 5000 : 30_000);
     return () => clearInterval(t);
-  }, [busy, refresh]);
+  }, [busy, settingUp, refresh]);
 
   // When a job finishes, pull the activity list again.
   const wasBusy = React.useRef(busy);
@@ -320,9 +330,31 @@ export function ServerDetail({
       ) : null}
       {s.status === "PROVISIONING" ? (
         <div className="mb-6 flex items-center gap-2 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
-          <Loader2 className="size-4 animate-spin" /> Creating the server. This usually takes under
-          a minute; billing starts once it is running.
+          <Loader2 className="size-4 animate-spin" />{" "}
+          {windows
+            ? "Creating the server. Windows then needs about 5–10 minutes to finish its first-boot setup."
+            : "Creating the server. This usually takes under a minute; billing starts once it is running."}
         </div>
+      ) : null}
+      {settingUp && s.status === "RUNNING" ? (
+        <div role="status" className="mb-6 flex items-start gap-2 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
+          <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" />
+          <span>
+            <strong className="font-semibold">Windows is finishing setup (about 5–10 minutes).</strong> It applies the network, extends the disk, sets the
+            Administrator password and restarts once. Remote Desktop and password resets work once this is done; you can watch it in the Screen console.
+          </span>
+        </div>
+      ) : null}
+      {!settingUp && s.setupNote && s.status === "RUNNING" ? (
+        <div role="status" className="mb-6 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
+          {s.setupNote}
+        </div>
+      ) : null}
+      {windows && s.staffTest ? (
+        <p role="status" className="mb-6 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
+          If this server was built from the Windows Server evaluation template, it is for INRENT&apos;s internal testing only (Microsoft evaluation
+          licence, 180 days from first boot; it shuts down about hourly after that). Delete this server when you are done.
+        </p>
       ) : null}
 
       <Tabs defaultValue="overview">
@@ -481,7 +513,11 @@ export function ServerDetail({
 
               <Section
                 title="Connect"
-                description="Log in over SSH with your key or the root password. Lost the password? Reset it in the danger zone."
+                description={
+                  windows
+                    ? `Log in with Remote Desktop as ${loginUser} with the password shown when the server was created. Lost it? Reset it in the danger zone.`
+                    : "Log in over SSH with your key or the root password. Lost the password? Reset it in the danger zone."
+                }
                 actions={
                   canWrite && s.status === "RUNNING" ? (
                     <Button asChild size="sm" variant="secondary">
@@ -492,18 +528,22 @@ export function ServerDetail({
                   ) : null
                 }
               >
-                {sshCmd ? (
+                {windows ? (
+                  <WindowsConnect name={s.name} address={s.ipv4} username={loginUser} settingUp={settingUp} />
+                ) : sshCmd ? (
                   <PlainCode code={sshCmd} />
                 ) : (
                   <p className="text-sm text-fg-muted">
                     The address appears once the server is created.
                   </p>
                 )}
-                <p className="mt-3 flex items-start gap-1.5 text-[12.5px] text-fg-subtle">
-                  <Terminal className="mt-0.5 size-3.5 shrink-0" />
-                  No SSH? The browser console works even when the network inside the server is
-                  broken. The default firewall allows SSH (22), HTTP (80), HTTPS (443) and ping.
-                </p>
+                {windows ? null : (
+                  <p className="mt-3 flex items-start gap-1.5 text-[12.5px] text-fg-subtle">
+                    <Terminal className="mt-0.5 size-3.5 shrink-0" />
+                    No SSH? The browser console works even when the network inside the server is
+                    broken. The default firewall allows SSH (22), HTTP (80), HTTPS (443) and ping.
+                  </p>
+                )}
               </Section>
 
               <Section
@@ -623,15 +663,17 @@ export function ServerDetail({
                       <Button
                         variant="secondary"
                         size="sm"
-                        disabled={pending || busy || s.status !== "RUNNING"}
+                        disabled={pending || busy || settingUp || s.status !== "RUNNING"}
                         onClick={() => setConfirmReset(true)}
                       >
-                        <KeyRound /> Reset root password
+                        <KeyRound /> Reset {loginUser === "root" ? "root" : loginUser} password
                       </Button>
                       <p className="mt-1.5 text-[12px] text-fg-subtle">
-                        {s.status === "RUNNING"
-                          ? "Sets a new root password inside the server. Files and settings stay as they are."
-                          : "Power the server on to reset its root password."}
+                        {settingUp
+                          ? "Available once Windows has finished its first-boot setup."
+                          : s.status === "RUNNING"
+                            ? `Sets a new ${loginUser} password inside the server. Files and settings stay as they are.`
+                            : `Power the server on to reset its ${loginUser} password.`}
                       </p>
                     </div>
                     <div>
@@ -694,6 +736,8 @@ export function ServerDetail({
       <ResetPassword
         id={s.id}
         name={s.name}
+        user={loginUser}
+        windows={windows}
         open={confirmReset}
         onOpenChange={setConfirmReset}
         onQueued={() => void refresh()}
@@ -704,8 +748,9 @@ export function ServerDetail({
           <DialogHeader>
             <DialogTitle>Reinstall {s.name}</DialogTitle>
             <DialogDescription>
-              Everything on the disk is erased and a fresh image is installed. A new root password
-              is generated.
+              Everything on the disk is erased and a fresh image is installed. A new password is
+              generated (root on Linux, Administrator on Windows).{" "}
+              {s.staffTest ? null : "The server keeps its operating system family: Linux stays Linux, Windows stays Windows."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
@@ -716,16 +761,20 @@ export function ServerDetail({
                 value={reinstall.image}
                 onChange={(e) => setReinstall((r) => ({ ...r, image: e.target.value }))}
               >
-                {images
-                  .filter((i) => i.minDiskGb <= s.diskGb)
-                  .map((i) => (
-                    <option key={i.slug} value={i.slug}>
-                      {i.name}
-                    </option>
-                  ))}
+                {reinstallImages.map((i) => (
+                  <option key={i.slug} value={i.slug}>
+                    {i.name}
+                  </option>
+                ))}
               </NativeSelect>
             </div>
-            {sshKeys.length ? (
+            {reinstallWindows ? (
+              <p className="text-[12.5px] text-fg-muted">
+                Windows: log in as Administrator with the new password over Remote Desktop. SSH keys do not apply. The first boot takes about 5–10
+                minutes.
+                {s.staffTest ? " If this template is an evaluation build, use the server for internal testing only and delete it when you are done." : ""}
+              </p>
+            ) : sshKeys.length ? (
               <fieldset className="grid gap-1.5">
                 <legend className="mb-1 text-[13px] font-medium text-fg">SSH keys</legend>
                 {sshKeys.map((k) => (
@@ -761,13 +810,13 @@ export function ServerDetail({
                   () =>
                     reinstallServerAction(s.id, {
                       image: reinstall.image,
-                      sshKeyIds: reinstall.keys,
+                      sshKeyIds: reinstallWindows ? [] : reinstall.keys,
                     }),
                   { success: "Reinstalling" },
                 );
                 if (r) {
                   setReinstallOpen(false);
-                  setPassword(r.rootPassword);
+                  setPassword({ value: r.rootPassword, user: reinstallWindows ? "Administrator" : "root" });
                   void refresh();
                 }
               }}
@@ -781,11 +830,11 @@ export function ServerDetail({
       <Dialog open={Boolean(password)} onOpenChange={(o) => !o && setPassword(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>New root password</DialogTitle>
+            <DialogTitle>New {password?.user ?? "root"} password</DialogTitle>
             <DialogDescription>Shown once. INRENT does not keep a readable copy.</DialogDescription>
           </DialogHeader>
           {password ? (
-            <SecretReveal secret={password} label="Root password" hashedOnly={false} />
+            <SecretReveal secret={password.value} label={`${password.user} password`} hashedOnly={false} />
           ) : null}
           <DialogFooter>
             <Button onClick={() => setPassword(null)}>Done</Button>
@@ -817,12 +866,17 @@ type ResetStep =
 function ResetPassword({
   id,
   name,
+  user,
+  windows,
   open,
   onOpenChange,
   onQueued,
 }: {
   id: string;
   name: string;
+  /** The login: root on Linux, Administrator on Windows. */
+  user: string;
+  windows: boolean;
   open: boolean;
   onOpenChange: (o: boolean) => void;
   onQueued: () => void;
@@ -886,11 +940,15 @@ function ResetPassword({
         {flow.step === "confirm" ? (
           <>
             <DialogHeader>
-              <DialogTitle>Reset the root password of {name}?</DialogTitle>
+              <DialogTitle>
+                Reset the {user} password of {name}?
+              </DialogTitle>
               <DialogDescription>
-                INRENT sets a new random password for <code className="font-mono">root</code>{" "}
-                inside the running server. The old password stops working. SSH keys, files and
-                running programs are not touched.
+                INRENT sets a new random password for <code className="font-mono">{user}</code>{" "}
+                inside the running server (through its guest agent). The old password stops working.{" "}
+                {windows
+                  ? "Files, programs and open Remote Desktop sessions are not touched; sign in again with the new password."
+                  : "SSH keys, files and running programs are not touched."}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
@@ -935,7 +993,7 @@ function ResetPassword({
                   If it does not work in a few minutes, check the activity list on this page; until
                   then the old password still works.
                 </p>
-                <SecretReveal secret={flow.password} label="Root password" hashedOnly={false} />
+                <SecretReveal secret={flow.password} label={`${user} password`} hashedOnly={false} />
                 <DialogFooter>
                   <Button onClick={() => close(false)}>I&apos;ve saved it</Button>
                 </DialogFooter>
@@ -950,13 +1008,13 @@ function ResetPassword({
           <>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
-                <CheckCircle2 className="size-5 text-success" /> New root password
+                <CheckCircle2 className="size-5 text-success" /> New {user} password
               </DialogTitle>
               <DialogDescription>
                 It works now. Shown once: INRENT does not keep a readable copy.
               </DialogDescription>
             </DialogHeader>
-            <SecretReveal secret={flow.password} label="Root password" hashedOnly={false} />
+            <SecretReveal secret={flow.password} label={`${user} password`} hashedOnly={false} />
             <DialogFooter>
               <Button onClick={() => close(false)}>I&apos;ve saved it</Button>
             </DialogFooter>
@@ -965,7 +1023,7 @@ function ResetPassword({
           <>
             <DialogHeader>
               <DialogTitle>The password was not changed</DialogTitle>
-              <DialogDescription>The old root password still works.</DialogDescription>
+              <DialogDescription>The old {user} password still works.</DialogDescription>
             </DialogHeader>
             <p
               role="alert"

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { NotFoundError } from "@inrent/services";
+import { isPlatformAdminWith, NotFoundError } from "@inrent/services";
 import {
   BACKUP_SURCHARGE_PCT,
   getFirewall,
@@ -31,7 +31,9 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
     instanceMetrics(id, "1h"),
     instanceActivity(ws.org.id, id),
     listSshKeys(ws.org.id),
-    orderCatalog(),
+    // A staff test server may also be reinstalled with staff-only images (Windows evaluation).
+    // Only to staff: other members of the organization see the customer catalog.
+    orderCatalog({ staffTest: row.staffTest && (await isPlatformAdminWith(ws.user.id, "compute:write")) }),
     prisma.spendCounter.findUnique({
       where: {
         scope_scopeId_period: {
@@ -52,7 +54,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
       initial={{ server, metrics }}
       activity={activity}
       canWrite={ws.can("compute:write")}
-      images={catalog.images.map((i) => ({ slug: i.slug, name: i.name, minDiskGb: i.minDiskGb }))}
+      images={catalog.images.map((i) => ({ slug: i.slug, name: i.name, minDiskGb: i.minDiskGb, minRamMb: i.minRamMb, os: i.os }))}
       sshKeys={keys.map((k) => ({ id: k.id, name: k.name }))}
       spentThisMonthNano={(spent?.spentNano ?? 0n).toString()}
       firewall={{

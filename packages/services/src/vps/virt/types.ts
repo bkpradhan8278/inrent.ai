@@ -13,7 +13,7 @@
  *
  * Another hypervisor (libvirt, OpenStack) means implementing this interface.
  */
-import type { VpsPlanLimits } from "@inrent/core";
+import type { VpsGuestOs, VpsPlanLimits } from "@inrent/core";
 import type { VpsDriver } from "@inrent/db";
 
 export interface NodeRecord {
@@ -68,6 +68,14 @@ export interface VmSpec {
   templateRef: string;
   ip: { address: string; prefixLen: number; gateway: string | null } | null;
   sshKeys: string[];
+  /**
+   * The guest OS. "windows": the template runs Cloudbase-Init (citype configdrive2), the user is
+   * Administrator, SSH keys do not apply and the hypervisor stores the password in plain text
+   * until forgetCloudInitPassword. Omitted means "linux".
+   */
+  os?: VpsGuestOs;
+  /** The login the password is for: "root" on Linux, "Administrator" on Windows. Default "root". */
+  user?: string;
   rootPassword: string;
   /**
    * The plan's disk and network limits. Null fields mean unlimited (the network falls back to the
@@ -252,6 +260,20 @@ export interface VirtDriver {
    * agent in the image; without it this fails with a non-retryable DriverError.
    */
   setPassword(ref: string, user: string, password: string): Promise<void>;
+  /**
+   * Windows first boot: "complete" once the guest agent answers and Cloudbase-Init wrote INRENT's
+   * marker (C:\ProgramData\INRENT\setup-complete.txt, from the template's
+   * LocalScripts\90-inrent-ready.ps1), "pending" before that or when the agent does not answer
+   * yet. `since` is when the setup started (the simulator uses it to pretend).
+   */
+  guestSetupState(ref: string, since: Date): Promise<"pending" | "complete">;
+  /**
+   * Removes the cloud-init password from the hypervisor's VM configuration once the guest has
+   * applied it. Proxmox keeps a Windows cloud-init password in plain text (Cloudbase-Init cannot
+   * use a hash); the next start writes a cloud-init drive without it. Doing nothing is fine for a
+   * VM that no longer exists.
+   */
+  forgetCloudInitPassword(ref: string): Promise<void>;
 }
 
 export class DriverError extends Error {

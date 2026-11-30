@@ -29,6 +29,12 @@ export async function requireAdminPermission(userId: string, permission: AdminPe
   return { userId, role: user.platformRole };
 }
 
+/** Non-throwing variant of requireAdminPermission: whether this user holds the platform permission. */
+export async function isPlatformAdminWith(userId: string, permission: AdminPermission): Promise<boolean> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { platformRole: true, deletedAt: true } });
+  return !!user && !user.deletedAt && platformRoleCan(user.platformRole, permission);
+}
+
 /** Ensures a project belongs to the organization (prevents cross-org project references). */
 export async function requireProjectInOrg(projectId: string, organizationId: string) {
   const project = await prisma.project.findFirst({ where: { id: projectId, organizationId, deletedAt: null } });

@@ -1,9 +1,18 @@
 import { randomBytes } from "node:crypto";
-import { formatMoney } from "@inrent/core";
-import type { Prisma } from "@inrent/db";
+import {
+  defaultFirewallRules,
+  effectiveLicense,
+  formatMoney,
+  guestOsOf,
+  isWindowsImage,
+  planImageProblem,
+  remoteAccessRule,
+  windowsLicenseAddonCents,
+} from "@inrent/core";
+import type { Prisma, VpsImageLicense } from "@inrent/db";
 import { prisma, type TransactionClient, type VpsInstanceStatus } from "@inrent/db";
 import { recordAudit } from "../audit";
-import { requireOrgPermission } from "../authz";
+import { isPlatformAdminWith, requireOrgPermission } from "../authz";
 import { getBalance } from "../billing";
 import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
@@ -12,6 +21,7 @@ import { busyVpsJobWhere } from "./lanes";
 import { assertCanCreateServer } from "./limits";
 import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
 import { settleInstance } from "./billing";
+import { generateWindowsPassword, getWindowsCustomerEnabled, templateAllowed } from "./windows";
 
 /**
  * Cloud VPS lifecycle from the control plane's side. Nothing here talks to a hypervisor: it
@@ -70,12 +80,24 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     bandwidthGb: row.bandwidthGb,
     ipv4: row.ips[0]?.address ?? null,
     region: { slug: row.region.slug, name: row.region.name, city: row.region.city },
+    // Licence-safe: never the template's licence mode or its hypervisor reference.
     image: {
       slug: row.image.slug,
       name: row.image.name,
       family: row.image.family,
+      os: guestOsOf(row.image),
       defaultUser: row.image.defaultUser,
     },
+    /**
+     * Windows first boot still running (null otherwise): the page says "Windows is finishing
+     * setup" until it is done. `setupNote` explains a setup INRENT could not confirm.
+     */
+    setup: row.guestSetupStartedAt
+      ? { pending: true as const, startedAt: row.guestSetupStartedAt.toISOString() }
+      : null,
+    setupNote: row.guestSetupNote,
+    /** A free staff acceptance-test server. */
+    staffTest: row.staffTest,
     plan: row.plan ? { slug: row.plan.slug, name: row.plan.name } : null,
     firewallEnabled: row.firewallEnabled,
     /** Plan price fixed at order time, without the backup surcharge. */
@@ -215,9 +237,17 @@ function fits(n: NodeCapacity, need: Need): boolean {
   );
 }
 
-/** What can be ordered: enabled regions (with live availability), images and priced plans. */
-export async function orderCatalog() {
-  const [regions, images, plans, capacity, freeIps, mappings] = await Promise.all([
+/**
+ * What can be ordered: enabled regions (with live availability), images and priced plans.
+ *
+ * Customers (the default) only see images some node can build for them: never a Windows image
+ * through an EVALUATION template, and a LICENSED one only while Windows is open to customers
+ * (windows.ts). `staffTest` is the staff view (test servers, and the reinstall list of one).
+ */
+export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
+  const staffTest = Boolean(opts.staffTest);
+  const windowsCustomerEnabled = staffTest ? false : await getWindowsCustomerEnabled();
+  const [regions, allImages, plans, capacity, freeIps, mappings] = await Promise.all([
     prisma.vpsRegion.findMany({
       where: { enabled: true },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
@@ -236,11 +266,18 @@ export async function orderCatalog() {
       where: { status: "FREE", version: 4 },
       _count: true,
     }),
-    prisma.vpsNodeImage.findMany({ select: { nodeId: true, imageId: true } }),
+    prisma.vpsNodeImage.findMany({ select: { nodeId: true, imageId: true, license: true } }),
   ]);
+  const imageById = new Map(allImages.map((i) => [i.id, i]));
   const imagesByNode = new Map<string, Set<string>>();
-  for (const m of mappings)
+  for (const m of mappings) {
+    const img = imageById.get(m.imageId);
+    if (!img || !templateAllowed(img, m.license, { staffTest, windowsCustomerEnabled })) continue;
     imagesByNode.set(m.nodeId, (imagesByNode.get(m.nodeId) ?? new Set()).add(m.imageId));
+  }
+  // A Windows image nobody may build here is not shown at all; Linux images stay listed as before.
+  const usable = new Set([...imagesByNode.values()].flatMap((set) => [...set]));
+  const images = allImages.filter((i) => !isWindowsImage(i) || usable.has(i.id));
   return {
     regions: regions.map((r) => {
       const nodes = capacity.filter((n) => n.regionId === r.id);
@@ -279,8 +316,10 @@ export async function orderCatalog() {
       slug: i.slug,
       name: i.name,
       family: i.family,
+      os: guestOsOf(i),
       version: i.version,
       minDiskGb: i.minDiskGb,
+      minRamMb: i.minRamMb,
       defaultUser: i.defaultUser,
     })),
     plans: plans.map((p) => ({
@@ -294,6 +333,8 @@ export async function orderCatalog() {
       tagline: p.tagline,
       priceMonthlyCents: p.priceMonthlyCents,
       priceHourlyCents: p.priceHourlyCents,
+      /** Windows licence add-on per month in paise; null = Windows is not sold on this plan. */
+      windowsLicenseMonthlyCents: p.windowsLicenseMonthlyCents,
       hourlyNano: p.priceMonthlyCents === null ? null : hourlyNano({ priceMonthlyCents: p.priceMonthlyCents, priceHourlyCents: p.priceHourlyCents }).toString(),
     })),
   };
@@ -301,13 +342,26 @@ export async function orderCatalog() {
 
 export type OrderCatalog = Awaited<ReturnType<typeof orderCatalog>>;
 
-async function place(tx: TransactionClient, need: Need & { regionId: string; imageId: string }) {
+async function place(
+  tx: TransactionClient,
+  need: Need & {
+    regionId: string;
+    imageId: string;
+    /** Which of the image's templates this order may use (the licence gate). */
+    allowed: (license: VpsImageLicense) => boolean;
+  },
+) {
   // Lock the region's nodes so two concurrent orders cannot both take the last slot.
   await tx.$queryRaw`SELECT id FROM "VpsNode" WHERE "regionId" = ${need.regionId}::uuid FOR UPDATE`;
   const withImage = new Set(
     (
-      await tx.vpsNodeImage.findMany({ where: { imageId: need.imageId }, select: { nodeId: true } })
-    ).map((r) => r.nodeId),
+      await tx.vpsNodeImage.findMany({
+        where: { imageId: need.imageId },
+        select: { nodeId: true, license: true },
+      })
+    )
+      .filter((r) => need.allowed(r.license))
+      .map((r) => r.nodeId),
   );
   const candidates = (await nodeCapacity(tx, need.regionId)).filter(
     (n) => withImage.has(n.id) && fits(n, need),
@@ -339,12 +393,24 @@ export function generatePassword(): string {
   return Array.from(randomBytes(20), (b) => alphabet[b % alphabet.length]).join("");
 }
 
-const DEFAULT_FIREWALL: Array<[string, string, string]> = [
-  ["tcp", "22", "SSH"],
-  ["tcp", "80", "HTTP"],
-  ["tcp", "443", "HTTPS"],
-  ["icmp", "", "Ping"],
-];
+/** The password a new server's login gets: Windows needs its complexity rule met. */
+export function passwordFor(image: { family: string }): string {
+  return isWindowsImage(image) ? generateWindowsPassword() : generatePassword();
+}
+
+/**
+ * Whether a customer (not staff test) server may use this Windows image at all: Windows open to
+ * customers and a LICENSED template mapped somewhere. Linux: always.
+ */
+async function customerMayOrder(image: { id: string; family: string }): Promise<boolean> {
+  if (!isWindowsImage(image)) return true;
+  if (!(await getWindowsCustomerEnabled())) return false;
+  const mappings = await prisma.vpsNodeImage.findMany({
+    where: { imageId: image.id },
+    select: { license: true },
+  });
+  return mappings.some((m) => effectiveLicense(image, m.license) === "LICENSED");
+}
 
 export async function createInstance(
   userId: string,
@@ -383,15 +449,31 @@ export async function createInstance(
     prisma.vpsImage.findFirst({ where: { slug: input.image, enabled: true } }),
     prisma.vpsPlan.findFirst({ where: { slug: input.plan, active: true } }),
   ]);
+  const staffTest = Boolean(opts.staffTest);
   if (!region) throw new ValidationError(`Unknown region "${input.region}".`);
-  if (!image) throw new ValidationError(`Unknown image "${input.image}".`);
+  // A Windows image a customer may not order looks exactly like one that does not exist: its
+  // evaluation template is for INRENT's own testing only (windows.ts).
+  if (!image || (!staffTest && !(await customerMayOrder(image))))
+    throw new ValidationError(`Unknown image "${input.image}".`);
   if (!plan) throw new ValidationError(`Unknown plan "${input.plan}".`);
-  if (plan.priceMonthlyCents === null && !opts.staffTest)
+  if (plan.priceMonthlyCents === null && !staffTest)
     throw new UnavailableError(`${plan.name} is not on sale yet.`);
-  const priceMonthlyCents = opts.staffTest ? 0 : plan.priceMonthlyCents!;
-  const priceHourlyCents = opts.staffTest ? 0 : plan.priceHourlyCents;
-  if (plan.diskGb < image.minDiskGb)
-    throw new ValidationError(`${image.name} needs at least ${image.minDiskGb} GB of disk.`);
+  const unfit = planImageProblem(plan, image, { customer: !staffTest });
+  if (unfit) throw new ValidationError(unfit);
+  const os = guestOsOf(image);
+  // Windows: the plan's SPLA licence add-on is part of the price (0 for staff test servers).
+  const licenseCents = windowsLicenseAddonCents(plan, image, { staffTest });
+  const priceMonthlyCents = staffTest ? 0 : plan.priceMonthlyCents! + licenseCents;
+  const priceHourlyCents = staffTest
+    ? 0
+    : plan.priceHourlyCents === null
+      ? null
+      : plan.priceHourlyCents + Math.ceil(licenseCents / 730);
+  if (os === "windows" && input.sshKeyIds?.length)
+    throw new ValidationError(
+      "SSH keys do not apply to Windows servers: you log in as Administrator with the password shown once, over Remote Desktop.",
+    );
+  const windowsCustomerEnabled = staffTest ? false : await getWindowsCustomerEnabled();
 
   // One wallet: the server is paid from the same balance as the AI API.
   const deposit = orderDepositNano({ priceMonthlyCents, priceHourlyCents });
@@ -414,7 +496,7 @@ export async function createInstance(
   if (keys.length !== keyIds.length)
     throw new ValidationError("One of the selected SSH keys does not belong to this organization.");
 
-  const rootPassword = generatePassword();
+  const rootPassword = passwordFor(image);
 
   const id = await prisma.$transaction(async (tx) => {
     // Serialize orders per organization so the server limits and unique names hold under concurrency.
@@ -434,6 +516,7 @@ export async function createInstance(
       ramMb: plan.ramMb,
       diskGb: plan.diskGb,
       dedicated,
+      allowed: (license) => templateAllowed(image, license, { staffTest, windowsCustomerEnabled }),
     });
 
     const [ip] = await tx.$queryRaw<Array<{ id: string }>>`
@@ -462,9 +545,10 @@ export async function createInstance(
         bandwidthGb: plan.bandwidthGb,
         priceMonthlyCents,
         priceHourlyCents,
+        staffTest,
         sshKeys: { create: keys.map((k) => ({ sshKeyId: k.id })) },
         firewall: {
-          create: DEFAULT_FIREWALL.map(([protocol, portRange, note], position) => ({
+          create: defaultFirewallRules(os).map(([protocol, portRange, note], position) => ({
             protocol,
             portRange,
             note,
@@ -499,7 +583,7 @@ export async function createInstance(
           plan: plan.slug,
           region: region.slug,
           image: image.slug,
-          staffTest: Boolean(opts.staffTest),
+          staffTest,
         },
         ...meta,
       },
@@ -588,17 +672,44 @@ export async function reinstallInstance(
     throw new ConflictError(`A server that is ${row.status.toLowerCase()} cannot be reinstalled.`);
   }
   const image = await prisma.vpsImage.findFirst({ where: { slug: input.image, enabled: true } });
-  if (!image) throw new ValidationError(`Unknown image "${input.image}".`);
-  if (row.diskGb < image.minDiskGb)
-    throw new ValidationError(`${image.name} needs at least ${image.minDiskGb} GB of disk.`);
-  const mapped = row.nodeId
-    ? await prisma.vpsNodeImage.findUnique({
-        where: { nodeId_imageId: { nodeId: row.nodeId, imageId: image.id } },
-      })
-    : null;
+  const mapped =
+    image && row.nodeId
+      ? await prisma.vpsNodeImage.findUnique({
+          where: { nodeId_imageId: { nodeId: row.nodeId, imageId: image.id } },
+        })
+      : null;
+  // The licence gate, as for a new server: an evaluation Windows template only ever builds a
+  // staff test server, and looks like an unknown image to everyone else.
+  // The staff exemption follows who is acting, not only the server's flag: a staff test server
+  // lives in an ordinary organization, whose other members are not staff and get the customer gate.
+  const staffView = row.staffTest && (await isPlatformAdminWith(userId, "compute:write"));
+  const windowsCustomerEnabled = staffView ? false : await getWindowsCustomerEnabled();
+  if (
+    !image ||
+    (!staffView && !(await customerMayOrder(image))) ||
+    (mapped && !templateAllowed(image, mapped.license, { staffTest: staffView, windowsCustomerEnabled }))
+  )
+    throw new ValidationError(`Unknown image "${input.image}".`);
+  const fromOs = guestOsOf(row.image);
+  const toOs = guestOsOf(image);
+  // A customer's Windows licence is priced per server (the plan's add-on, fixed at order time),
+  // so moving between Linux and Windows would change the price: that needs a new server. Staff
+  // test servers are free and may switch.
+  if (fromOs !== toOs && !staffView)
+    throw new ValidationError(
+      toOs === "windows"
+        ? "A Linux server cannot be reinstalled with Windows: Windows includes a licence that is priced per server. Create a new Windows server instead."
+        : "A Windows server cannot be reinstalled with Linux: its price includes a Windows licence. Create a new Linux server and delete this one instead.",
+    );
+  const unfit = planImageProblem({ diskGb: row.diskGb, ramMb: row.ramMb }, image);
+  if (unfit) throw new ValidationError(unfit);
   if (!mapped)
     throw new UnavailableError(
       `${image.name} is not available on the machine this server runs on.`,
+    );
+  if (toOs === "windows" && input.sshKeyIds?.length)
+    throw new ValidationError(
+      "SSH keys do not apply to Windows servers: you log in as Administrator with the password shown once, over Remote Desktop.",
     );
   const keyIds = [...new Set(input.sshKeyIds ?? [])];
   const keys = keyIds.length
@@ -609,12 +720,42 @@ export async function reinstallInstance(
     : [];
   if (keys.length !== keyIds.length)
     throw new ValidationError("One of the selected SSH keys does not belong to this organization.");
-  const rootPassword = generatePassword();
+  const rootPassword = passwordFor(image);
+  // Moving between Linux and Windows: make sure the new OS's remote access port is open (the
+  // customer's other rules stay as they are).
+  const [accessProto, accessPort, accessNote] = remoteAccessRule(toOs);
+  const needsAccessRule =
+    fromOs !== toOs &&
+    !(await prisma.vpsFirewallRule.findFirst({
+      where: { instanceId: row.id, direction: "in", protocol: accessProto, portRange: accessPort },
+      select: { id: true },
+    }));
   await prisma.$transaction(async (tx) => {
     await tx.vpsInstance.update({
       where: { id: row.id },
-      data: { status: "REINSTALLING", imageId: image.id, lastError: null },
+      data: {
+        status: "REINSTALLING",
+        imageId: image.id,
+        lastError: null,
+        guestSetupStartedAt: null,
+        guestSetupNote: null,
+      },
     });
+    if (needsAccessRule) {
+      const last = await tx.vpsFirewallRule.aggregate({
+        where: { instanceId: row.id },
+        _max: { position: true },
+      });
+      await tx.vpsFirewallRule.create({
+        data: {
+          instanceId: row.id,
+          protocol: accessProto,
+          portRange: accessPort,
+          note: accessNote,
+          position: (last._max.position ?? -1) + 1,
+        },
+      });
+    }
     await tx.vpsInstanceSshKey.deleteMany({ where: { instanceId: row.id } });
     // Snapshots belong to the disk that is about to be destroyed (backups live elsewhere and stay).
     await tx.vpsSnapshot.deleteMany({ where: { instanceId: row.id, kind: "SNAPSHOT" } });

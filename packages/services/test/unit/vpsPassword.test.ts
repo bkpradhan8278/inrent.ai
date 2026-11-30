@@ -55,6 +55,8 @@ const row = (over: Record<string, unknown> = {}) => ({
   status: "RUNNING",
   driverRef: "101",
   jobs: [] as { kind: string }[],
+  image: { name: "Ubuntu 24.04", family: "ubuntu", defaultUser: "root" },
+  guestSetupStartedAt: null,
   ...over,
 });
 
@@ -62,7 +64,7 @@ const row = (over: Record<string, unknown> = {}) => ({
 const loaded = (over: Record<string, unknown> = {}) => ({
   ...row(),
   node: { id: "node-1", driver: "proxmox" },
-  image: { name: "Ubuntu 24.04" },
+  image: { name: "Ubuntu 24.04", family: "ubuntu", defaultUser: "root" },
   ips: [],
   ...over,
 });

@@ -4,8 +4,11 @@ import { cn } from "@/lib/utils";
 
 export type ConsoleView = "text" | "screen";
 
-/** "Text | Screen" toggle for the console page. The choice lives in the URL (?view=screen). */
-export function ConsoleModeSwitch({ id, view }: { id: string; view: ConsoleView }) {
+/**
+ * "Text | Screen" toggle for the console page. The choice lives in the URL (?view=screen).
+ * `textUnavailable` (Windows) shows Text greyed out with the reason instead of a link.
+ */
+export function ConsoleModeSwitch({ id, view, textUnavailable }: { id: string; view: ConsoleView; textUnavailable?: string }) {
   const base = `/dashboard/vps/${id}/console`;
   const items = [
     { key: "text", label: "Text", icon: TerminalSquare, href: base, title: "Serial console: a terminal, copy and paste work" },
@@ -13,7 +16,22 @@ export function ConsoleModeSwitch({ id, view }: { id: string; view: ConsoleView 
   ] as const;
   return (
     <nav aria-label="Console type" className="inline-flex h-8 items-center rounded-md border border-border bg-surface p-0.5">
-      {items.map(({ key, label, icon: Icon, href, title }) => (
+      {items.map(({ key, label, icon: Icon, href, title }) =>
+        key === "text" && textUnavailable ? (
+          <button
+            key={key}
+            type="button"
+            disabled
+            aria-describedby={`${id}-text-unavailable`}
+            title={textUnavailable}
+            className="inline-flex cursor-not-allowed items-center gap-1.5 rounded px-2.5 py-1 text-[12px] font-medium text-fg-subtle/60"
+          >
+            <Icon className="size-3.5" /> {label}
+            <span id={`${id}-text-unavailable`} className="sr-only">
+              {textUnavailable}
+            </span>
+          </button>
+        ) : (
         <Link
           key={key}
           href={href}
@@ -26,7 +44,8 @@ export function ConsoleModeSwitch({ id, view }: { id: string; view: ConsoleView 
         >
           <Icon className="size-3.5" /> {label}
         </Link>
-      ))}
+        ),
+      )}
     </nav>
   );
 }

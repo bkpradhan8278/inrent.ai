@@ -76,12 +76,84 @@ INRENT turns off cloud-init's package upgrade at first boot, so a template must 
 | `debian-12` | 9004 |
 | `almalinux-9` | 9006 |
 | `rocky-9` | 9007 |
+| `windows-server-2022` | 9010 (evaluation, staff-only: see [Windows Server](#windows-server)) |
 
 - **Tested** on Proxmox VE 9.2.2 (30 Nov 2026) with `debian-12` only: a build, a `--replace` while a clone of the old template was running (it waited for the clone, then swapped), and a server cloned from the template (root SSH with a key, cloud-init done about 30 seconds after start, guest agent answering, password set through the agent). The other images have not been built yet; check each the same way before selling it.
 - The scripts never use 9000 or 9001. 9001 is an existing template built by hand; the builder refuses to overwrite a VM that is not an INRENT template.
 - **After a build**, map each VMID to its image for every node in **Admin → Cloud VPS → Images**.
 - **Refresh.** `refresh-templates.sh [image ...]` rebuilds the templates from the vendors' current images under the same VMIDs, so nothing changes in Admin. Nothing schedules it: run it by hand as root on the node, off-peak, e.g. monthly (`ssh root@<node> bash /root/inrent/refresh-templates.sh`). To schedule it, add a cron line such as `0 3 1 * * root bash /root/inrent/refresh-templates.sh` in `/etc/cron.d/inrent-templates`. Logs go to `/var/log/inrent-templates/<date>.log`.
 - While replacing, the new template is built at a staging VMID (VMID + 1000, e.g. 10003). The builder waits for running clones of the old template (customer creates) before destroying it. A failure before the swap, or a template that stays locked, keeps the old template and removes the staging VM, so running it again works. If the copy fails after the old template was destroyed, the staging VMID holds the new template and the script says so (refresh prints an `ALERT`): map the staging VMID in Admin, or free space and `qm clone <staging> <vmid> --full 1`, then `qm template <vmid>`.
+
+## Windows Server
+
+**Licensing (owner decision).** Windows Server is offered to customers only once INRENT holds a Microsoft **SPLA** licence. Until then it is **staff-only**: staff test servers (Admin → Cloud VPS → Create test server) and staff tooling. The template INRENT builds comes from Microsoft's **Windows Server 2022 Evaluation** ISO, which Microsoft licenses for internal evaluation and testing only, for **180 days** from installation (each server's clock starts at its own first boot; the evaluation shuts down hourly once it expires). Such a template is an **evaluation** template and the services make it impossible to use for a customer: no setting, API call or admin switch changes that. Do not invent or publish Windows prices.
+
+### How the gate works
+
+- Every template mapping (Admin → Cloud VPS → Images, per node) has a licence: Linux templates `NONE`; a Windows template is **Evaluation** (the default, and what a Windows mapping without a licence counts as) or **Licensed (SPLA)**.
+- Customers see a Windows image only through a **Licensed** template, only while the platform setting `vps.windows.customer_enabled` is `true` (default `false`, switch on the Images tab, needs a fresh re-authentication), and only on plans with a Windows licence price (`VpsPlan.windowsLicenseMonthlyCents`, paise per month; null = Windows not sold on that plan). Admin refuses to switch the setting on while every Windows template is an evaluation build.
+- This is enforced in the services (`packages/services/src/vps/windows.ts`, `orderCatalog`, `createInstance`, `reinstallInstance`), so the customer console, the API (`/v1/compute/images`, `/v1/compute/servers`) and the order page all follow it. To a customer, an evaluation image looks like an unknown image. API image objects expose `family`, `os` (`linux`/`windows`), the minimums and the login user; never the licence or the template.
+- **Billing hook (not priced).** When Windows is sold, the plan's `windowsLicenseMonthlyCents` is added to the server's price at order time (hourly: plan hourly + add-on / 730, rounded up) and kept on resize. It must be set per plan (service `updateVpsPlan`, field `windowsLicenseMonthlyCents`) before customers can order Windows on that plan. Staff test servers stay free. A customer's server cannot be reinstalled between Linux and Windows (the price differs); staff test servers can.
+
+### What a Windows server is
+
+- Image `windows-server-2022` (family `windows`, minimum **40 GB disk and 2 GB memory**: Nano's 25 GB is filtered out with the reason shown), login **Administrator**. The password is generated to Windows' complexity rule (20 characters with upper case, lower case, digits and symbols `!@#-_=+`) and shown once, like root on Linux. SSH keys do not apply (the API refuses them for Windows; the order page hides them).
+- Proxmox configuration (`ProxmoxDriver.configForm`): `ciuser Administrator`, `cipassword`, `ipconfig0`, `nameserver`, `citype configdrive2`, `ostype win11`; the same NIC (MAC kept), firewall, anti-spoofing and plan limits as Linux. No serial port. Proxmox keeps a Windows cloud-init password in plain text (Cloudbase-Init cannot use a hash), so INRENT deletes `cipassword` from the VM configuration as soon as the guest reports setup finished.
+- **First boot** takes about 5–10 minutes (sysprep specialize, then Cloudbase-Init: static network, disk extended, Administrator password, computer name, one restart). The server is `RUNNING` (billing would start) but the page shows **"Windows is finishing setup (about 5–10 minutes)"** until the worker (`checkWindowsSetup`, every 30 seconds) reads Cloudbase-Init's marker `C:\ProgramData\INRENT\setup-complete.txt` through the guest agent. Then it sends the ready notice. After 25 minutes without the marker it shows the server as ready anyway, with a note. Password resets are refused until setup is done (Cloudbase-Init would overwrite them).
+- **Computer name**: the hostname, cut to 15 characters (a Windows limit).
+- **Firewall defaults**: inbound TCP 3389 (RDP), 80, 443 and ping; outbound TCP 25 stays blocked like on Linux. A staff reinstall from Linux to Windows adds the 3389 rule (and 22 the other way).
+- **Console**: Windows has no text console (the template has no serial port); the console page opens the **Screen** console, with **Ctrl+Alt+Del** and **Type text** for the password. The Text tab is greyed out with the reason, and the console gateway refuses a text-console ticket for Windows.
+- **Connect panel**: RDP address, user, a **Download .rdp file** button (no password inside), short steps for Windows (`mstsc`), macOS / iPhone / iPad / Android (Microsoft's Windows App or Remote Desktop app), and a note when the address is private (LAN-only).
+- **Reset password** works through the guest agent (`agent/set-user-password` for Administrator, i.e. `guest-set-user-password`).
+- **Resize**: the disk grows on the hypervisor; Cloudbase-Init's ExtendVolumes extends C: at the next boot (a resize happens with the server off, so at the next power-on). Staff test servers cannot be resized (like Linux ones).
+- **Simulator**: the dev lab maps `windows-server-2022` to the simulator node as an Evaluation template, so the same gating applies; its first boot "takes" one simulated minute and it has no screen.
+
+### Building the template
+
+`infrastructure/proxmox/build-windows-template.sh` (with the files in `infrastructure/proxmox/windows/`) builds it unattended, as root on the node:
+
+```bash
+ssh root@<node> mkdir -p /root/inrent
+scp -r infrastructure/proxmox/build-windows-template.sh infrastructure/proxmox/windows root@<node>:/root/inrent/
+ssh root@<node> bash /root/inrent/build-windows-template.sh 9010 --ip <free address>/24 --gw <gateway>
+```
+
+1. Downloads (once; reused later) Microsoft's evaluation ISO through the Evaluation Center link (resolved to its final URL) and the stable virtio-win ISO into storage `local` with the Proxmox `download-url` API, and checks the Windows ISO's SHA-256 (`--win-sha256`; Microsoft publishes none, so the default is the hash INRENT computed, below). Downloads the official Cloudbase-Init MSI; inside the guest, `setup.ps1` refuses it unless its Authenticode signature is valid and from Cloudbase Solutions, and the virtio-win MSIs (which Red Hat does not Authenticode-sign; the drivers inside are WHQL-signed) are only refused if their signature is tampered with: their signer and SHA-256 go into the build log. All three SHA-256 hashes go into the template's description.
+2. Builds a small ISO with `autounattend.xml` (Standard, Desktop Experience, en-US, India Standard Time, one NTFS partition so C: can always be extended) and the build files. A random build-only Administrator password goes into it; it is never stored, and the guest replaces it with another random one before sysprep. No product key.
+3. Creates the VM: q35, SeaBIOS, host CPU, VirtIO SCSI single, VirtIO network, balloon, standard VGA (for the Screen console), guest agent, no serial port. During the build it runs with 2 vCPUs and disk I/O capped at 80 MB/s (`--build-cores`, `--build-mbps`) so it stays gentle on a node with production VMs; the template keeps no cap.
+4. Inside (`windows/setup.ps1`, a reboot-safe state machine run as SYSTEM): VirtIO drivers and the QEMU guest agent, Remote Desktop with Network Level Authentication and its firewall rules, ping allowed, High performance power plan, Server Manager off at logon, Cloudbase-Init (ConfigDrive; plugins: hostname, static network, extend volumes, SetUserPassword, local scripts), Windows Update through the built-in update API within `--update-minutes` (default 150; a summary stays in `C:\ProgramData\INRENT\template-updates.txt`), DISM component clean-up, then `sysprep /generalize /oobe /shutdown` with INRENT's `Unattend.xml`.
+5. Detaches the install media, adds the cloud-init drive (`citype configdrive2`, user Administrator) and converts the VM to a template.
+
+Progress is printed from the guest's status file (read through the guest agent); the log is `/var/log/inrent-templates/windows-<vmid>.log` when started as below. A failure inside Windows stops the build and leaves the VM running for inspection (`C:\inrent-build\build.log`); other failures remove it. If the node reboots or loses power during a build, start the script again with the same options plus `--resume`: it starts the stopped build VM, whose guest carries on from the stage it reached, and finishes the template (never use `--resume` after the log says "Sysprep finished").
+
+**Refresh.** Windows evaluation templates should be rebuilt at least every few months (updates; Microsoft's evaluation period is 180 days and INRENT does not track or reset it, so treat evaluation test servers as short-lived and delete them when done): `bash build-windows-template.sh 9010 --replace --ip … --gw …`. It builds at the staging VMID 10010 and swaps it in like the Linux builder. Running it in the background: `setsid nohup bash /root/inrent/build-windows-template.sh 9010 --replace --ip … --gw … > /var/log/inrent-templates/windows-9010.log 2>&1 &`.
+
+**Licensed (SPLA) template, later.** Build it from the SPLA media Microsoft provides (not by converting the evaluation build), with the SPLA product key or KMS setup as Microsoft's SPLA terms require, at its own VMID; map it as **Licensed (SPLA)**; set `windowsLicenseMonthlyCents` on the plans; then switch on **Offer to customers**.
+
+### Registering the template in production (staff-only)
+
+The production app uses the same Proxmox node and the same VMID:
+
+1. Deploy the release with migration `20261130090000_vps_windows` (it adds the image `windows-server-2022`; it is not orderable anywhere until mapped).
+2. **Admin → Cloud VPS → Nodes → pve-01 → Templates**: Windows Server 2022 → `9010`, licence **Evaluation** → Save.
+3. **Admin → Cloud VPS → Images**: the image shows "Evaluation · staff only"; leave **Offer to customers** off (admin refuses to turn it on anyway).
+4. Check with a staff test server (Create test server → Windows Server 2022, a plan with at least 50 GB), wait for setup, log in on the Screen console and over RDP, then delete it.
+
+### Built and tested
+
+Template `9010` (`tpl-windows-2022-eval`) was built on node `pve` on 2026-11-30 and exercised end to end from the dev stack (node `pve-01`, region `in-test-1`, plan Starter, address from 192.168.1.200-209).
+
+| Item | Value |
+|---|---|
+| Windows ISO | `SERVER_EVAL_x64FRE_en-us_2022.iso` (Microsoft Evaluation Center, Windows Server 2022 build 20348.169), SHA-256 `3e4fa6d8507b554856fc9ca6079cc402df11a8b79344871669f0251535255325` (Microsoft publishes none; this is the computed hash) |
+| virtio-win ISO | `virtio-win-0.1.302.iso` (fedorapeople stable), SHA-256 `303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d` |
+| Cloudbase-Init | `CloudbaseInitSetup_1_1_8_x64.msi`, SHA-256 `0e7fa42e0cbc0ce7657f85730b0c6cc7afc4087a3639df0ff51a721a0be19bd5`, Authenticode valid, signer Cloudbase Solutions Srl |
+| Windows Update | 2026-09 and 2026-11 cumulative updates and the .NET and Defender updates installed (three rounds, about 80 minutes, within the 100-minute budget); the OS was up to date on the build date |
+| Build time | Windows Setup about 14 minutes; drivers and Cloudbase-Init about 2 minutes; updates about 80 minutes; component cleanup, sysprep and template conversion about 25 minutes (disk limited to 80 MB/s during the build) |
+
+Results on a server created through the staff "Create test server" dialog (Windows Server 2022, Starter, 50 GB): the page showed "Windows is finishing setup" for about 2 minutes, then Ready; TCP 3389 and ping answered from the laptop over the Tailscale subnet route; the guest agent reported host name `WIN-E2E`, the static address, gateway and DNS from the cloud-init drive, time zone India Standard Time, and C: of 50 GB (extended from the template's 40 GB); the generated Administrator password logged in (checked with Windows' LogonUser and on the Screen console after Ctrl+Alt+Del); Reset password through INRENT applied in about 1.4 seconds through the guest agent and replaced the old password; a Windows to Windows reinstall came back Ready with a working new password; deleting the server through INRENT removed the VM and put its address into quarantine. Proxmox kept no `cipassword` in the VM configuration after first boot.
+
+Known cosmetic items of this template: the first logon shows Windows' "Networks" discoverability prompt and the Shutdown Event Tracker box (both switched off in `setup.ps1` for the next build). Cloudbase-Init's ExtendVolumes plugin logs a COM error on the first service pass and succeeds on the next boot pass; the disk is extended either way.
 
 ## 3. Create an API token for INRENT
 

@@ -415,36 +415,70 @@ export class ProxmoxDriver implements VirtDriver {
     return line === cfg.scsi0 ? {} : { scsi0: line };
   }
 
+  /**
+   * The configuration write for a server: size, network, disk limits and cloud-init. Static so
+   * the exact form can be tested. Linux and Windows differ only in cloud-init:
+   *   Linux    ciuser root, password (Proxmox hashes it), SSH keys, NoCloud
+   *   Windows  ciuser Administrator, password in plain text (Cloudbase-Init cannot use a hash;
+   *            removed again by forgetCloudInitPassword once applied), no SSH keys, citype
+   *            configdrive2 (what Cloudbase-Init reads), ostype win11 (Proxmox's type for Windows
+   *            11 / Server 2022 / 2025, which also turns on the Hyper-V enlightenments). No serial
+   *            port is needed: Windows uses the Screen console.
+   * Network card (MAC kept), firewall flag, disk throttles and CPU weight are the same for both.
+   */
+  static configForm(
+    current: { scsi0?: string },
+    spec: VmSpec,
+    net0: string,
+    nameservers: string,
+  ): Form {
+    const windows = spec.os === "windows";
+    return {
+      cores: spec.vcpu,
+      memory: spec.ramMb,
+      balloon: 0,
+      // Dedicated plans get the highest scheduler weight; the scheduler never overcommits their cores.
+      cpuunits: spec.dedicated ? 4096 : 1024,
+      onboot: 1,
+      net0,
+      // The plan's disk throttles; the volume and its other options stay as they are.
+      ...ProxmoxDriver.diskLimitField(current, spec.limits),
+      ...(windows ? { ostype: "win11", citype: "configdrive2" } : {}),
+      ciuser: spec.user ?? (windows ? "Administrator" : "root"),
+      cipassword: spec.rootPassword,
+      // Proxmox requires the key list to be URL-encoded inside the form value (so it is encoded twice on the wire).
+      // Windows: SSH keys do not apply (Administrator logs in with the password, over RDP).
+      sshkeys:
+        !windows && spec.sshKeys.length ? encodeURIComponent(spec.sshKeys.join("\n")) : undefined,
+      ipconfig0: spec.ip
+        ? `ip=${spec.ip.address}/${spec.ip.prefixLen}${spec.ip.gateway ? `,gw=${spec.ip.gateway}` : ""}`
+        : "ip=dhcp",
+      nameserver: nameservers,
+      // No full package upgrade at first boot. Proxmox's cloud-init user-data otherwise carries
+      // package_upgrade: true, so every new server spent minutes upgrading packages (kernel
+      // included) before it was ready. So a template must already carry its updates and
+      // automatic security updates: templates from infrastructure/proxmox/build-template.sh
+      // do; any template built another way (e.g. 9001, or the old manual guest-agent-only
+      // steps) should be rebuilt with that script. (Windows ignores it: Cloudbase-Init does not
+      // read this part of the user data, and Windows templates carry their updates.)
+      ciupgrade: 0,
+    };
+  }
+
   async configureVm(ref: string, spec: VmSpec): Promise<void> {
     const vm = `${this.n}/qemu/${ref}`;
     const current = await this.request<Record<string, string>>("GET", `${vm}/config`);
     await this.task(
-      await this.request<string | null>("POST", `${vm}/config`, {
-        cores: spec.vcpu,
-        memory: spec.ramMb,
-        balloon: 0,
-        // Dedicated plans get the highest scheduler weight; the scheduler never overcommits their cores.
-        cpuunits: spec.dedicated ? 4096 : 1024,
-        onboot: 1,
-        net0: this.netLine(current.net0, spec.limits),
-        // The plan's disk throttles; the volume and its other options stay as they are.
-        ...ProxmoxDriver.diskLimitField(current, spec.limits),
-        ciuser: "root",
-        cipassword: spec.rootPassword,
-        // Proxmox requires the key list to be URL-encoded inside the form value (so it is encoded twice on the wire).
-        sshkeys: spec.sshKeys.length ? encodeURIComponent(spec.sshKeys.join("\n")) : undefined,
-        ipconfig0: spec.ip
-          ? `ip=${spec.ip.address}/${spec.ip.prefixLen}${spec.ip.gateway ? `,gw=${spec.ip.gateway}` : ""}`
-          : "ip=dhcp",
-        nameserver: this.cfg.nameservers,
-        // No full package upgrade at first boot. Proxmox's cloud-init user-data otherwise carries
-        // package_upgrade: true, so every new server spent minutes upgrading packages (kernel
-        // included) before it was ready. So a template must already carry its updates and
-        // automatic security updates: templates from infrastructure/proxmox/build-template.sh
-        // do; any template built another way (e.g. 9001, or the old manual guest-agent-only
-        // steps) should be rebuilt with that script.
-        ciupgrade: 0,
-      }),
+      await this.request<string | null>(
+        "POST",
+        `${vm}/config`,
+        ProxmoxDriver.configForm(
+          current,
+          spec,
+          this.netLine(current.net0, spec.limits),
+          this.cfg.nameservers,
+        ),
+      ),
       "Configuring the VM",
     );
     // The config write above changes at most scsi0's throttles, never its size, so the size in the
@@ -995,9 +1029,10 @@ export class ProxmoxDriver implements VirtDriver {
     } catch (e) {
       if (!(e instanceof DriverError)) throw e;
       // The VM has no agent device at all: no retry will help.
+      const how = user === "Administrator" ? "in Windows (Ctrl+Alt+Del, Change a password)" : "with passwd";
       if (/no qemu guest agent configured/i.test(e.message))
         throw new DriverError(
-          "The password was not changed: this server has no QEMU guest agent, which INRENT needs to change a password inside the server. Log in and change it with passwd.",
+          `The password was not changed: this server has no QEMU guest agent, which INRENT needs to change a password inside the server. Log in and change it ${how}.`,
           false,
         );
       // The agent device exists but nothing answered. A server that has just started or restarted
@@ -1005,10 +1040,34 @@ export class ProxmoxDriver implements VirtDriver {
       // answers, which only becomes clear after the retries.
       if (/guest agent is not running|got timeout|guest agent/i.test(e.message))
         throw new DriverError(
-          "The password was not changed: the server's QEMU guest agent did not answer. If the server has just started or restarted, wait a minute and reset the password again. If it keeps happening, the server's image may not include the guest agent; log in and change the password with passwd.",
+          `The password was not changed: the server's QEMU guest agent did not answer. If the server has just started or restarted, wait a minute and reset the password again. If it keeps happening, the server's image may not include the guest agent; log in and change the password ${how}.`,
           true,
         );
       throw e;
     }
+  }
+
+  /** Where Cloudbase-Init's last local script (90-inrent-ready.ps1) writes "ready ...". */
+  static readonly WINDOWS_READY_MARKER = "C:\\ProgramData\\INRENT\\setup-complete.txt";
+
+  async guestSetupState(ref: string): Promise<"pending" | "complete"> {
+    // agent/file-read needs VM.GuestAgent.FileRead (or .Unrestricted, which the INRENT role has).
+    // Any failure (no agent yet, no file yet, VM busy) means "not yet".
+    const file = await this.request<{ content?: string }>(
+      "GET",
+      `${this.n}/qemu/${ref}/agent/file-read?file=${encodeURIComponent(ProxmoxDriver.WINDOWS_READY_MARKER)}`,
+    ).catch(() => null);
+    return /^\s*ready\b/.test(file?.content ?? "") ? "complete" : "pending";
+  }
+
+  async forgetCloudInitPassword(ref: string): Promise<void> {
+    const cfg = await this.vmConfig(ref);
+    if (!cfg || cfg.cipassword === undefined) return;
+    await this.task(
+      await this.request<string | null>("POST", `${this.n}/qemu/${ref}/config`, {
+        delete: "cipassword",
+      }),
+      "Removing the cloud-init password",
+    );
   }
 }

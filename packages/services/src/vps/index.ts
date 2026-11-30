@@ -11,6 +11,7 @@ export * from "./lifecycle";
 export * from "./limits";
 export * from "./lanes";
 export * from "./events";
+export * from "./windows";
 export {
   DRIVERS,
   driverFor,

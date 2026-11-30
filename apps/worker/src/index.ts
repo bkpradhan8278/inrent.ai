@@ -4,7 +4,7 @@ import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { backfillInvoices, getServerEnv } from "@inrent/services";
-import { claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
+import { checkWindowsSetup, claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -78,6 +78,9 @@ const workers = [
     const started = Date.now();
     const { nodes, servers } = await collectVpsMetrics();
     logger.debug({ job: job.name, nodes, servers, ms: Date.now() - started }, "vps metrics collected");
+    // Windows servers finishing their first boot: marked ready once Cloudbase-Init is done.
+    const setup = await checkWindowsSetup();
+    if (setup.ready || setup.timedOut) logger.info(setup, "windows first-boot setup finished");
   }),
   worker<Record<string, never>>(QUEUES.vpsMaintenance, 1, async (job) => {
     const started = Date.now();

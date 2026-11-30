@@ -1,4 +1,4 @@
-import { planLimitsOf, scheduledDeletionAt } from "@inrent/core";
+import { guestOsOf, planLimitsOf, scheduledDeletionAt } from "@inrent/core";
 import { Prisma, prisma, type VpsInstanceStatus } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { notify } from "../notifications";
@@ -58,7 +58,7 @@ async function limitsOfPlan(planId: string | null | undefined): Promise<VmLimits
 
 const loadInclude = {
   node: true,
-  image: { select: { name: true } },
+  image: { select: { name: true, family: true, defaultUser: true } },
   plan: { select: LIMIT_SELECT },
   ips: { where: { isPrimary: true }, take: 1 },
   organization: { select: { suspendedAt: true } },
@@ -145,6 +145,8 @@ async function buildSpec(inst: Loaded, rootPassword: string): Promise<VmSpec> {
     templateRef: mapping?.templateRef ?? "",
     ip: ip ? { address: ip.address, prefixLen: ip.prefixLen, gateway: ip.gateway } : null,
     sshKeys: keys.map((k) => k.sshKey.publicKey),
+    os: guestOsOf(inst.image),
+    user: inst.image.defaultUser,
     rootPassword,
     limits: planLimitsOf(inst.plan),
   };
@@ -335,8 +337,18 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       await scrub(job);
       return { ref, held: true, simulated: driver.simulated };
     }
-    const ready = await setStatus(inst, "RUNNING", { lastError: null }, ["PROVISIONING"]);
+    // Windows is not ready when its VM starts: sysprep's specialize pass and Cloudbase-Init take
+    // several minutes (network, disk, Administrator password). checkWindowsSetup (windows.ts)
+    // watches it, then sends the ready event and notice.
+    const windows = spec.os === "windows";
+    const ready = await setStatus(
+      inst,
+      "RUNNING",
+      { lastError: null, guestSetupStartedAt: windows ? new Date() : null, guestSetupNote: null },
+      ["PROVISIONING"],
+    );
     await scrub(job);
+    if (windows) return { ref, simulated: driver.simulated, setup: "windows" };
     if (ready) await emitServerEvent("server.ready", inst.organizationId, inst.id);
     // The organization may have been suspended while this build ran; its hold queued a suspend
     // for this server, which runs next and powers it off again.
@@ -442,8 +454,18 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       await scrub(job);
       return { ref, held: true };
     }
-    // Only from REINSTALLING: a suspension that ran meanwhile is not overwritten.
-    await setStatus(inst, "RUNNING", { lastError: null }, ["REINSTALLING"]);
+    // Only from REINSTALLING: a suspension that ran meanwhile is not overwritten. A Windows
+    // reinstall is watched through its first boot like a new server.
+    await setStatus(
+      inst,
+      "RUNNING",
+      {
+        lastError: null,
+        guestSetupStartedAt: spec.os === "windows" ? new Date() : null,
+        guestSetupNote: null,
+      },
+      ["REINSTALLING"],
+    );
     await scrub(job);
     return { ref };
   },
@@ -456,18 +478,27 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         `The password was not changed: the server is ${inst.status.toLowerCase()}. Power it on and reset the password again.`,
         false,
       );
-    await driver.setPassword(inst.driverRef, "root", takePassword(job));
+    // Cloudbase-Init sets the Administrator password during Windows' first boot; a reset before
+    // it finished would be overwritten.
+    if (inst.guestSetupStartedAt)
+      throw new DriverError(
+        "The password was not changed: Windows is still finishing its first-boot setup. Wait until the server page shows it as ready, then reset the password again.",
+        false,
+      );
+    const user = inst.image.defaultUser || "root";
+    await driver.setPassword(inst.driverRef, user, takePassword(job));
     await scrub(job);
+    const who = user === "root" ? "Root" : user;
     await notify({
       organizationId: inst.organizationId,
       type: "vps.password_reset",
-      title: `Root password of ${inst.name} was reset`,
-      body: "The root password of this server was changed from the INRENT console. The new password was shown once to the person who reset it.",
+      title: `${who} password of ${inst.name} was reset`,
+      body: `The ${user} password of this server was changed from the INRENT console. The new password was shown once to the person who reset it.`,
       link: `/dashboard/vps/${inst.id}`,
       dedupeKey: `vps-password:${inst.id}:${job.id}`,
       email: { audience: "admins", actionLabel: "Open server", note: "If nobody on your team did this, reset the password again and review who has access to the workspace." },
     });
-    return { user: "root", simulated: driver.simulated };
+    return { user, simulated: driver.simulated };
   },
 
   async "instance.suspend"(job) {

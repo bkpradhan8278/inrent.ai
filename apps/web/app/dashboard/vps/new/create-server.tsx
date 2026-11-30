@@ -3,6 +3,7 @@
 import { AlertTriangle, Check, Cpu, FlaskConical, Globe2, HardDrive, KeyRound, MapPin, MemoryStick, Plus, Server, Wallet } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
+import { planImageProblem } from "@inrent/core";
 import type { OrderCatalog } from "@inrent/services/vps";
 import { SecretReveal, useAction } from "@/components/dashboard/client-kit";
 import { Badge } from "@/components/ui/badge";
@@ -71,7 +72,11 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
   const plansShown = catalog.plans.filter((p) => p.category === category);
   // Only offer a CPU type that has sizes on sale.
   const categories = (["SHARED", "DEDICATED"] as const).filter((c) => catalog.plans.some((p) => p.category === c));
-  const canOrder = (p: Plan) => p.priceMonthlyCents !== null && Boolean(regionInfo?.availablePlans.includes(p.slug));
+  const imageInfo = catalog.images.find((i) => i.slug === image);
+  // Why the chosen image cannot run on a plan (Windows Server: 40 GB disk, 2 GB memory, and a plan
+  // its licence is sold on), or null.
+  const unfitFor = (p: Plan, img = imageInfo) => (img ? planImageProblem(p, img, { customer: true }) : null);
+  const canOrder = (p: Plan, img = imageInfo) => p.priceMonthlyCents !== null && Boolean(regionInfo?.availablePlans.includes(p.slug)) && !unfitFor(p, img);
   const [plan, setPlan] = React.useState(catalog.plans.find((p) => p.category === "SHARED" && canOrder(p))?.slug ?? "");
   const [keys, setKeys] = React.useState<string[]>(sshKeys.length ? [sshKeys[0]!.id] : []);
   const [name, setName] = React.useState(() => `server-${Math.random().toString(36).slice(2, 6)}`);
@@ -88,8 +93,19 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
     if (!current || !fitsHere(current)) setPlan(catalog.plans.find((p) => p.category === category && fitsHere(p))?.slug ?? "");
   }
 
+  // Choosing an image keeps the size when it fits; otherwise the first size that does.
+  function chooseImage(slug: string) {
+    setImage(slug);
+    const img = catalog.images.find((i) => i.slug === slug);
+    const current = catalog.plans.find((p) => p.slug === plan);
+    if (!current || !canOrder(current, img)) setPlan(catalog.plans.find((p) => p.category === category && canOrder(p, img))?.slug ?? "");
+  }
+
   const selectedPlan = catalog.plans.find((p) => p.slug === plan);
-  const selectedImage = catalog.images.find((i) => i.slug === image);
+  const selectedImage = imageInfo;
+  const windows = selectedImage?.os === "windows";
+  const loginUser = selectedImage?.defaultUser ?? "root";
+  const licenseCents = windows ? (selectedPlan?.windowsLicenseMonthlyCents ?? 0) : 0;
   const balance = BigInt(balanceNano);
   const deposit = selectedPlan?.hourlyNano ? BigInt(selectedPlan.hourlyNano) * 24n : 0n;
   const enough = balance >= deposit;
@@ -98,7 +114,8 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
 
   async function submit() {
     if (!ready) return;
-    const r = await run(() => createServerAction({ name, region, image, plan, sshKeyIds: keys }), { refresh: false });
+    // SSH keys do not apply to Windows (Administrator logs in with the password, over RDP).
+    const r = await run(() => createServerAction({ name, region, image, plan, sshKeyIds: windows ? [] : keys }), { refresh: false });
     if (r) setCreated(r);
   }
 
@@ -148,17 +165,17 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
           ) : null}
         </Step>
 
-        <Step n={2} title="Image" description="The operating system installed on the server. You log in as root.">
+        <Step n={2} title="Image" description="The operating system installed on the server. You log in as root on Linux, as Administrator on Windows.">
           <div role="radiogroup" aria-label="Image" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {catalog.images.map((i) => {
               const here = imagesHere.some((x) => x.slug === i.slug);
               return (
-                <Choice key={i.slug} selected={i.slug === image} disabled={!here} onClick={() => setImage(i.slug)}>
+                <Choice key={i.slug} selected={i.slug === image} disabled={!here} onClick={() => chooseImage(i.slug)}>
                   <div className="flex items-center gap-2.5 pr-5">
                     <span className="flex size-8 items-center justify-center rounded-md border border-border-strong bg-surface-2 font-display text-[14px] font-semibold text-fg">{osIcon(i.family)}</span>
                     <div>
                       <div className="text-[14px] font-medium text-fg">{i.name}</div>
-                      <div className="text-[12px] text-fg-subtle">{here ? `min ${i.minDiskGb} GB disk` : "Not in this region"}</div>
+                      <div className="text-[12px] text-fg-subtle">{here ? `min ${i.minDiskGb} GB disk${i.minRamMb ? `, ${formatRam(i.minRamMb)} RAM` : ""}` : "Not in this region"}</div>
                     </div>
                   </div>
                 </Choice>
@@ -215,15 +232,23 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
                       <Globe2 className="size-3.5 text-fg-subtle" /> {formatTransfer(p.bandwidthGb)} transfer
                     </li>
                   </ul>
-                  {!ok && p.priceMonthlyCents !== null ? <div className="mt-2 text-[11.5px] text-amber">No room in this region</div> : null}
+                  {unfitFor(p) ? (
+                    <div className="mt-2 text-[11.5px] text-amber">{unfitFor(p)}</div>
+                  ) : !ok && p.priceMonthlyCents !== null ? (
+                    <div className="mt-2 text-[11.5px] text-amber">No room in this region</div>
+                  ) : windows && p.windowsLicenseMonthlyCents ? (
+                    <div className="mt-2 text-[11.5px] text-fg-subtle">+ {formatCents(p.windowsLicenseMonthlyCents)}/mo Windows licence</div>
+                  ) : null}
                 </Choice>
               );
             })}
           </div>
         </Step>
 
-        <Step n={4} title="Authentication" description="SSH keys are the safest way in. A root password is also generated and shown to you once.">
-          {sshKeys.length ? (
+        <Step n={4} title="Authentication" description={windows ? "You log in as Administrator with a strong password that is generated and shown to you once." : "SSH keys are the safest way in. A root password is also generated and shown to you once."}>
+          {windows ? (
+            <p className="text-[13px] text-fg-muted">SSH keys do not apply to Windows. Connect with Remote Desktop (or the browser Screen console) as Administrator; the server page has a ready-made .rdp file.</p>
+          ) : sshKeys.length ? (
             <div className="grid gap-2 sm:grid-cols-2">
               {sshKeys.map((k) => {
                 const on = keys.includes(k.id);
@@ -241,11 +266,13 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
           ) : (
             <p className="text-[13px] text-fg-muted">No SSH keys yet. You can sign in with the root password, or add a key first.</p>
           )}
-          <Button asChild variant="ghost" size="sm" className="mt-3">
-            <Link href="/dashboard/vps/ssh-keys">
-              <Plus /> Add an SSH key
-            </Link>
-          </Button>
+          {windows ? null : (
+            <Button asChild variant="ghost" size="sm" className="mt-3">
+              <Link href="/dashboard/vps/ssh-keys">
+                <Plus /> Add an SSH key
+              </Link>
+            </Button>
+          )}
         </Step>
 
         <Step n={5} title="Hostname" description="Lowercase letters, digits and hyphens. Also used as the server's name in the console.">
@@ -268,7 +295,7 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
               ["Image", selectedImage?.name ?? "—"],
               ["Size", selectedPlan ? `${selectedPlan.vcpu} vCPU · ${formatRam(selectedPlan.ramMb)} · ${selectedPlan.diskGb} GB` : "—"],
               ["Network", "1 public IPv4"],
-              ["SSH keys", keys.length ? `${keys.length} selected` : "Password only"],
+              windows ? ["Login", "Administrator (password)"] : ["SSH keys", keys.length ? `${keys.length} selected` : "Password only"],
             ].map(([k, v]) => (
               <div key={k} className="flex items-start justify-between gap-3">
                 <dt className="text-fg-subtle">{k}</dt>
@@ -279,7 +306,7 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
           <div className="border-t border-border px-5 py-4">
             <div className="flex items-baseline justify-between">
               <span className="text-[13px] text-fg-subtle">Monthly</span>
-              <span className="font-display text-[1.6rem] font-semibold tabular-nums text-fg">{formatCents(selectedPlan?.priceMonthlyCents)}</span>
+              <span className="font-display text-[1.6rem] font-semibold tabular-nums text-fg">{formatCents(selectedPlan && selectedPlan.priceMonthlyCents !== null ? selectedPlan.priceMonthlyCents + licenseCents : null)}</span>
             </div>
             <div className="text-right text-[12px] text-fg-subtle">{selectedPlan?.hourlyNano ? `${formatHourly(selectedPlan.hourlyNano)} per hour, capped at the monthly price` : null}</div>
             <div className={cn("mt-4 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-[12.5px]", enough ? "border-border bg-surface-2 text-fg-muted" : "border-amber/30 bg-amber-soft text-amber")}>
@@ -301,12 +328,20 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{created?.name} is being created</DialogTitle>
-            <DialogDescription>It is usually running within a minute. Save the root password now — it is shown only once and INRENT does not keep a readable copy.</DialogDescription>
+            <DialogDescription>
+              {windows
+                ? "Windows needs about 5–10 minutes to finish its first-boot setup. Save the Administrator password now — it is shown only once and INRENT does not keep a readable copy."
+                : "It is usually running within a minute. Save the root password now — it is shown only once and INRENT does not keep a readable copy."}
+            </DialogDescription>
           </DialogHeader>
-          {created ? <SecretReveal secret={created.rootPassword} label="Root password" hashedOnly={false} /> : null}
+          {created ? <SecretReveal secret={created.rootPassword} label={windows ? `${loginUser} password` : "Root password"} hashedOnly={false} /> : null}
           <div className="flex items-start gap-2 rounded-md border border-border bg-surface-2 px-3 py-2 text-[12.5px] text-fg-muted">
             <KeyRound className="mt-0.5 size-3.5 shrink-0" />
-            {keys.length ? "Your SSH key is installed too: ssh root@<ip> works as soon as it is running." : "Tip: add an SSH key next time and you will not need a password."}
+            {windows
+              ? "Connect with Remote Desktop as Administrator once the server page shows it as ready."
+              : keys.length
+                ? "Your SSH key is installed too: ssh root@<ip> works as soon as it is running."
+                : "Tip: add an SSH key next time and you will not need a password."}
           </div>
           <DialogFooter>
             <Button onClick={() => created && router.push(hrefFor(`/dashboard/vps/${created.id}`))}>Go to server</Button>

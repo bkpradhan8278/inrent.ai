@@ -224,7 +224,10 @@ export function serverJson(s: SerializedInstance) {
     bandwidth_gb: s.bandwidthGb,
     ipv4: s.ipv4,
     region: s.region,
-    image: { slug: s.image.slug, name: s.image.name, family: s.image.family, default_user: s.image.defaultUser },
+    // Licence-safe: no template or licence details.
+    image: { slug: s.image.slug, name: s.image.name, family: s.image.family, os: s.image.os, default_user: s.image.defaultUser },
+    /** Windows: true while its first-boot setup still runs (log in once it is false). */
+    setup_pending: Boolean(s.setup),
     plan: s.plan,
     firewall_enabled: s.firewallEnabled,
     backups_enabled: s.backupsEnabled,
@@ -247,7 +250,7 @@ async function freshServer(organizationId: string, serverId: string) {
 }
 
 const NO_STORE = { "cache-control": "no-store" };
-const PASSWORD_WARNING = "Store the root password now. It is shown once and cannot be retrieved later.";
+const PASSWORD_WARNING = "Store the password now (root on Linux, Administrator on Windows). It is shown once and cannot be retrieved later.";
 
 // ── Request schemas ──────────────────────────────────────────────────────────
 
@@ -329,7 +332,7 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     const cat = await orderCatalog();
     return c.json({
       object: "list",
-      data: cat.images.map((i) => ({ slug: i.slug, name: i.name, family: i.family, version: i.version, min_disk_gb: i.minDiskGb, default_user: i.defaultUser })),
+      data: cat.images.map((i) => ({ slug: i.slug, name: i.name, family: i.family, os: i.os, version: i.version, min_disk_gb: i.minDiskGb, min_memory_mb: i.minRamMb, default_user: i.defaultUser })),
     });
   });
 

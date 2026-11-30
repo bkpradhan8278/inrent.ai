@@ -238,7 +238,8 @@ const serverFields = {
   bandwidth_gb: int,
   ipv4: nullableStr,
   region: obj({ slug: str, name: str, city: str }),
-  image: obj({ slug: str, name: str, family: str, default_user: str }),
+  image: obj({ slug: str, name: str, family: str, os: { type: "string", enum: ["linux", "windows"] }, default_user: str }),
+  setup_pending: { type: "boolean", description: "Windows: true while the first-boot setup still runs (about 5-10 minutes); log in once it is false" },
   plan: { type: ["object", "null"], required: ["slug", "name"], additionalProperties: false, properties: { slug: str, name: str } },
   firewall_enabled: bool,
   backups_enabled: bool,
@@ -274,7 +275,7 @@ const computeSchemas = {
     available_plans: { type: "array", items: str, description: "Plan slugs that can be ordered here right now" },
     images: { type: "array", items: str, description: "Image slugs available here" },
   }),
-  Image: obj({ slug: str, name: str, family: str, version: str, min_disk_gb: int, default_user: str }),
+  Image: obj({ slug: str, name: str, family: str, os: { type: "string", enum: ["linux", "windows"] }, version: str, min_disk_gb: int, min_memory_mb: int, default_user: str }),
   Plan: obj({
     slug: str,
     name: str,

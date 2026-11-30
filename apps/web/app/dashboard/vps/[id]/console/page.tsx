@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { isWindowsImage } from "@inrent/core";
 import { NotFoundError } from "@inrent/services";
 import { loadInstance } from "@inrent/services/vps";
 import { requireOrgPermission } from "@/lib/session";
@@ -28,6 +29,8 @@ export default async function ConsolePage({
     running: row.status === "RUNNING",
     simulated: row.node?.driver === "SIMULATOR",
   };
+  // Windows has no serial console: always the screen (with Ctrl+Alt+Del).
+  if (isWindowsImage(row.image)) return <VncConsole key="screen" {...props} windows />;
   // Text (serial) by default; ?view=screen opens the graphical console.
   if (view === "screen") return <VncConsole key="screen" {...props} />;
   return <SerialConsole key="text" {...props} ipv4={row.ips[0]?.address ?? null} />;

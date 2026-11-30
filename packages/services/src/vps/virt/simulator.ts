@@ -206,4 +206,17 @@ export class SimulatorDriver implements VirtDriver {
   async setPassword(_ref: string, _user: string, _password: string): Promise<void> {
     await delay(1500 / speed());
   }
+
+  /** Pretends Windows' first boot takes a minute (scaled by SIMULATOR_SPEED). */
+  static readonly WINDOWS_SETUP_MS = 60_000;
+
+  async guestSetupState(_ref: string, since: Date): Promise<"pending" | "complete"> {
+    return Date.now() - since.getTime() >= SimulatorDriver.WINDOWS_SETUP_MS / speed()
+      ? "complete"
+      : "pending";
+  }
+
+  async forgetCloudInitPassword(): Promise<void> {
+    // No hypervisor configuration holds a password here.
+  }
 }

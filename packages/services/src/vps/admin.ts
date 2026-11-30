@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import {
+  effectiveLicense,
   formatBackupWindow,
+  isWindowsImage,
   planLimitsOf,
   planLimitsProblem,
   scheduledDeletionAt,
@@ -10,7 +12,7 @@ import {
   type VpsPlanLimits,
 } from "@inrent/core";
 import { secretHint } from "@inrent/core/server";
-import { prisma, Prisma, type VpsCategory, type VpsDriver } from "@inrent/db";
+import { prisma, Prisma, type VpsCategory, type VpsDriver, type VpsImageLicense } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireAdminPermission } from "../authz";
 import { NotFoundError, ValidationError } from "../errors";
@@ -30,6 +32,7 @@ import { getVpsBackupPolicy, vpsJobLane } from "./lanes";
 import { getSuspendedDeleteDays } from "./lifecycle";
 import { getVpsCreateCaps, MAX_SERVERS_PER_ORG, orgVpsLimits } from "./limits";
 import { driverFor, DriverError, simulatorAllowed } from "./virt";
+import { windowsAdminStatus } from "./windows";
 
 /**
  * Staff operations for Cloud VPS: regions, nodes (physical servers), IP pools, image templates,
@@ -96,8 +99,15 @@ export async function vpsAdminOverview(adminId: string) {
       getVpsCreateCaps(),
     ]);
   const backupPolicy = await getVpsBackupPolicy();
+  const windows = await windowsAdminStatus();
+  const imageFamily = new Map(images.map((i) => [i.id, i]));
   return {
     simulatorAllowed: simulatorAllowed(),
+    /**
+     * Windows Server: whether LICENSED templates are open to customers ("vps.windows.customer_enabled")
+     * and how many templates of each licence are mapped. Evaluation templates are staff-only.
+     */
+    windows,
     /** Days after which servers suspended for billing are deleted (0 = never). */
     suspendedDeleteDays: deleteDays,
     /** Ordering caps: servers before the first payment, servers per rolling 24 hours. */
@@ -150,7 +160,15 @@ export async function vpsAdminOverview(adminId: string) {
         capacity: { cpu: cap.cpu, ramMb: cap.ramMb, diskGb: cap.diskGb, instances: cap.instances },
         templates: mappings
           .filter((m) => m.nodeId === n.id)
-          .map((m) => ({ imageId: m.imageId, templateRef: m.templateRef })),
+          .map((m) => {
+            const img = imageFamily.get(m.imageId);
+            return {
+              imageId: m.imageId,
+              templateRef: m.templateRef,
+              /** NONE (Linux), EVALUATION (staff test servers only) or LICENSED (SPLA). */
+              license: img ? effectiveLicense(img, m.license) : m.license,
+            };
+          }),
       };
     }),
     images: images.map((i) => ({
@@ -160,6 +178,9 @@ export async function vpsAdminOverview(adminId: string) {
       family: i.family,
       version: i.version,
       minDiskGb: i.minDiskGb,
+      minRamMb: i.minRamMb,
+      defaultUser: i.defaultUser,
+      windows: isWindowsImage(i),
       enabled: i.enabled,
     })),
     plans: plans.map((p) => ({
@@ -175,6 +196,7 @@ export async function vpsAdminOverview(adminId: string) {
       priceHourlyCents: p.priceHourlyCents,
       tagline: p.tagline,
       active: p.active,
+      windowsLicenseMonthlyCents: p.windowsLicenseMonthlyCents,
       servers: p._count.instances,
       limits: planLimitsOf(p),
     })),
@@ -646,17 +668,41 @@ export async function updateVpsNode(
   });
 }
 
-/** Maps (or with templateRef = null, unmaps) an image to a template on a node. */
+/**
+ * Maps (or with templateRef = null, unmaps) an image to a template on a node.
+ *
+ * `license` says how the OS in that template is licensed. Linux templates are always NONE. A
+ * Windows template is EVALUATION (built from Microsoft's evaluation media: staff test servers
+ * only, never customers) unless staff explicitly mark it LICENSED, which they may only do for a
+ * template built from SPLA-licensed media. Omitted: an existing mapping keeps its licence, a new
+ * Windows one is EVALUATION.
+ */
 export async function setVpsNodeTemplate(
   adminId: string,
   nodeId: string,
   imageId: string,
   templateRef: string | null,
+  license?: VpsImageLicense,
 ) {
   await requireAdminPermission(adminId, "compute:write");
-  const node = await prisma.vpsNode.findUnique({ where: { id: nodeId } });
+  const [node, image] = await Promise.all([
+    prisma.vpsNode.findUnique({ where: { id: nodeId } }),
+    prisma.vpsImage.findUnique({ where: { id: imageId } }),
+  ]);
   if (!node) throw new NotFoundError("Node");
+  if (!image) throw new NotFoundError("Image");
+  if (license !== undefined && !["NONE", "EVALUATION", "LICENSED"].includes(license))
+    throw new ValidationError("Licence must be NONE, EVALUATION or LICENSED.");
+  const windows = isWindowsImage(image);
+  if (!windows && license && license !== "NONE")
+    throw new ValidationError("Only Windows templates have a licence mode.");
+  if (windows && license === "NONE")
+    throw new ValidationError(
+      "A Windows template is either an evaluation build (staff test servers only) or licensed under SPLA.",
+    );
   const ref = templateRef?.trim() ?? "";
+  let saved: VpsImageLicense | null = null;
+  let previousLicense: VpsImageLicense | null = null;
   if (!ref) {
     await prisma.vpsNodeImage.deleteMany({ where: { nodeId, imageId } });
   } else {
@@ -664,16 +710,36 @@ export async function setVpsNodeTemplate(
       throw new ValidationError(
         "For Proxmox, the template is the VMID of a cloud-init template, e.g. 9000.",
       );
+    const existing = await prisma.vpsNodeImage.findUnique({
+      where: { nodeId_imageId: { nodeId, imageId } },
+      select: { license: true, templateRef: true },
+    });
+    // A mapping keeps its licence only while it points at the same template. Re-pointing a Windows
+    // mapping (to the evaluation VMID, say) falls back to EVALUATION unless the caller explicitly
+    // confirms LICENSED, so a swap can never leave an evaluation build customer-sellable.
+    const refChanged = !!existing && existing.templateRef !== ref;
+    previousLicense = existing ? effectiveLicense(image, existing.license) : null;
+    saved = windows
+      ? (license ?? (existing && !refChanged ? previousLicense! : "EVALUATION"))
+      : "NONE";
     await prisma.vpsNodeImage.upsert({
       where: { nodeId_imageId: { nodeId, imageId } },
-      create: { nodeId, imageId, templateRef: ref },
-      update: { templateRef: ref },
+      create: { nodeId, imageId, templateRef: ref, license: saved },
+      update: { templateRef: ref, license: saved },
     });
   }
   await audit(adminId, "vps.template_mapped", "vps_node", nodeId, {
     imageId,
     templateRef: ref || null,
+    license: saved,
   });
+  // Marking a template LICENSED is the one thing that can open Windows to customers: always audited.
+  if (windows && saved === "LICENSED")
+    await audit(adminId, "vps.windows_template_licensed", "vps_node", nodeId, {
+      imageId,
+      templateRef: ref,
+      previousLicense,
+    });
 }
 
 // ── IP pool ──────────────────────────────────────────────────────────────────
@@ -796,10 +862,19 @@ export async function updateVpsPlan(
     tagline?: string;
     /** Disk and network limits (null = unlimited); servers get them when built, reinstalled or resized. */
     limits?: VpsPlanLimits;
+    /**
+     * Windows Server licence add-on per month in paise (SPLA), null = Windows not sold on this
+     * plan. The hook for selling Windows later: it must be set (and Windows opened to customers,
+     * with a LICENSED template) before customers can order Windows on the plan.
+     */
+    windowsLicenseMonthlyCents?: number | null;
   },
 ) {
   await requireAdminPermission(adminId, "compute:write");
   checkPlanPrices(input);
+  const w = input.windowsLicenseMonthlyCents;
+  if (w !== undefined && w !== null && (!Number.isInteger(w) || w < 0 || w > 10_000_000))
+    throw new ValidationError("The Windows licence add-on must be between ₹0 and ₹1,00,000 a month.");
   if (input.limits) {
     const problem = planLimitsProblem(input.limits);
     if (problem) throw new ValidationError(problem);
@@ -816,6 +891,7 @@ export async function updateVpsPlan(
       priceHourlyCents: input.priceHourlyCents,
       active: input.active,
       tagline: input.tagline,
+      windowsLicenseMonthlyCents: input.windowsLicenseMonthlyCents,
       ...(input.limits
         ? Object.fromEntries(VPS_PLAN_LIMIT_FIELDS.map((k) => [k, input.limits![k] ?? null]))
         : {}),

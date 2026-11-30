@@ -31,6 +31,8 @@ const noAgent = new Set<number>();
 /** VMs with no guest agent device in their configuration. */
 const agentOff = new Set<number>();
 const passwords = new Map<string, string>();
+/** Files inside guests, for agent/file-read: "<vmid>:<path>" → content. */
+const guestFiles = new Map<string, string>();
 const vms = new Map<
   number,
   {
@@ -152,7 +154,11 @@ beforeAll(async () => {
         const vm = vms.get(id);
         if (!vm) return send(500, { vmid: `VM ${id} does not exist` });
         if (rest === "/config" && call.method === "POST") {
-          for (const [k, v] of call.form) vm.config[k] = v;
+          for (const [k, v] of call.form) {
+            // Like Proxmox: "delete" lists options to remove.
+            if (k === "delete") for (const d of v.split(",")) delete vm.config[d];
+            else vm.config[k] = v;
+          }
           return send(200, null);
         }
         if (rest === "/config" && call.method === "GET") return send(200, vm.config);
@@ -239,6 +245,14 @@ beforeAll(async () => {
             port: "5901",
             ...(call.form.get("generate-password") === "1" ? { password: "Xy7!kQ2z" } : {}),
           });
+        if (rest === "/agent/file-read" && call.method === "GET") {
+          if (agentOff.has(id)) return send(500, { agent: "No QEMU guest agent configured" });
+          if (noAgent.has(id)) return send(500, { agent: "QEMU guest agent is not running" });
+          const content = guestFiles.get(`${id}:${call.query.get("file")}`);
+          return content === undefined
+            ? send(500, { agent: "can't open file: The system cannot find the file specified." })
+            : send(200, { content });
+        }
         if (rest === "/agent/set-user-password" && call.method === "POST") {
           if (agentOff.has(id)) return send(500, { agent: "No QEMU guest agent configured" });
           if (noAgent.has(id)) return send(500, { agent: "QEMU guest agent is not running" });
@@ -276,6 +290,7 @@ beforeEach(() => {
   noAgent.clear();
   agentOff.clear();
   passwords.clear();
+  guestFiles.clear();
   nextIds = [];
   datacenterFirewall = 1;
   ruleCounts = [];
@@ -946,5 +961,105 @@ describe("ProxmoxDriver", () => {
     calls = [];
     await d.vmUsageAll(vmsAsked);
     expect(calls.map((c) => c.path)).toEqual(["/nodes/pve1/qemu"]);
+  });
+
+  // ── Windows ───────────────────────────────────────────────────────────────
+
+  const windowsSpec: VmSpec = {
+    ...spec,
+    hostname: "win-1",
+    templateRef: "9010",
+    os: "windows",
+    user: "Administrator",
+    rootPassword: "Kq7!vR2-mXp9=Lw4sT8a",
+  };
+
+  it("configures a Windows server for Cloudbase-Init: Administrator, configdrive2, no SSH keys", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(windowsSpec);
+    const cfg = calls.find((c) => c.method === "POST" && c.path === `/nodes/pve1/qemu/${ref}/config`)!.form;
+    expect(cfg.get("ciuser")).toBe("Administrator");
+    expect(cfg.get("cipassword")).toBe(windowsSpec.rootPassword);
+    expect(cfg.get("citype")).toBe("configdrive2");
+    expect(cfg.get("ostype")).toBe("win11");
+    expect(cfg.has("sshkeys")).toBe(false);
+    expect(cfg.get("ipconfig0")).toBe("ip=203.0.113.10/24,gw=203.0.113.1");
+    expect(cfg.get("nameserver")).toBe("1.1.1.1 8.8.8.8");
+    // No serial port is added: Windows uses the Screen console.
+    expect(cfg.has("serial0")).toBe(false);
+    // The same NIC (MAC kept), firewall flag, memory and CPU handling as Linux.
+    expect(cfg.get("net0")).toBe("virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,firewall=1");
+    expect(cfg.get("balloon")).toBe("0");
+    expect(cfg.get("cpuunits")).toBe("1024");
+    expect(calls.find((c) => c.path.endsWith("/resize"))!.form.get("size")).toBe("60G");
+  });
+
+  it("builds the same form for Linux as before: root, keys, no Windows options", () => {
+    const form = ProxmoxDriver.configForm({}, spec, "virtio,bridge=vmbr0,firewall=1", "9.9.9.9");
+    expect(form.ciuser).toBe("root");
+    expect(form.citype).toBeUndefined();
+    expect(form.ostype).toBeUndefined();
+    expect(decodeURIComponent(String(form.sshkeys))).toBe(spec.sshKeys.join("\n"));
+    // A spec that names Windows drops the keys even if some were passed.
+    const win = ProxmoxDriver.configForm({}, { ...spec, os: "windows" }, "virtio,bridge=vmbr0,firewall=1", "9.9.9.9");
+    expect(win.sshkeys).toBeUndefined();
+    expect(win.ciuser).toBe("Administrator");
+  });
+
+  it("applies the same anti-spoofing and SMTP block to a Windows server's VM", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(windowsSpec);
+    await d.applyFirewall(
+      ref,
+      true,
+      [{ direction: "in", action: "accept", protocol: "tcp", portRange: "3389", sourceCidr: "0.0.0.0/0", note: "RDP" }],
+      ["203.0.113.10"],
+      windowsSpec.instanceId,
+    );
+    const vm = vms.get(Number(ref))!;
+    expect(vm.rules[0]).toMatchObject({ type: "out", action: "DROP", proto: "tcp", dport: "25" });
+    expect(vm.rules[1]).toMatchObject({ type: "in", action: "ACCEPT", proto: "tcp", dport: "3389" });
+    expect(vm.ipsets.get(ProxmoxDriver.IPFILTER_SET)).toEqual(["203.0.113.10"]);
+    expect(vm.options).toMatchObject({ enable: "1", ipfilter: "1", macfilter: "1", policy_in: "DROP" });
+  });
+
+  it("reports Windows setup as complete only once the guest agent reads Cloudbase-Init's marker", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(windowsSpec);
+    noAgent.add(Number(ref));
+    expect(await d.guestSetupState(ref)).toBe("pending");
+    noAgent.delete(Number(ref));
+    expect(await d.guestSetupState(ref)).toBe("pending");
+    guestFiles.set(`${ref}:${ProxmoxDriver.WINDOWS_READY_MARKER}`, "ready 2026-11-30T12:00:00 WIN-1\r\n");
+    expect(await d.guestSetupState(ref)).toBe("complete");
+    const read = calls.filter((c) => c.path.endsWith("/agent/file-read")).at(-1)!;
+    expect(read.method).toBe("GET");
+    expect(read.query.get("file")).toBe("C:\\ProgramData\\INRENT\\setup-complete.txt");
+  });
+
+  it("removes the plain-text Windows password from the VM configuration once it was applied", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(windowsSpec);
+    expect(vms.get(Number(ref))!.config.cipassword).toBe(windowsSpec.rootPassword);
+    await d.forgetCloudInitPassword(ref);
+    expect(vms.get(Number(ref))!.config.cipassword).toBeUndefined();
+    const del = calls.find((c) => c.method === "POST" && c.form.get("delete") === "cipassword")!;
+    expect(del.path).toBe(`/nodes/pve1/qemu/${ref}/config`);
+    // Again (a retried check) or for a VM that is gone: nothing to do, no error.
+    const before = calls.length;
+    await d.forgetCloudInitPassword(ref);
+    await d.forgetCloudInitPassword("999");
+    expect(calls.slice(before).filter((c) => c.method === "POST")).toHaveLength(0);
+  });
+
+  it("resets the Administrator password of a Windows server through the guest agent", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(windowsSpec);
+    await d.setPassword(ref, "Administrator", "Zx8@nQ4-pLm7+Rt2wYe5");
+    expect(passwords.get(`${ref}:Administrator`)).toBe("Zx8@nQ4-pLm7+Rt2wYe5");
+    agentOff.add(Number(ref));
+    const err = await d.setPassword(ref, "Administrator", "Zx8@nQ4-pLm7+Rt2wYe5").catch((e: unknown) => e);
+    expect((err as DriverError).message).toMatch(/in Windows/);
+    expect((err as DriverError).message).not.toMatch(/passwd/);
   });
 });

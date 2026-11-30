@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { isWindowsImage } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
@@ -24,6 +25,10 @@ import { driverFor, type SerialConsole, type VncConsole } from "./virt";
  */
 
 export const CONSOLE_TICKET_TTL_MS = 60_000;
+
+/** Windows has no serial console: its templates have no serial port and Windows uses its screen. */
+export const WINDOWS_NO_TEXT_CONSOLE =
+  "Windows servers have no text console. Use the Screen console (keyboard, mouse and Ctrl+Alt+Del), or connect with Remote Desktop.";
 
 /** "serial": text console over the VM's serial port. "vnc": the VM's screen, keyboard and mouse. */
 export type ConsoleMode = "serial" | "vnc";
@@ -134,6 +139,8 @@ export async function issueConsoleTicket(
       `The console is available while the server is running. It is ${row.status.toLowerCase()}.`,
     );
   if (!row.driverRef) throw new ConflictError("The server has no VM yet.");
+  if (mode === "serial" && isWindowsImage(row.image))
+    throw new ConflictError(WINDOWS_NO_TEXT_CONSOLE);
   if (mode === "vnc" && row.node?.driver === "SIMULATOR")
     throw new ConflictError(
       "The graphical console is not available for simulated servers: there is no real screen to show. Use the text console.",
@@ -185,11 +192,12 @@ export async function authorizeConsoleTicket(
   await requireOrgPermission(p.u, p.o, "compute:write");
   const inst = await prisma.vpsInstance.findFirst({
     where: { id: p.i, organizationId: p.o, deletedAt: null },
-    include: { node: true },
+    include: { node: true, image: { select: { family: true } } },
   });
   if (!inst || !inst.node) throw new NotFoundError("Server");
   if (inst.status !== "RUNNING" || !inst.driverRef)
     throw new ConflictError("The server is not running.");
+  if (p.m === "serial" && isWindowsImage(inst.image)) throw new ConflictError(WINDOWS_NO_TEXT_CONSOLE);
   const node = inst.node;
   const ref = inst.driverRef;
   return {
