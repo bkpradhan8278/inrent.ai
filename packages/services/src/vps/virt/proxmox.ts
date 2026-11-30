@@ -27,6 +27,27 @@ import {
  */
 const PINNED_AGENT = new https.Agent({ keepAlive: true, maxCachedSessions: 0 });
 
+type GuestFs = { mountpoint: string; "used-bytes"?: number; "total-bytes"?: number };
+
+/** Used share of the system disk from the guest agent: "/" on Linux, "C:\" on Windows. */
+export function systemDiskPct(fs: GuestFs[] | undefined): number {
+  const list = fs ?? [];
+  const root =
+    list.find((f) => f.mountpoint === "/") ??
+    list.find((f) => /^c:\\?$/i.test(f.mountpoint)) ??
+    list.find((f) => /^[a-z]:\\?$/i.test(f.mountpoint));
+  return root?.["total-bytes"] ? ((root["used-bytes"] ?? 0) / root["total-bytes"]) * 100 : 0;
+}
+
+/**
+ * Memory in use as a share of the plan. Without the balloon device Proxmox reports the QEMU
+ * process's host memory, which includes QEMU's own overhead and, once a guest has touched all of
+ * its RAM (Windows does at boot), can exceed the VM's size: cap it at 100.
+ */
+export function memPct(mem: number, maxmem: number): number {
+  return maxmem > 0 ? Math.min(100, (mem / maxmem) * 100) : 0;
+}
+
 /**
  * Proxmox VE driver (KVM/QEMU guests, cloud-init templates).
  *
@@ -649,16 +670,16 @@ export class ProxmoxDriver implements VirtDriver {
     // Real disk usage is only known through the QEMU guest agent; without it Proxmox reports 0.
     let diskPct = cur.maxdisk > 0 && cur.disk > 0 ? (cur.disk / cur.maxdisk) * 100 : 0;
     if (!diskPct) {
-      const fs = await this.request<{
-        result?: { mountpoint: string; "used-bytes"?: number; "total-bytes"?: number }[];
-      }>("GET", `${this.n}/qemu/${ref}/agent/get-fsinfo`).catch(() => null);
-      const root = fs?.result?.find((f) => f.mountpoint === "/");
-      if (root?.["total-bytes"]) diskPct = ((root["used-bytes"] ?? 0) / root["total-bytes"]) * 100;
+      const fs = await this.request<{ result?: GuestFs[] }>(
+        "GET",
+        `${this.n}/qemu/${ref}/agent/get-fsinfo`,
+      ).catch(() => null);
+      diskPct = systemDiskPct(fs?.result);
     }
     return {
       state: "running",
       cpuPct: round(Math.min(100, cur.cpu * 100)),
-      ramPct: round(cur.maxmem ? (cur.mem / cur.maxmem) * 100 : 0),
+      ramPct: round(memPct(cur.mem, cur.maxmem)),
       diskPct: round(diskPct),
       netInKbps: round(((last?.netin ?? 0) * 8) / 1000),
       netOutKbps: round(((last?.netout ?? 0) * 8) / 1000),
@@ -722,19 +743,18 @@ export class ProxmoxDriver implements VirtDriver {
         if (cached && now - cached.at < ProxmoxDriver.DISK_REFRESH_MS) diskPct = cached.pct;
         else if (diskReads < ProxmoxDriver.DISK_READS_PER_PASS) {
           diskReads++;
-          const fs = await this.request<{
-            result?: { mountpoint: string; "used-bytes"?: number; "total-bytes"?: number }[];
-          }>("GET", `${this.n}/qemu/${ref}/agent/get-fsinfo`).catch(() => null);
-          const root = fs?.result?.find((f) => f.mountpoint === "/");
-          if (root?.["total-bytes"]) diskPct = ((root["used-bytes"] ?? 0) / root["total-bytes"]) * 100;
+          const fs = await this.request<{ result?: GuestFs[] }>(
+            "GET",
+            `${this.n}/qemu/${ref}/agent/get-fsinfo`,
+          ).catch(() => null);
+          diskPct = systemDiskPct(fs?.result);
           ProxmoxDriver.diskSamples.set(key, { at: now, pct: diskPct });
         } else diskPct = cached?.pct ?? 0;
       }
-      const maxmem = Number(v.maxmem ?? 0);
       out.set(ref, {
         state: "running",
         cpuPct: round(Math.min(100, Number(v.cpu ?? 0) * 100)),
-        ramPct: round(maxmem ? (Number(v.mem ?? 0) / maxmem) * 100 : 0),
+        ramPct: round(memPct(Number(v.mem ?? 0), Number(v.maxmem ?? 0))),
         diskPct: round(diskPct),
         netInKbps: round(((netin - prev.netin) * 8) / 1000 / seconds),
         netOutKbps: round(((netout - prev.netout) * 8) / 1000 / seconds),
