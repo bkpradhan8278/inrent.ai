@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Fake pvesm: "pvesm path local:import/<file>" is a file in $FAKE_STATE/import.
+set -u
+[ "$1" = path ] || { echo "fake pvesm: unexpected $*" >&2; exit 1; }
+echo "$FAKE_STATE/import/${2#*:import/}"

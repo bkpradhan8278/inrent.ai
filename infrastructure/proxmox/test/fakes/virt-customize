@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Fake virt-customize: records its arguments and keeps a copy of each --run script.
+set -u
+S="$FAKE_STATE"
+printf '%s\n' "$@" >"$S/customize-args"
+prev=""
+for a in "$@"; do
+  [ "$prev" = --run ] && cp "$a" "$S/run-$(basename "$a")"
+  prev="$a"
+done
+# Another run's VMs that appear while this build customizes (files in $FAKE_STATE/appear-customize).
+if [ -d "$S/appear-customize" ]; then cp "$S/appear-customize"/* "$S/vm/"; fi
+[ -f "$S/fail-customize" ] && { echo "virt-customize: error: command exited with an error" >&2; exit 1; }
+exit 0

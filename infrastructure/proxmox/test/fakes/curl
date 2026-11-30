@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Fake curl: every URL returns the vendor checksum file the test wrote.
+set -u
+echo "curl $*" >>"$FAKE_STATE/calls"
+cat "$FAKE_STATE/sums"

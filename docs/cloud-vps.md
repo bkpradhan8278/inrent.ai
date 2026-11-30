@@ -62,27 +62,66 @@ scp infrastructure/proxmox/*.sh root@<node>:/root/inrent/
 ssh root@<node> bash /root/inrent/build-template.sh ubuntu-24.04 9003
 ```
 
-It downloads the vendor's cloud image, applies all updates, installs the QEMU guest agent and unattended security upgrades, and converts the result to a template. [Images and templates](#images-and-templates) has the image list, the VMIDs and the refresh.
+It downloads the vendor's cloud image, applies all updates, installs the QEMU guest agent and unattended security upgrades, and converts the result to a template. A build takes about 2–10 minutes, most of it downloading the image and the updates; run it in the background with a log, e.g. `mkdir -p /var/log/inrent-templates && setsid nohup bash /root/inrent/build-template.sh debian-12 9004 > /var/log/inrent-templates/debian-12.log 2>&1 &`. Do not copy new scripts over ones a build is running (bash reads a running script from its file): copy them under another name and `mv` them into place. [Images and templates](#images-and-templates) has the image list, the VMIDs and the refresh.
 
 INRENT turns off cloud-init's package upgrade at first boot, so a template must already carry its updates and automatic security updates. Templates made before `build-template.sh` (the old manual builds that only added the guest agent, such as 9001) get neither: rebuild them with the script.
 
 ## Images and templates
 
-| Image | Template VMID |
-|---|---|
-| `ubuntu-24.04` | 9003 |
-| `ubuntu-22.04` | 9002 |
-| `debian-13` | 9005 |
-| `debian-12` | 9004 |
-| `almalinux-9` | 9006 |
-| `rocky-9` | 9007 |
-| `windows-server-2022` | 9010 (evaluation, staff-only: see [Windows Server](#windows-server)) |
+| Image | Template VMID | Name on the node |
+|---|---|---|
+| `ubuntu-24.04` | 9003 | `tpl-ubuntu-24.04` |
+| `ubuntu-22.04` | 9002 | `tpl-ubuntu-22.04` |
+| `debian-13` | 9005 | `tpl-debian-13` |
+| `debian-12` | 9004 | `tpl-debian-12` |
+| `almalinux-9` | 9006 | `tpl-almalinux-9` |
+| `rocky-9` | 9007 | `tpl-rocky-9` |
+| `windows-server-2022` | 9010 | evaluation, staff-only: see [Windows Server](#windows-server) |
 
-- **Tested** on Proxmox VE 9.2.2 (30 Nov 2026) with `debian-12` only: a build, a `--replace` while a clone of the old template was running (it waited for the clone, then swapped), and a server cloned from the template (root SSH with a key, cloud-init done about 30 seconds after start, guest agent answering, password set through the agent). The other images have not been built yet; check each the same way before selling it.
-- The scripts never use 9000 or 9001. 9001 is an existing template built by hand; the builder refuses to overwrite a VM that is not an INRENT template.
-- **After a build**, map each VMID to its image for every node in **Admin → Cloud VPS → Images**.
-- **Refresh.** `refresh-templates.sh [image ...]` rebuilds the templates from the vendors' current images under the same VMIDs, so nothing changes in Admin. Nothing schedules it: run it by hand as root on the node, off-peak, e.g. monthly (`ssh root@<node> bash /root/inrent/refresh-templates.sh`). To schedule it, add a cron line such as `0 3 1 * * root bash /root/inrent/refresh-templates.sh` in `/etc/cron.d/inrent-templates`. Logs go to `/var/log/inrent-templates/<date>.log`.
+- The scripts never use 9000 or 9001. 9001 (`tpl-ubuntu-2404-agent`) is the old template built by hand; keep it as a fallback until 9003 is mapped everywhere. The builder refuses to overwrite a VM that is not an INRENT template.
+- **After a build**, map each VMID to its image on every node: **Admin → Cloud VPS → Nodes → Templates** on the node (see [Registering the templates in production](#registering-the-templates-in-production)).
+- **Refresh.** `refresh-templates.sh [image ...]` rebuilds the templates from the vendors' current images under the same VMIDs, so nothing changes in Admin. Nothing schedules it: run it by hand as root on the node, off-peak, e.g. monthly (`ssh root@<node> bash /root/inrent/refresh-templates.sh`). To schedule it, add a cron line such as `0 3 1 * * root bash /root/inrent/refresh-templates.sh` in `/etc/cron.d/inrent-templates`. Logs go to `/var/log/inrent-templates/<date>.log`. After a refresh, create one test server per image (as below).
 - While replacing, the new template is built at a staging VMID (VMID + 1000, e.g. 10003). The builder waits for running clones of the old template (customer creates) before destroying it. A failure before the swap, or a template that stays locked, keeps the old template and removes the staging VM, so running it again works. If the copy fails after the old template was destroyed, the staging VMID holds the new template and the script says so (refresh prints an `ALERT`): map the staging VMID in Admin, or free space and `qm clone <staging> <vmid> --full 1`, then `qm template <vmid>`.
+- One `build-template.sh` runs at a time on a node (a lock in `/run/lock`): a second one, such as a manual build during a scheduled refresh, stops at once with "another build-template.sh is running on this node". A failed build removes only a VM it created itself, never another build's template or staging VM.
+- **What the builder handles per image** (each found on the first real builds): images smaller than 4 GB are grown first, or Ubuntu 22.04's full upgrade runs out of space; `needrestart` is suspended, or Ubuntu 22.04's upgrade hangs without a terminal; on AlmaLinux and Rocky the image's own kernel command line is pinned while `dnf` installs a new kernel (Rocky's image has no `/etc/kernel/cmdline`, so the new kernel's boot entry got the build appliance's `root=` and the server stopped in the dracut shell), boot entries of removed kernels are deleted, and SELinux labels are set with the image's own `setfiles` (virt-customize's relabel needs tools Debian's libguestfs lacks and otherwise leaves `/.autorelabel`, which costs every new server a full relabel and a reboot on first boot). Every package step has a time limit (45 minutes for the upgrade, 20 minutes for the rest), so a hang fails the build instead of blocking a refresh.
+- Tests: `bash infrastructure/proxmox/test/build-template.test.sh` runs the builder and the refresh against fake Proxmox tools (CI runs it with ShellCheck).
+
+### Built and tested (30 Nov 2026)
+
+Built on node `pve` (Proxmox VE 9.2.2) with `build-template.sh`, each vendor checksum read from the vendor's checksum file over HTTPS, verified by Proxmox's download and again by the script:
+
+| VMID | Image | OS in the template | Vendor checksum |
+|---|---|---|---|
+| 9002 | `ubuntu-22.04` | Ubuntu 22.04.5 LTS, kernel 5.15.0-204 | SHA256 `77d19e53656f87c95f1f6c6be59c789083b3f77fa08f9d88011ee04085c61f87` (`jammy-server-cloudimg-amd64.img`) |
+| 9003 | `ubuntu-24.04` | Ubuntu 24.04.5 LTS, kernel 6.8.0-151 | SHA256 `04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94` (`noble-server-cloudimg-amd64.img`) |
+| 9004 | `debian-12` | Debian 12 (bookworm), kernel 6.1.0-57 | SHA512 `946b917a37882f16e5b3b0b2cbe5744637d0cd36190b5b53cbb21d14a54557d5b45e9e523021b8f52c1707dbe470489f3515458e0680ded76ee2574b4a8daf1b` (`debian-12-genericcloud-amd64.qcow2`) |
+| 9005 | `debian-13` | Debian 13 (trixie), kernel 6.12.118 | SHA512 `76488ba3bea2349cc595fedad7748b8ba98d6b36da398eaf2bbbae3db896ba1017d4ff41cd277926784cef2c1c11145a0d600f9b4afde9b8f174d698db0cda03` (`debian-13-genericcloud-amd64.qcow2`) |
+| 9006 | `almalinux-9` | AlmaLinux 9.9, kernel 5.14.0-741.27.1 | SHA256 `50e428e36083531995df84302268b95f0bf30db1d5e6b931f73dc40642dd77bb` (`AlmaLinux-9-GenericCloud-latest.x86_64.qcow2`) |
+| 9007 | `rocky-9` | Rocky Linux 9.9, kernel 5.14.0-741.28.1 | SHA256 `4f88f4209de50813d8054ab97309e7169a580206a0c4ea04f375d36c4846d50e` (`Rocky-9-GenericCloud-Base.latest.x86_64.qcow2`) |
+
+Each was then registered for the dev node and checked with one staff test server (Nano, 25 GB, static address on the LAN) created through INRENT and deleted through INRENT afterwards. Every server: root logged in over SSH with the password INRENT showed once; `cloud-init status` done with no errors; no package upgrade at first boot (cloud-init's upgrade module did nothing; the updates were applied when the template was built); the guest agent answered (`qm guest cmd <vmid> ping`); new SSH host keys and machine-id; automatic updates on (`unattended-upgrades` and `apt-daily-upgrade.timer`, or `dnf-automatic.timer` with `upgrade_type = security`); SELinux enforcing on AlmaLinux and Rocky. **Reset root password** (through the guest agent) was checked on Ubuntu 22.04, Debian 12, AlmaLinux 9 and Rocky Linux 9, each logging in with the new password.
+
+Time from **Create** to root password login over SSH, and to `cloud-init status` done. Cloning, configuring and starting took about 20–25 seconds of it when servers were created one or two at a time; the second figure in brackets is from three creates at once.
+
+| Template | Login | cloud-init done |
+|---|---|---|
+| 9002 `ubuntu-22.04` | 53–56 s | 58–62 s |
+| 9003 `ubuntu-24.04` | 48 s (67 s) | 50 s (69 s) |
+| 9004 `debian-12` | 43–48 s | 44–49 s |
+| 9005 `debian-13` | 36–38 s | 38–40 s |
+| 9006 `almalinux-9` | 38 s (53 s) | 40 s (55 s) |
+| 9007 `rocky-9` | 38 s (53 s) | 40 s (56 s) |
+
+**Before** (9001, the hand-built Ubuntu 24.04 template, with the first-boot upgrade INRENT used to ask for, measured by re-running cloud-init's first boot on a server cloned from 9001): cloud-init finished **272 seconds** after start, having upgraded 79 packages and installed 6 (a new kernel among them). With the upgrade off (as now), a 9001 server finishes cloud-init within seconds of booting but carries those 79 pending updates. 9001 also does not accept root password logins over SSH (only keys and the console), because its image keeps Ubuntu's `PasswordAuthentication no`.
+
+### Registering the templates in production
+
+Production uses the same node, so the same VMIDs apply. On **admin.inrent.ai** (2FA required):
+
+1. **Cloud VPS → Nodes**, the node's **Templates** button. For each image enter its VMID from the table above and **Save** that row: `ubuntu-24.04` 9003 (replaces 9001), `ubuntu-22.04` 9002, `debian-13` 9005, `debian-12` 9004, `almalinux-9` 9006, `rocky-9` 9007. Leave `windows-server-2022` as it is (9010, Evaluation).
+2. **Cloud VPS → Images**: the **Templates** column now shows the node and VMID for each image. Switch **Offered** on for the images you want customers to see (and off for any without a template).
+3. **Cloud VPS → Create test server**: one server per image. Log in as root with the password shown once (SSH, or the Text console), check `cloud-init status` says `done`, then delete the server.
+4. Keep 9001 on the node for a while as a fallback; servers are full clones, so nothing depends on it once 9003 is mapped. Remove it later with `qm destroy 9001` on the node.
 
 ## Windows Server
 
@@ -126,7 +165,7 @@ ssh root@<node> bash /root/inrent/build-windows-template.sh 9010 --ip <free addr
 
 Progress is printed from the guest's status file (read through the guest agent); the log is `/var/log/inrent-templates/windows-<vmid>.log` when started as below. A failure inside Windows stops the build and leaves the VM running for inspection (`C:\inrent-build\build.log`); other failures remove it. If the node reboots or loses power during a build, start the script again with the same options plus `--resume`: it starts the stopped build VM, whose guest carries on from the stage it reached, and finishes the template (never use `--resume` after the log says "Sysprep finished").
 
-**Refresh.** Windows evaluation templates should be rebuilt at least every few months (updates; Microsoft's evaluation period is 180 days and INRENT does not track or reset it, so treat evaluation test servers as short-lived and delete them when done): `bash build-windows-template.sh 9010 --replace --ip … --gw …`. It builds at the staging VMID 10010 and swaps it in like the Linux builder. Running it in the background: `setsid nohup bash /root/inrent/build-windows-template.sh 9010 --replace --ip … --gw … > /var/log/inrent-templates/windows-9010.log 2>&1 &`.
+**Refresh.** Windows evaluation templates should be rebuilt at least every few months (updates; Microsoft's evaluation period is 180 days and INRENT does not track or reset it, so treat evaluation test servers as short-lived and delete them when done): `bash build-windows-template.sh 9010 --replace --ip … --gw …`. It builds at the staging VMID 10010 and swaps it in like the Linux builder. Running it in the background: `mkdir -p /var/log/inrent-templates && setsid nohup bash /root/inrent/build-windows-template.sh 9010 --replace --ip … --gw … > /var/log/inrent-templates/windows-9010.log 2>&1 &`.
 
 **Licensed (SPLA) template, later.** Build it from the SPLA media Microsoft provides (not by converting the evaluation build), with the SPLA product key or KMS setup as Microsoft's SPLA terms require, at its own VMID; map it as **Licensed (SPLA)**; set `windowsLicenseMonthlyCents` on the plans; then switch on **Offer to customers**.
 

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake flock: the lock is free unless $FAKE_STATE/locked exists (another build holds it).
+echo "flock $*" >>"$FAKE_STATE/calls"
+[ ! -f "$FAKE_STATE/locked" ]

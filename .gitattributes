@@ -2,5 +2,6 @@
 # Windows clones with core.autocrlf=true, which would otherwise give them CRLF and break them.
 *.sh text eol=lf
 scripts/test/fakes/* text eol=lf
+infrastructure/proxmox/test/fakes/* text eol=lf
 # Windows batch files run on Windows (the template build): keep them CRLF.
 *.cmd text eol=crlf

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Fake qm for build-template.test.sh: VMs are files in $FAKE_STATE/vm/<vmid>.
+set -u
+S="$FAKE_STATE"
+echo "qm $*" >>"$S/calls"
+cmd="$1"; shift
+case "$cmd" in
+  config)
+    [ -f "$S/vm/$1" ] || { echo "Configuration file 'nodes/pve/qemu-server/$1.conf' does not exist" >&2; exit 2; }
+    cat "$S/vm/$1" ;;
+  create)
+    vmid="$1"; shift; name=""; desc=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --name) name="$2"; shift 2 ;;
+        --description) desc="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    # Another run's VMs that appear just before this create (files in $FAKE_STATE/appear-create).
+    if [ -d "$S/appear-create" ]; then cp "$S/appear-create"/* "$S/vm/"; fi
+    # Proxmox refuses a VMID that exists, and leaves that VM as it is.
+    [ -f "$S/vm/$vmid" ] && { echo "unable to create VM $vmid - VM $vmid already exists on node 'pve'" >&2; exit 2; }
+    # qm config shows the description URL-encoded, as Proxmox does.
+    printf 'name: %s\ndescription: %s\n' "$name" "${desc//:/%3A}" >"$S/vm/$vmid"
+    # A create that fails half-way leaves the VM behind.
+    [ -f "$S/fail-create" ] && { echo "fake: create failed" >&2; exit 1; }
+    exit 0 ;;
+  template)
+    [ -f "$S/vm/$1" ] || exit 2
+    echo "template: 1" >>"$S/vm/$1" ;;
+  clone)
+    [ -f "$S/fail-clone" ] && { echo "fake: clone failed" >&2; exit 1; }
+    grep -v '^template:' "$S/vm/$1" >"$S/vm/$2" ;;
+  set)
+    vmid="$1"; shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --description) sed -i '/^description:/d' "$S/vm/$vmid"; echo "description: ${2//:/%3A}" >>"$S/vm/$vmid"; shift 2 ;;
+        *) shift ;;
+      esac
+    done ;;
+  destroy)
+    if [ -f "$S/destroy-fails" ] && [ "$(cat "$S/destroy-fails")" -gt 0 ]; then
+      echo $(($(cat "$S/destroy-fails") - 1)) >"$S/destroy-fails"
+      echo "fake: VM is locked (clone)" >&2; exit 1
+    fi
+    rm -f "$S/vm/$1" ;;
+  *) echo "fake qm: unexpected $cmd" >&2; exit 1 ;;
+esac

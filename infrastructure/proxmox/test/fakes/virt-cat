@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo 'PRETTY_NAME="Fake Linux 1"'

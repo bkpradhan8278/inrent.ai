@@ -25,7 +25,7 @@ declare -A VMIDS=(
 ORDER=(ubuntu-24.04 ubuntu-22.04 debian-13 debian-12 almalinux-9 rocky-9)
 [ $# -gt 0 ] && ORDER=("$@")
 
-LOG_DIR=/var/log/inrent-templates
+LOG_DIR="${INRENT_TEMPLATE_LOG_DIR:-/var/log/inrent-templates}"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/$(date -u +%Y%m%d-%H%M).log"
 failed=()

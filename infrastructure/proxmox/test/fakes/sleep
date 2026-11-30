@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake sleep: the builder's waits (task polls, clone waits, destroy retries) pass instantly.
+echo "sleep $*" >>"$FAKE_STATE/calls"

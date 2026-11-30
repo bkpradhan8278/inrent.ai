@@ -127,6 +127,14 @@ jobs:
             scripts/test/deploy-compose.test.sh scripts/test/fakes/* infrastructure/backup/inrent-backup.sh
       - name: Deploy and rollback tests (fake docker, ssh and curl)
         run: sh scripts/test/deploy-compose.test.sh
+      - name: Cloud VPS template builder (bash syntax, ShellCheck, tests with fake Proxmox tools)
+        run: |
+          for f in infrastructure/proxmox/*.sh infrastructure/proxmox/test/*.sh infrastructure/proxmox/test/fakes/*; do
+            bash -n "$f" || exit 1
+          done
+          shellcheck -s bash infrastructure/proxmox/build-template.sh infrastructure/proxmox/refresh-templates.sh \
+            infrastructure/proxmox/test/build-template.test.sh infrastructure/proxmox/test/fakes/*
+          bash infrastructure/proxmox/test/build-template.test.sh
       - name: actionlint (workflow syntax)
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color .github/workflows/*.yml
 

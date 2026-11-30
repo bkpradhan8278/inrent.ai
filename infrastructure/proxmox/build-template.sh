@@ -19,7 +19,8 @@
 # What it does:
 #   1. Reads the vendor's checksum file over HTTPS and downloads the image with the Proxmox
 #      download-url API, which verifies that checksum (and the script checks it again).
-#   2. Customizes a copy offline with virt-customize: all updates applied, qemu-guest-agent,
+#   2. Customizes a copy offline with virt-customize (an image smaller than 4 GB is grown first,
+#      so the upgrade fits): all updates applied, qemu-guest-agent,
 #      unattended security upgrades, root login (password shown once by INRENT, or SSH keys),
 #      then cleaned so every clone is unique (cloud-init state, machine-id, SSH host keys,
 #      shell history, package caches, logs).
@@ -34,12 +35,16 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
 [ "$(id -u)" = 0 ] || die "run as root on the Proxmox node"
-for tool in pvesh qm pvesm curl virt-customize virt-sparsify virt-cat qemu-img; do
+for tool in pvesh qm pvesm curl virt-customize virt-sparsify virt-cat qemu-img flock; do
   command -v "$tool" >/dev/null || die "$tool not found (apt install libguestfs-tools curl)"
 done
+# One build per node: overlapping builds (a cron refresh and a manual run) would race for the
+# same VMIDs. The lock is released when this script exits.
+exec 9>"${INRENT_TEMPLATE_LOCK:-/run/lock/inrent-build-template.lock}"
+flock -n 9 || die "another build-template.sh is running on this node"
 
 IMAGE="${1:-}"; VMID="${2:-}"
-[ -n "$IMAGE" ] && [ -n "$VMID" ] || { sed -n '2,20p' "$0"; exit 2; }
+if [ -z "$IMAGE" ] || [ -z "$VMID" ]; then sed -n '2,20p' "$0"; exit 2; fi
 shift 2
 STORAGE=local-lvm; IMPORT_STORAGE=local; BRIDGE=vmbr0; REPLACE=0; STAGING=""; KEEP=0
 while [ $# -gt 0 ]; do
@@ -92,6 +97,12 @@ is_inrent_template() {
   local cfg; cfg="$(qm config "$1" 2>/dev/null)" || return 1
   grep -q '^template: 1' <<<"$cfg" && grep -q 'INRENT template' <<<"$cfg"
 }
+# A VM this run created: its name and this run's id in the description (a VM that a failed
+# "qm create" left half-made carries both too). Another run's VM with the same name is not one.
+built_here() {
+  local c; c="$(qm config "$1" 2>/dev/null)" || return 1
+  grep -qx "name: tpl-$IMAGE" <<<"$c" && grep -q "Build $RUN_ID" <<<"$c"
+}
 # Waits for a Proxmox task (UPID) and fails when it did not end OK.
 wait_task() {
   local upid="$1" status
@@ -128,6 +139,7 @@ esac
 log "$ALGO $EXPECTED  $FILE"
 
 STAMP="$(date -u +%Y%m%d%H%M)"
+RUN_ID="$(date -u +%Y%m%d%H%M%S)-$$"   # written into the VM description; see built_here
 DL="inrent-src-$IMAGE-$STAMP.qcow2"     # the vendor image as downloaded (cloud images are qcow2)
 WORK="inrent-tpl-$IMAGE-$STAMP.qcow2"   # the customized copy the template is created from
 # pvesm path only resolves the volume name; the file does not need to exist yet.
@@ -141,7 +153,7 @@ CREATED_VM=""; SWAPPED=0; DONE=0; FILES=""
 cleanup() {
   if [ "$KEEP" = 0 ]; then rm -f "$DL_PATH" "$WORK_PATH"; fi
   if [ -n "$FILES" ]; then rm -rf "$FILES"; fi
-  if [ -n "$CREATED_VM" ] && [ "$SWAPPED" = 0 ] && [ "$DONE" = 0 ]; then
+  if [ -n "$CREATED_VM" ] && [ "$SWAPPED" = 0 ] && [ "$DONE" = 0 ] && built_here "$CREATED_VM"; then
     echo "Removing unfinished VM $CREATED_VM" >&2
     qm destroy "$CREATED_VM" --purge 1 || echo "WARN: could not remove VM $CREATED_VM; remove it with: qm destroy $CREATED_VM --purge 1" >&2
   fi
@@ -163,7 +175,25 @@ echo "$EXPECTED  $DL_PATH" | "${ALGO}sum" --check --quiet || die "checksum misma
 log "Checksum verified"
 cp --sparse=always "$DL_PATH" "$WORK_PATH"
 
-# ── 2. Customize ──────────────────────────────────────────────────────────────────────────────
+# ── 2. Room for the updates ───────────────────────────────────────────────────────────────────
+# Some cloud images are too small for a full upgrade (Ubuntu 22.04's disk is 2.2 GB and its
+# upgrade fails with "No space left on device"). Such an image is grown to MIN_DISK_GB first, and
+# the first customize step grows the root partition and filesystem with the image's own growpart,
+# as cloud-init does at boot. This only sets the template's size; INRENT grows every server's disk
+# to its plan.
+MIN_DISK_GB=4
+GROW=0
+# The image's own size: the top-level "virtual size" line (indented lines describe child nodes,
+# whose size is the file's).
+BYTES="$(qemu-img info -f qcow2 "$WORK_PATH" | sed -n 's/^virtual size: .*(\([0-9]*\) bytes)$/\1/p')"
+[ -n "$BYTES" ] || die "could not read the size of $WORK_PATH"
+if [ "$BYTES" -lt $((MIN_DISK_GB * 1024 * 1024 * 1024)) ]; then
+  log "Growing the image from $((BYTES / 1024 / 1024)) MiB to ${MIN_DISK_GB} GiB"
+  qemu-img resize -q -f qcow2 "$WORK_PATH" "${MIN_DISK_GB}G"
+  GROW=1
+fi
+
+# ── 3. Customize ──────────────────────────────────────────────────────────────────────────────
 FILES="$(mktemp -d)"
 # Root logs in with the password INRENT shows once at creation, or with the SSH keys the customer
 # picked. Proxmox's cloud-init user-data sets both for root; these make every image accept them.
@@ -184,21 +214,60 @@ PermitRootLogin yes
 PasswordAuthentication yes
 EOF
 
-CUSTOMIZE=(virt-customize -a "$WORK_PATH" --memsize 2048 --smp 2)
+# --no-selinux-relabel: SELinux images are relabelled with the image's own setfiles at the end.
+CUSTOMIZE=(virt-customize -a "$WORK_PATH" --memsize 2048 --smp 2 --no-selinux-relabel)
+# shellcheck disable=SC2016 # the single-quoted commands run inside the image, which expands them
+if [ "$GROW" = 1 ]; then
+  CUSTOMIZE+=(--run-command 'set -e; root="$(findmnt -no SOURCE /)"; disk="/dev/$(lsblk -no PKNAME "$root")"; part="$(cat "/sys/class/block/${root#/dev/}/partition")"; growpart "$disk" "$part"; if [ "$(findmnt -no FSTYPE /)" = xfs ]; then xfs_growfs /; else resize2fs "$root"; fi')
+fi
+# shellcheck disable=SC2016 # as above
 if [ "$FAMILY" = debian ]; then
   cat >"$FILES/20auto-upgrades" <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 EOF
   CUSTOMIZE+=(
-    --run-command 'export DEBIAN_FRONTEND=noninteractive; apt-get -q update && apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade && apt-get -q -y install qemu-guest-agent unattended-upgrades && apt-get -q -y autoremove --purge'
+    # needrestart (Ubuntu 22.04) runs after every dpkg run and hangs without a terminal: suspended.
+    # Every package step has a time limit (45 minutes for the update and upgrade, 20 minutes for
+    # the rest), so a step that hangs anyway fails the build instead of blocking a refresh.
+    --run-command 'export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; timeout 45m apt-get -q update && timeout 45m apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade && timeout 20m apt-get -q -y install qemu-guest-agent unattended-upgrades && timeout 20m apt-get -q -y autoremove --purge'
     --upload "$FILES/20auto-upgrades:/etc/apt/apt.conf.d/20auto-upgrades"
     --run-command 'systemctl enable qemu-guest-agent unattended-upgrades 2>/dev/null || true'
     --run-command 'apt-get clean; rm -rf /var/lib/apt/lists/*'
   )
 else
+  cat >"$FILES/rhel-update.sh" <<'EOF'
+set -eu
+# kernel-install writes a new kernel's boot entry with /etc/kernel/cmdline or, when that file is
+# missing (Rocky Linux's image has none), with /proc/cmdline: during the build that is the
+# appliance's command line, whose root= is another disk, so the server stops in the dracut shell.
+# Pin the image's own command line for the upgrade.
+created=0
+if [ ! -s /etc/kernel/cmdline ]; then
+  info="$(grubby --info=DEFAULT)"
+  root="$(printf '%s\n' "$info" | sed -n 's/^root="\(.*\)"$/\1/p' | head -n1)"
+  args="$(printf '%s\n' "$info" | sed -n 's/^args="\(.*\)"$/\1/p' | head -n1 | sed 's/ *\$tuned_[a-z]*//g')"
+  if [ -z "$root" ]; then echo "INRENT: no root= in the default boot entry" >&2; exit 1; fi
+  mkdir -p /etc/kernel
+  echo "root=$root $args" >/etc/kernel/cmdline
+  created=1
+fi
+# Every package step has a time limit (45 minutes for the upgrade, 20 minutes for the rest), so a
+# step that hangs fails the build instead of blocking a refresh.
+timeout 45m dnf -y -q upgrade
+timeout 20m dnf -y -q install qemu-guest-agent dnf-automatic
+timeout 20m dnf -y -q remove --oldinstallonly || true
+if [ "$created" = 1 ]; then rm -f /etc/kernel/cmdline; fi
+# Entries are named after the machine-id, which virt-customize set to a random one for the build,
+# so removing an old kernel leaves its entry behind: drop entries whose kernel file is gone.
+for e in /boot/loader/entries/*.conf; do
+  [ -e "$e" ] || continue
+  k="$(sed -n 's/^linux[[:space:]]\{1,\}//p' "$e" | head -n1)"
+  if [ -n "$k" ] && [ ! -e "/boot$k" ] && [ ! -e "$k" ]; then rm -f "$e"; fi
+done
+EOF
   CUSTOMIZE+=(
-    --run-command 'dnf -y -q upgrade && dnf -y -q install qemu-guest-agent dnf-automatic && (dnf -y -q remove --oldinstallonly || true)'
+    --run "$FILES/rhel-update.sh"
     # dnf-automatic: security updates only, installed without a reboot.
     --run-command 'sed -i -e "s/^upgrade_type *=.*/upgrade_type = security/" -e "s/^apply_updates *=.*/apply_updates = yes/" /etc/dnf/automatic.conf && systemctl enable dnf-automatic.timer qemu-guest-agent'
     # RHEL's agent only answers an allow-list of commands; "Reset root password" needs
@@ -208,6 +277,9 @@ else
   )
 fi
 CUSTOMIZE+=(
+  # A kernel installed during the build must boot this disk, not the build appliance's (see
+  # rhel-update.sh): refuse an image whose boot configuration carries the appliance's command line.
+  --run-command 'if grep -rqs "guestfs_network=" /boot/loader/entries /boot/grub/grub.cfg /boot/grub2/grub.cfg /boot/grub2/grubenv /etc/kernel/cmdline /etc/default/grub; then echo "INRENT: the boot configuration carries the build appliance command line" >&2; exit 1; fi'
   --mkdir /etc/cloud/cloud.cfg.d
   --upload "$FILES/99-inrent.cfg:/etc/cloud/cloud.cfg.d/99-inrent.cfg"
   --mkdir /etc/ssh/sshd_config.d
@@ -218,7 +290,14 @@ CUSTOMIZE+=(
   --run-command 'cloud-init clean --logs --machine-id 2>/dev/null || cloud-init clean --logs; rm -f /etc/machine-id /var/lib/systemd/random-seed; : > /etc/machine-id; chmod 444 /etc/machine-id'
   --run-command 'rm -f /etc/ssh/ssh_host_* /root/.bash_history /home/*/.bash_history; rm -rf /tmp/* /var/tmp/* /var/log/journal/*; find /var/log -type f \( -name "*.log" -o -name "*.gz" -o -name "*.[0-9]" \) -delete; find /var/log -type f -exec truncate -s 0 {} +'
 )
-[ "$FAMILY" = rhel ] && CUSTOMIZE+=(--selinux-relabel)
+if [ "$FAMILY" = rhel ]; then
+  # Correct SELinux labels on every file the build wrote, set with the image's own setfiles, last.
+  # virt-customize's relabel needs setfiles in the build appliance, which Debian's libguestfs does
+  # not have; it then leaves /.autorelabel instead, and every new server would spend its first boot
+  # relabelling the whole disk and rebooting (about 30 seconds more before it can be used).
+  # shellcheck disable=SC2016 # expanded inside the image
+  CUSTOMIZE+=(--run-command '. /etc/selinux/config; setfiles -F -e /proc -e /sys -e /dev -e /run "/etc/selinux/${SELINUXTYPE:-targeted}/contexts/files/file_contexts" / && rm -f /.autorelabel')
+fi
 
 log "Customizing (updates, guest agent, unattended upgrades, cleanup). This takes several minutes."
 "${CUSTOMIZE[@]}"
@@ -227,9 +306,14 @@ virt-sparsify --in-place "$WORK_PATH"
 OS="$(virt-cat -a "$WORK_PATH" /etc/os-release | sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p')"
 log "Built: ${OS:-unknown OS}"
 
-# ── 3. Create the template ────────────────────────────────────────────────────────────────────
-DESC="INRENT template: $NAME ($IMAGE, ${OS:-?}), built $(date -u +%Y-%m-%d) from $URL ($ALGO $EXPECTED). Updates baked in, qemu-guest-agent, unattended security upgrades, root login by password or SSH key. Do not start; INRENT clones it."
+# ── 4. Create the template ────────────────────────────────────────────────────────────────────
+DESC="INRENT template: $NAME ($IMAGE, ${OS:-?}), built $(date -u +%Y-%m-%d) from $URL ($ALGO $EXPECTED). Updates baked in, qemu-guest-agent, unattended security upgrades, root login by password or SSH key. Do not start; INRENT clones it. Build $RUN_ID."
 log "Creating VM $BUILD_VMID"
+# Checked again: the VMID was free at the start, but the build takes many minutes.
+vm_exists "$BUILD_VMID" && die "VM $BUILD_VMID was created by someone else during the build; it was left as it is"
+# Marked before the create: a create that fails half-way (e.g. the disk import) can leave the VM.
+# Cleanup removes it only if it carries this run's id (built_here), never another run's VM.
+CREATED_VM="$BUILD_VMID"
 qm create "$BUILD_VMID" --name "tpl-$IMAGE" --description "$DESC" --tags inrent-template \
   --ostype l26 --cores 1 --memory 1024 --cpu host --scsihw virtio-scsi-single \
   --scsi0 "$STORAGE:0,import-from=$IMPORT_STORAGE:import/$WORK,discard=on,ssd=1" \
@@ -237,7 +321,6 @@ qm create "$BUILD_VMID" --name "tpl-$IMAGE" --description "$DESC" --tags inrent-
   --net0 "virtio,bridge=$BRIDGE,firewall=1" --serial0 socket \
   --agent enabled=1,fstrim_cloned_disks=1 \
   --ciuser root --ipconfig0 ip=dhcp --ciupgrade 0
-CREATED_VM="$BUILD_VMID"
 
 if [ "$REPLACE" = 1 ]; then
   # Swap: the old template goes, a full copy of the new one takes its VMID. Servers are full

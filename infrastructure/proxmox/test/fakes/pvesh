@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Fake pvesh for build-template.test.sh.
+set -u
+S="$FAKE_STATE"
+echo "pvesh $*" >>"$S/calls"
+case "$1 $2" in
+  "create /nodes/pve/storage/local/download-url")
+    file=""
+    while [ $# -gt 0 ]; do case "$1" in --filename) file="$2"; shift 2 ;; *) shift ;; esac; done
+    # The vendor image: $FAKE_STATE/image, or other bytes when the test wants a corrupt download.
+    if [ -f "$S/corrupt-download" ]; then echo corrupt >"$S/import/$file"; else cp "$S/image" "$S/import/$file"; fi
+    echo "downloading ... finished"
+    echo "\"UPID:pve:00001:00002:6B0D0000:download:$file:root@pam:\"" ;;
+  "get /nodes/pve/tasks")
+    # Active clones of the template: the first $FAKE_STATE/active-clones polls see one.
+    n="$(cat "$S/active-clones" 2>/dev/null || echo 0)"
+    if [ "$n" -gt 0 ]; then
+      echo $((n - 1)) >"$S/active-clones"
+      echo '[{"upid":"UPID:pve:1:2:3:qmclone:9003:root@pam:","type":"qmclone"}]'
+    else
+      echo '[]'
+    fi ;;
+  *)
+    case "$2" in
+      /nodes/pve/tasks/UPID*/status)
+        if [ -f "$S/download-task-fails" ]; then echo '{"status":"stopped","exitstatus":"checksum mismatch"}'
+        else echo '{"status":"stopped","exitstatus":"OK"}'; fi ;;
+      *) echo "fake pvesh: unexpected $*" >&2; exit 1 ;;
+    esac ;;
+esac

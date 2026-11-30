@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake id: the builder must run as root.
+echo 0

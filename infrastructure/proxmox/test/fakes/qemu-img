@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Fake qemu-img: "info" reports $FAKE_STATE/size bytes (with a child node, as qemu-img 9+ prints).
+set -u
+S="$FAKE_STATE"
+echo "qemu-img $*" >>"$S/calls"
+case "$1" in
+  info)
+    b="$(cat "$S/size")"
+    printf 'image: x\nfile format: qcow2\nvirtual size: %s GiB (%s bytes)\ndisk size: 600 MiB\nChild node '"'"'/file'"'"':\n    filename: x\n    virtual size: 600 MiB (629145600 bytes)\n' "$((b / 1073741824))" "$b" ;;
+  resize) echo "${@: -1}" >"$S/resized-to" ;;
+  *) echo "fake qemu-img: unexpected $*" >&2; exit 1 ;;
+esac

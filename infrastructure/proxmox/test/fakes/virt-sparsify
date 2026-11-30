@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo "virt-sparsify $*" >>"$FAKE_STATE/calls"
