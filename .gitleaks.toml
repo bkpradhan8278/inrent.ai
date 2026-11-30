@@ -6,7 +6,9 @@ useDefault = true
 [allowlist]
 description = "Fake credentials in test fixtures"
 paths = [
-  '''(^|/)vitest\.config\.ts$''',
+  '''(^|/)vitest(\.[a-z]+)?\.config\.ts$''',
+  # Email previews render sample data (key prefixes like sk-inrent-live-ab12), not real keys.
+  '''^scripts/preview-emails\.ts$''',
   '''(^|/)test/.+\.test\.ts$''',
   '''(^|/)tests/.+\.py$''',
 ]
