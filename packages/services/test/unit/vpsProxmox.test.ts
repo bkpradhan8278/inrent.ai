@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { ProxmoxDriver } from "../../src/vps/virt/proxmox";
+import { memPct, ProxmoxDriver, systemDiskPct } from "../../src/vps/virt/proxmox";
 import { DriverError, type NodeRecord, type VmSpec } from "../../src/vps/virt/types";
 
 /**
@@ -1061,5 +1061,26 @@ describe("ProxmoxDriver", () => {
     const err = await d.setPassword(ref, "Administrator", "Zx8@nQ4-pLm7+Rt2wYe5").catch((e: unknown) => e);
     expect((err as DriverError).message).toMatch(/in Windows/);
     expect((err as DriverError).message).not.toMatch(/passwd/);
+  });
+});
+
+describe("usage helpers", () => {
+  it("caps memory at 100% when QEMU's host memory exceeds the VM's size", () => {
+    expect(memPct(2, 4)).toBe(50);
+    expect(memPct(4.3, 4)).toBe(100);
+    expect(memPct(1, 0)).toBe(0);
+  });
+
+  it("reads the system disk on Linux (/) and Windows (C:)", () => {
+    const gb = 1024 ** 3;
+    const fs = (mountpoint: string, used: number, total: number) => ({
+      mountpoint,
+      "used-bytes": used * gb,
+      "total-bytes": total * gb,
+    });
+    expect(systemDiskPct([fs("/boot", 1, 2), fs("/", 15, 60)])).toBe(25);
+    expect(systemDiskPct([fs("D:\\", 1, 10), fs("C:\\", 30, 60)])).toBe(50);
+    expect(systemDiskPct([fs("E:\\", 1, 4)])).toBe(25);
+    expect(systemDiskPct(undefined)).toBe(0);
   });
 });
