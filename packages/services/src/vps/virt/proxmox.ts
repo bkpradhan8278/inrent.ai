@@ -437,6 +437,13 @@ export class ProxmoxDriver implements VirtDriver {
           ? `ip=${spec.ip.address}/${spec.ip.prefixLen}${spec.ip.gateway ? `,gw=${spec.ip.gateway}` : ""}`
           : "ip=dhcp",
         nameserver: this.cfg.nameservers,
+        // No full package upgrade at first boot. Proxmox's cloud-init user-data otherwise carries
+        // package_upgrade: true, so every new server spent minutes upgrading packages (kernel
+        // included) before it was ready. So a template must already carry its updates and
+        // automatic security updates: templates from infrastructure/proxmox/build-template.sh
+        // do; any template built another way (e.g. 9001, or the old manual guest-agent-only
+        // steps) should be rebuilt with that script.
+        ciupgrade: 0,
       }),
       "Configuring the VM",
     );

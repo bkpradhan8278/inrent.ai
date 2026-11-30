@@ -53,22 +53,35 @@ The web app never talks to a hypervisor. It records intent; the worker carries i
 
 ## 2. Build cloud-init templates
 
-One template per image you sell. Ubuntu 24.04 as template 9000:
+One template per image you sell, built with `infrastructure/proxmox/build-template.sh` on the node itself (as root). From a checkout:
 
 ```bash
-cd /var/lib/vz/template/iso
-wget https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
-# The guest agent is needed for "Reset root password" and for disk usage; cloud images lack it.
-apt install -y libguestfs-tools
-virt-customize -a noble-server-cloudimg-amd64.img --install qemu-guest-agent
-qm create 9000 --name tpl-ubuntu-2404 --memory 1024 --cores 1 --net0 virtio,bridge=vmbr0 \
-  --scsihw virtio-scsi-pci --agent enabled=1 --serial0 socket
-qm importdisk 9000 noble-server-cloudimg-amd64.img local-zfs
-qm set 9000 --scsi0 local-zfs:vm-9000-disk-0 --ide2 local-zfs:cloudinit --boot order=scsi0
-qm template 9000
+ssh root@<node> apt install -y libguestfs-tools
+ssh root@<node> mkdir -p /root/inrent
+scp infrastructure/proxmox/*.sh root@<node>:/root/inrent/
+ssh root@<node> bash /root/inrent/build-template.sh ubuntu-24.04 9003
 ```
 
-Repeat for Ubuntu 22.04, Debian 12/13 (`genericcloud`), AlmaLinux 9 and Rocky 9 (`GenericCloud` qcow2) as 9001, 9002… Install `qemu-guest-agent` in each template (as above): without it a server cannot have its root password reset and its disk usage is not reported. Keep the default display (do not set `--vga serial0`), or the Screen console has nothing to show; `--serial0 socket` gives the Text console.
+It downloads the vendor's cloud image, applies all updates, installs the QEMU guest agent and unattended security upgrades, and converts the result to a template. [Images and templates](#images-and-templates) has the image list, the VMIDs and the refresh.
+
+INRENT turns off cloud-init's package upgrade at first boot, so a template must already carry its updates and automatic security updates. Templates made before `build-template.sh` (the old manual builds that only added the guest agent, such as 9001) get neither: rebuild them with the script.
+
+## Images and templates
+
+| Image | Template VMID |
+|---|---|
+| `ubuntu-24.04` | 9003 |
+| `ubuntu-22.04` | 9002 |
+| `debian-13` | 9005 |
+| `debian-12` | 9004 |
+| `almalinux-9` | 9006 |
+| `rocky-9` | 9007 |
+
+- **Tested** on Proxmox VE 9.2.2 (30 Nov 2026) with `debian-12` only: a build, a `--replace` while a clone of the old template was running (it waited for the clone, then swapped), and a server cloned from the template (root SSH with a key, cloud-init done about 30 seconds after start, guest agent answering, password set through the agent). The other images have not been built yet; check each the same way before selling it.
+- The scripts never use 9000 or 9001. 9001 is an existing template built by hand; the builder refuses to overwrite a VM that is not an INRENT template.
+- **After a build**, map each VMID to its image for every node in **Admin → Cloud VPS → Images**.
+- **Refresh.** `refresh-templates.sh [image ...]` rebuilds the templates from the vendors' current images under the same VMIDs, so nothing changes in Admin. Nothing schedules it: run it by hand as root on the node, off-peak, e.g. monthly (`ssh root@<node> bash /root/inrent/refresh-templates.sh`). To schedule it, add a cron line such as `0 3 1 * * root bash /root/inrent/refresh-templates.sh` in `/etc/cron.d/inrent-templates`. Logs go to `/var/log/inrent-templates/<date>.log`.
+- While replacing, the new template is built at a staging VMID (VMID + 1000, e.g. 10003). The builder waits for running clones of the old template (customer creates) before destroying it. A failure before the swap, or a template that stays locked, keeps the old template and removes the staging VM, so running it again works. If the copy fails after the old template was destroyed, the staging VMID holds the new template and the script says so (refresh prints an `ALERT`): map the staging VMID in Admin, or free space and `qm clone <staging> <vmid> --full 1`, then `qm template <vmid>`.
 
 ## 3. Create an API token for INRENT
 
@@ -93,7 +106,7 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 
 1. **Regions & IPs → Add region**, e.g. `in-bbi-1`, "India · Bhubaneswar".
 2. **Nodes → Add node**: driver Proxmox, API URL `https://<management-ip>:8006`, the token (stored encrypted with `INRENT_ENCRYPTION_KEYS`, never shown again), Proxmox node name, VM storage (`local-zfs`), **backup storage** (required, and never the VM storage: a Proxmox Backup Server on other hardware, or at least another pool), bridge (`vmbr0`), TLS fingerprint. INRENT connects **before** saving and reads the real CPU, RAM and disk. A new node starts with **Accepting** off.
-3. **Templates** on the node: the VMID for each image (9000, 9001…).
+3. **Templates** on the node: the VMID for each image (see [Images and templates](#images-and-templates)).
 4. **Manage IPs** on the region: the customer block, its gateway and prefix length.
 5. **Plans**: set prices.
 6. Create a test server yourself (below), then switch the node to **Accepting**. INRENT refuses while the datacenter firewall (step 8) is off or the backups would land on the VM storage; **Test** on the node lists what is missing.

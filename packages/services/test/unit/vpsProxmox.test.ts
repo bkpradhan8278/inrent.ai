@@ -379,6 +379,9 @@ describe("ProxmoxDriver", () => {
     expect(cfg.get("cipassword")).toBe("S3cret+Pass/word=");
     // Proxmox wants the key list URL-encoded inside the form value.
     expect(decodeURIComponent(cfg.get("sshkeys")!)).toBe(spec.sshKeys.join("\n"));
+    expect(cfg.get("ciuser")).toBe("root");
+    // No full package upgrade at first boot: templates carry the updates already.
+    expect(cfg.get("ciupgrade")).toBe("0");
     expect(calls.find((c) => c.path.endsWith("/resize"))!.form.get("size")).toBe("60G");
   });
 
