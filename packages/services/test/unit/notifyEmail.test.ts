@@ -117,7 +117,7 @@ describe("sign-in alerts", () => {
     h.db.user.findUnique.mockResolvedValue({ email: "asha@acme.test", name: "Asha", emailVerified: true, createdAt: new Date("2026-01-01T00:00:00Z") });
     await sendSignInAlert({ id: "s1", userId: "u1", ipAddress: "203.0.113.7", userAgent: "Mozilla/5.0 (Windows NT 10.0) Chrome/140.0", createdAt: new Date("2026-11-28T10:00:00Z") });
     const [, job, opts] = h.add.mock.calls[0]!;
-    expect(opts.jobId).toBe("email:signin-s1");
+    expect(opts.jobId).toBe("email:signin:s1");
     expect(job.data.subject).toBe("New sign-in to your INRENT account");
     expect(job.data.intro).toContain("Chrome on Windows");
     expect(job.data.body).toContain("IP address: 203.0.113.7");
@@ -139,7 +139,7 @@ describe("sign-in alerts", () => {
     h.db.auditLog.count.mockResolvedValue(1);
     await sendSignInAlert({ id: "s6", userId: "u6", createdAt: new Date("2026-11-28T10:00:00Z") });
     expect(h.add).toHaveBeenCalledTimes(1);
-    expect(h.add.mock.calls[0]![2].jobId).toBe("email:signin-s6");
+    expect(h.add.mock.calls[0]![2].jobId).toBe("email:signin:s6");
   });
 
   it("skips the first session right after sign-up and unverified accounts", async () => {
