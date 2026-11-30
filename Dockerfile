@@ -13,14 +13,20 @@
 
 ARG NODE_VERSION=22-bookworm-slim
 
-# ── Base: Node + pnpm + OpenSSL (Prisma) ─────────────────────────────────────
-FROM node:${NODE_VERSION} AS base
+# ── Runtime: Node + OpenSSL (Prisma), no pnpm ────────────────────────────────
+# The service images start from here, so build tooling (pnpm and its dependencies in the corepack
+# cache) never ships in them. Only the build stages and the migrate job need pnpm.
+FROM node:${NODE_VERSION} AS runtime
 # Prisma's query engine needs libssl 3 (absent from -slim images).
 RUN if ! ls /usr/lib/*-linux-gnu/libssl.so.3 >/dev/null 2>&1; then \
       apt-get update \
       && apt-get install -y --no-install-recommends libssl3 ca-certificates \
       && rm -rf /var/lib/apt/lists/*; \
     fi
+ENV NEXT_TELEMETRY_DISABLED=1
+
+# ── Base: runtime + pnpm (build stages, migrate) ─────────────────────────────
+FROM runtime AS base
 ENV PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH \
     NEXT_TELEMETRY_DISABLED=1 \
@@ -44,7 +50,7 @@ RUN pnpm --filter @inrent/gateway build \
  && cp -r packages/db/prisma /out/prisma \
  && cd /out && /repo/packages/db/node_modules/.bin/prisma generate --schema prisma/schema.prisma
 
-FROM base AS gateway
+FROM runtime AS gateway
 ENV NODE_ENV=production INRENT_ENV=production GATEWAY_PORT=8080
 WORKDIR /app
 COPY --from=build-gateway --chown=node:node /out /app
@@ -60,7 +66,7 @@ RUN pnpm --filter @inrent/worker build \
  && cp -r packages/db/prisma /out/prisma \
  && cd /out && /repo/packages/db/node_modules/.bin/prisma generate --schema prisma/schema.prisma
 
-FROM base AS worker
+FROM runtime AS worker
 ENV NODE_ENV=production INRENT_ENV=production
 WORKDIR /app
 COPY --from=build-worker --chown=node:node /out /app
@@ -71,7 +77,7 @@ CMD ["node", "--enable-source-maps", "dist/index.js"]
 FROM source AS build-console
 RUN pnpm --filter @inrent/console build  && pnpm --filter @inrent/console deploy --legacy --prod /out  && cp -r packages/db/prisma /out/prisma  && cd /out && /repo/packages/db/node_modules/.bin/prisma generate --schema prisma/schema.prisma
 
-FROM base AS console
+FROM runtime AS console
 ENV NODE_ENV=production INRENT_ENV=production CONSOLE_PORT=8380 CONSOLE_HOST=0.0.0.0
 WORKDIR /app
 COPY --from=build-console --chown=node:node /out /app
@@ -92,7 +98,7 @@ ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL \
     NODE_ENV=production
 RUN pnpm --filter @inrent/web build
 
-FROM base AS web
+FROM runtime AS web
 ENV NODE_ENV=production INRENT_ENV=production PORT=3000 HOSTNAME=0.0.0.0
 WORKDIR /app
 COPY --from=build-web --chown=node:node /repo/apps/web/.next/standalone ./
