@@ -7,10 +7,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import Link from "@/components/ui/link";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { formatCents, formatRam, STATUS_LABEL, STATUS_VARIANT } from "@/components/vps/format";
+import { formatCents, formatRam, showsProvision, STATUS_LABEL, STATUS_VARIANT } from "@/components/vps/format";
+import { LiveRefresh } from "@/components/vps/live-refresh";
+import { ProvisionProgressCompact } from "@/components/vps/provision-progress";
 import { formatRelative } from "@/lib/format";
 import { requireOrgPermission } from "@/lib/session";
-import { LiveRefresh } from "./live-refresh";
 
 export const metadata: Metadata = { title: "Cloud VPS" };
 
@@ -19,10 +20,12 @@ export default async function VpsPage() {
   const [servers, spend] = await Promise.all([listInstances(ws.org.id), vpsSpendSummary(ws.org.id)]);
   const canWrite = ws.can("compute:write");
   const busy = servers.some((s) => s.pendingJob || s.status === "PROVISIONING" || s.status === "DELETING");
+  // A server finishing its first boot changes less often: refresh a little slower.
+  const settingUp = servers.some((s) => s.setup && s.status === "RUNNING");
 
   return (
     <>
-      <LiveRefresh active={busy} />
+      <LiveRefresh active={busy || settingUp} intervalMs={busy ? 3000 : 5000} />
       <PageHeader
         title="Cloud VPS"
         description="Linux servers with root access and a public IPv4 address, paid by the hour from your wallet — never more than the monthly price."
@@ -98,6 +101,7 @@ export default async function VpsPage() {
                         </Badge>
                       ) : null}
                     </div>
+                    {showsProvision(s) ? <ProvisionProgressCompact provision={s.provision} /> : null}
                   </TD>
                   <TD className="font-mono text-[13px]">{s.ipv4 ?? "—"}</TD>
                   <TD className="hidden text-fg-muted md:table-cell">{s.region.name}</TD>

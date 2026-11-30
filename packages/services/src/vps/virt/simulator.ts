@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import type { VpsGuestOs } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import {
   DriverError,
+  type GuestSetupState,
   round1 as round,
   type SerialConsole,
   type FirewallRule,
@@ -209,11 +211,12 @@ export class SimulatorDriver implements VirtDriver {
 
   /** Pretends Windows' first boot takes a minute (scaled by SIMULATOR_SPEED). */
   static readonly WINDOWS_SETUP_MS = 60_000;
+  /** Pretends cloud-init's first boot takes 20 seconds (scaled by SIMULATOR_SPEED). */
+  static readonly LINUX_SETUP_MS = 20_000;
 
-  async guestSetupState(_ref: string, since: Date): Promise<"pending" | "complete"> {
-    return Date.now() - since.getTime() >= SimulatorDriver.WINDOWS_SETUP_MS / speed()
-      ? "complete"
-      : "pending";
+  async guestSetupState(_ref: string, since: Date, os: VpsGuestOs = "linux"): Promise<GuestSetupState> {
+    const takes = os === "windows" ? SimulatorDriver.WINDOWS_SETUP_MS : SimulatorDriver.LINUX_SETUP_MS;
+    return Date.now() - since.getTime() >= takes / speed() ? "complete" : "pending";
   }
 
   async forgetCloudInitPassword(): Promise<void> {

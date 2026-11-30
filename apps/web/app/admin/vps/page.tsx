@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { vpsAdminOverview } from "@inrent/services/vps";
 import { PageHeader, StatCard } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
+import { LiveRefresh } from "@/components/vps/live-refresh";
 import { requireAdmin } from "@/lib/session";
 import { VpsAdmin } from "./vps-admin";
 
@@ -14,8 +15,13 @@ export default async function AdminVpsPage() {
   const online = data.nodes.filter((n) => n.status === "ONLINE");
   const freeIps = data.regions.reduce((s, r) => s + r.ips.free, 0);
   const priced = data.plans.filter((p) => p.priceMonthlyCents !== null && p.active).length;
+  // Servers being built or finishing their first boot: re-read the page until they are done.
+  const building = data.instances.some(
+    (i) => i.status === "PROVISIONING" || i.status === "REINSTALLING" || (i.setup && i.status === "RUNNING"),
+  );
   return (
     <>
+      <LiveRefresh active={building} intervalMs={5000} />
       <PageHeader
         title="Cloud VPS"
         badge={

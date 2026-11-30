@@ -3,5 +3,6 @@
 *.sh text eol=lf
 scripts/test/fakes/* text eol=lf
 infrastructure/proxmox/test/fakes/* text eol=lf
+infrastructure/proxmox/test/fixtures/* text eol=lf
 # Windows batch files run on Windows (the template build): keep them CRLF.
 *.cmd text eol=crlf

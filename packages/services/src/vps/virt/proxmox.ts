@@ -1,11 +1,13 @@
 import http from "node:http";
 import https from "node:https";
 import type { TLSSocket } from "node:tls";
+import type { VpsGuestOs } from "@inrent/core";
 import {
   DEFAULT_NETWORK_POLICY,
   DriverError,
   round1 as round,
   type FirewallRule,
+  type GuestSetupState,
   type NetworkPolicy,
   type NodeInfo,
   type NodeRecord,
@@ -1070,14 +1072,60 @@ export class ProxmoxDriver implements VirtDriver {
   /** Where Cloudbase-Init's last local script (90-inrent-ready.ps1) writes "ready ...". */
   static readonly WINDOWS_READY_MARKER = "C:\\ProgramData\\INRENT\\setup-complete.txt";
 
-  async guestSetupState(ref: string): Promise<"pending" | "complete"> {
+  /**
+   * Written by cloud-init when its last stage (modules:final) is done, with any errors it hit.
+   * /run is a tmpfs, so a file there was written by this boot, never left over from the template.
+   */
+  static readonly LINUX_RESULT_FILE = "/run/cloud-init/result.json";
+
+  async guestSetupState(ref: string, _since: Date, os: VpsGuestOs = "linux"): Promise<GuestSetupState> {
     // agent/file-read needs VM.GuestAgent.FileRead (or .Unrestricted, which the INRENT role has).
-    // Any failure (no agent yet, no file yet, VM busy) means "not yet".
-    const file = await this.request<{ content?: string }>(
-      "GET",
-      `${this.n}/qemu/${ref}/agent/file-read?file=${encodeURIComponent(ProxmoxDriver.WINDOWS_READY_MARKER)}`,
-    ).catch(() => null);
-    return /^\s*ready\b/.test(file?.content ?? "") ? "complete" : "pending";
+    const read = (file: string) =>
+      this.request<{ content?: string }>(
+        "GET",
+        `${this.n}/qemu/${ref}/agent/file-read?file=${encodeURIComponent(file)}`,
+      );
+    if (os === "windows") {
+      // Any failure (no agent yet, no file yet, VM busy) means "not yet".
+      const file = await read(ProxmoxDriver.WINDOWS_READY_MARKER).catch(() => null);
+      return /^\s*ready\b/.test(file?.content ?? "") ? "complete" : "pending";
+    }
+    try {
+      const file = await read(ProxmoxDriver.LINUX_RESULT_FILE);
+      return ProxmoxDriver.cloudInitResult(file?.content ?? "");
+    } catch (e) {
+      return ProxmoxDriver.guestReadFailure(e);
+    }
+  }
+
+  /** cloud-init's result.json → "complete", or "errors" when it lists any. */
+  static cloudInitResult(content: string): "complete" | "errors" {
+    try {
+      const v1 = (JSON.parse(content) as { v1?: { errors?: unknown[] } }).v1;
+      return Array.isArray(v1?.errors) && v1.errors.length ? "errors" : "complete";
+    } catch {
+      // The file exists, so cloud-init finished; a partial read (Proxmox truncates large files)
+      // does not change that.
+      return "complete";
+    }
+  }
+
+  /**
+   * What a failed agent/file-read says about the guest. Failures of the hypervisor itself (cannot
+   * connect, timed out) are thrown again: they say nothing about the guest.
+   */
+  static guestReadFailure(e: unknown): Exclude<GuestSetupState, "complete" | "errors"> {
+    const message = e instanceof Error ? e.message : String(e);
+    if (!(e instanceof DriverError) || !/ failed: \d{3}\b/.test(message)) throw e;
+    // The VM has no agent device, or the token may not use it: nothing to ask, ever.
+    if (/no qemu guest agent configured|permission check failed| failed: 403\b/i.test(message))
+      return "unobservable";
+    // The agent answered but refuses file reads (RHEL's qemu-ga blocks guest-file-* by default).
+    if (/has been disabled|not allowed|blocked|blacklist/i.test(message)) return "unobservable";
+    // The agent answered: the file is not there yet.
+    if (/no such file|failed to open|cannot open|can't open|does not exist|cannot find/i.test(message)) return "pending";
+    // Not running, timed out, VM still booting (or not running at all).
+    return "no_agent";
   }
 
   async forgetCloudInitPassword(ref: string): Promise<void> {

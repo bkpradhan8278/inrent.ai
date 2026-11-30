@@ -41,6 +41,8 @@ Servers belong to the whole workspace, not to the key's project, and are billed 
 
 Operations run in the background. Creating a server returns `201` with `status: "provisioning"`, and actions return `202`. Poll the server until `pending_action` is `null`. One operation runs at a time on each server; a second one returns `409`.
 
+A server's `provisioning` object follows its last build (a new server or a reinstall): `stage` is `queued`, `preparing_disk`, `configuring`, `starting`, `first_boot` or `ready`, with when each step started, an `estimated_seconds_remaining` while it runs and `failed: true` if it stopped at a step. The server is `running` from `first_boot`, but log in once `stage` is `ready` (`setup_pending` is then `false`); the `server.ready` webhook is sent at that point.
+
 ```bash tab="Catalog"
 curl {{API_BASE_URL}}/compute/regions -H "Authorization: Bearer $INRENT_API_KEY"
 curl {{API_BASE_URL}}/compute/images  -H "Authorization: Bearer $INRENT_API_KEY"

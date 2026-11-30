@@ -108,6 +108,7 @@ for image in ubuntu-22.04 ubuntu-24.04 debian-12 debian-13 almalinux-9 rocky-9; 
          grep -q "grubby --info=DEFAULT" "$FAKE_STATE/run-rhel-update.sh" &&
          grep -q "/etc/kernel/cmdline" "$FAKE_STATE/run-rhel-update.sh"'
       check "$image: dnf-automatic security-only" 'grep -q "upgrade_type = security" "$FAKE_STATE/customize-args"'
+      check "$image: guest agent allow-list script runs" 'customized "--run" && [ -f "$FAKE_STATE/run-qemu-ga-rpcs.sh" ]'
       check "$image: SELinux labels set by the image's setfiles, last; no relabel at first boot" \
         'customized --no-selinux-relabel &&
          tail -n1 "$FAKE_STATE/customize-args" | grep -q "setfiles -F .* && rm -f /.autorelabel"'
@@ -121,6 +122,50 @@ for image in ubuntu-22.04 ubuntu-24.04 debian-12 debian-13 almalinux-9 rocky-9; 
   esac
   teardown
 done
+
+# ── RHEL guest agent allow-list (qemu-ga-rpcs.sh, run inside the image) ──────────────────────
+# The package's file (verbatim copy of CentOS Stream 9's qemu-ga.sysconfig) carries a commented
+# block-list example naming guest-file-open, -read and -close: only the active lines count.
+setup
+sums_for almalinux-9 >/dev/null
+build almalinux-9 9002
+QGA="$FAKE_STATE/run-qemu-ga-rpcs.sh"
+FIXTURE="$HERE/fixtures/qemu-ga.c9s.sysconfig"
+tr -d '\r' <"$FIXTURE" >"$T/qemu-ga"
+COMMENT="$(grep -m1 '^# FILTER_RPC_ARGS="--block-rpcs=' "$T/qemu-ga")"
+allowed() { grep -E '^FILTER_RPC_ARGS=' "$T/qemu-ga" | grep -o -- '--allow-rpcs=[^"]*' | sed 's/^--allow-rpcs=//' | tr ',' '\n'; }
+allows_all() { for r in "$@"; do allowed | grep -qx -- "$r" || return 1; done; }
+ORIG_N="$(allowed | wc -l)"
+sh "$QGA" "$T/qemu-ga" >"$T/out" 2>&1
+rc=$?
+check "qemu-ga: the script runs" '[ "$rc" = 0 ] && [ -n "$COMMENT" ]'
+check "qemu-ga: guest-file-open, -read and -close allowed" \
+  'allows_all guest-file-open guest-file-read guest-file-close guest-set-user-password'
+check "qemu-ga: each command allowed once, the rest of the list kept" \
+  '[ "$(allowed | grep -cx guest-set-user-password)" = 1 ] && allowed | grep -qx guest-get-load &&
+   [ "$(allowed | wc -l)" = "$((ORIG_N + 3))" ]'
+check "qemu-ga: the commented example is unchanged" 'grep -qxF -- "$COMMENT" "$T/qemu-ga"'
+check "qemu-ga: only the allow-list line changed" \
+  '[ "$(tr -d "\r" <"$FIXTURE" | diff - "$T/qemu-ga" | grep -c "^[<>]")" = 2 ]'
+cp "$T/qemu-ga" "$T/qemu-ga.once"
+sh "$QGA" "$T/qemu-ga" >"$T/out" 2>&1
+check "qemu-ga: running it again changes nothing" 'cmp -s "$T/qemu-ga.once" "$T/qemu-ga"'
+# An older layout: an active block list, with the commands first, inside and last.
+printf '%s\n' '# BLACKLIST_RPC=guest-file-open,guest-file-read' \
+  'BLACKLIST_RPC="guest-file-open,guest-exec,guest-file-read,guest-file-write,guest-file-close"' >"$T/qemu-ga"
+sh "$QGA" "$T/qemu-ga" >"$T/out" 2>&1
+check "qemu-ga: removed from an active block list, the comment kept" \
+  '[ "$(sed -n 2p "$T/qemu-ga")" = "BLACKLIST_RPC=\"guest-exec,guest-file-write\"" ] &&
+   [ "$(sed -n 1p "$T/qemu-ga")" = "# BLACKLIST_RPC=guest-file-open,guest-file-read" ]'
+printf '%s\n' 'FILTER_RPC_ARGS="--block-rpcs=guest-file-close,guest-exec,guest-file-open"' >"$T/qemu-ga"
+sh "$QGA" "$T/qemu-ga" >"$T/out" 2>&1
+check "qemu-ga: removed from an active --block-rpcs list" \
+  '[ "$(cat "$T/qemu-ga")" = "FILTER_RPC_ARGS=\"--block-rpcs=guest-exec\"" ]'
+rm -f "$T/qemu-ga"
+sh "$QGA" "$T/qemu-ga" >"$T/out" 2>&1
+rc=$?
+check "qemu-ga: no file, nothing to do" '[ "$rc" = 0 ] && [ ! -e "$T/qemu-ga" ]'
+teardown
 
 # ── Disk growth ───────────────────────────────────────────────────────────────────────────────
 setup

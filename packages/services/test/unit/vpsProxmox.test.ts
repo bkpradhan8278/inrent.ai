@@ -1027,14 +1027,50 @@ describe("ProxmoxDriver", () => {
     const d = new ProxmoxDriver(node());
     const { ref } = await d.createVm(windowsSpec);
     noAgent.add(Number(ref));
-    expect(await d.guestSetupState(ref)).toBe("pending");
+    expect(await d.guestSetupState(ref, new Date(), "windows")).toBe("pending");
     noAgent.delete(Number(ref));
-    expect(await d.guestSetupState(ref)).toBe("pending");
+    expect(await d.guestSetupState(ref, new Date(), "windows")).toBe("pending");
     guestFiles.set(`${ref}:${ProxmoxDriver.WINDOWS_READY_MARKER}`, "ready 2026-11-30T12:00:00 WIN-1\r\n");
-    expect(await d.guestSetupState(ref)).toBe("complete");
+    expect(await d.guestSetupState(ref, new Date(), "windows")).toBe("complete");
     const read = calls.filter((c) => c.path.endsWith("/agent/file-read")).at(-1)!;
     expect(read.method).toBe("GET");
     expect(read.query.get("file")).toBe("C:\\ProgramData\\INRENT\\setup-complete.txt");
+  });
+
+  it("reports Linux first boot from cloud-init's result file, read through the guest agent", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    const since = new Date();
+    // The agent is not up yet (the VM is still booting).
+    noAgent.add(Number(ref));
+    expect(await d.guestSetupState(ref, since)).toBe("no_agent");
+    noAgent.delete(Number(ref));
+    // The agent answers, cloud-init has not written its result yet.
+    expect(await d.guestSetupState(ref, since)).toBe("pending");
+    guestFiles.set(`${ref}:/run/cloud-init/result.json`, JSON.stringify({ v1: { datasource: "DataSourceNoCloud", errors: [] } }));
+    expect(await d.guestSetupState(ref, since, "linux")).toBe("complete");
+    const read = calls.filter((c) => c.path.endsWith("/agent/file-read")).at(-1)!;
+    expect(read.query.get("file")).toBe("/run/cloud-init/result.json");
+    guestFiles.set(`${ref}:/run/cloud-init/result.json`, JSON.stringify({ v1: { errors: ["('scripts_user', RuntimeError())"] } }));
+    expect(await d.guestSetupState(ref, since)).toBe("errors");
+    // A VM without an agent device can never be asked.
+    agentOff.add(Number(ref));
+    expect(await d.guestSetupState(ref, since)).toBe("unobservable");
+  });
+
+  it("classifies guest-agent read failures, and never blames the guest for an unreachable host", () => {
+    const fail = (m: string) =>
+      ProxmoxDriver.guestReadFailure(new DriverError(`Proxmox GET /nodes/pve/qemu/101/agent/file-read failed: 500 ${m}`));
+    expect(fail(`{"agent":"Agent error: Failed to open file '/run/cloud-init/result.json': No such file or directory"}`)).toBe("pending");
+    expect(fail('{"agent":"Agent error: The command guest-file-open has been disabled for this instance"}')).toBe("unobservable");
+    expect(fail("VM 101 qmp command 'guest-file-open' failed - got timeout")).toBe("no_agent");
+    expect(fail("VM 101 is not running")).toBe("no_agent");
+    expect(
+      ProxmoxDriver.guestReadFailure(new DriverError("Proxmox GET /x failed: 403 Permission check failed (/vms/101, VM.GuestAgent.FileRead)")),
+    ).toBe("unobservable");
+    expect(() => ProxmoxDriver.guestReadFailure(new DriverError("Cannot reach Proxmox at pve:8006: ECONNREFUSED"))).toThrow(/Cannot reach/);
+    expect(() => ProxmoxDriver.guestReadFailure(new DriverError("Proxmox GET /x timed out."))).toThrow(/timed out/);
+    expect(ProxmoxDriver.cloudInitResult('{"v1": {"errors": []')).toBe("complete");
   });
 
   it("removes the plain-text Windows password from the VM configuration once it was applied", async () => {

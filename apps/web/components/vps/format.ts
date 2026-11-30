@@ -1,4 +1,18 @@
 /** Display helpers for Cloud VPS, shared by server and client components. */
+import type { SerializedProvision } from "@inrent/services/vps";
+
+interface ProvisionServer {
+  status: string;
+  provision: SerializedProvision | null;
+}
+
+/** Whether a server has a build to show as a progress bar: one in progress, or one that failed. */
+export function showsProvision(s: ProvisionServer): s is ProvisionServer & { provision: SerializedProvision } {
+  const p = s.provision;
+  if (!p) return false;
+  if (p.failed) return s.status === "ERROR";
+  return p.stage !== "READY" && ["PROVISIONING", "REINSTALLING", "RUNNING"].includes(s.status);
+}
 
 export function formatRam(mb: number): string {
   return mb >= 1024 ? `${Math.round((mb / 1024) * 10) / 10} GB` : `${mb} MB`;

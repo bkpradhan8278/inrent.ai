@@ -8,11 +8,11 @@ import { createInstance, orderCatalog, reinstallInstance } from "../../src/vps/i
 import { claimVpsJob, runVpsJob } from "../../src/vps/jobs";
 import { resetRootPassword } from "../../src/vps/manage";
 import { SimulatorDriver, type VmSpec } from "../../src/vps/virt";
+import { checkGuestSetup } from "../../src/vps/provision";
 import {
-  checkWindowsSetup,
   invalidateWindowsSettingCache,
   setWindowsCustomerEnabled,
-  WINDOWS_FORGET_MAX_ATTEMPTS,
+  WINDOWS_FORGET_MAX_MS,
 } from "../../src/vps/windows";
 
 /**
@@ -218,12 +218,12 @@ describe("Windows staff test servers", () => {
     await expect(issueConsoleTicket(admin.id, staffOrg.id, r.id, {}, "serial")).rejects.toThrow(/no text console/);
 
     // The simulated first boot is instant at this speed: the watch marks it ready.
-    expect(await checkWindowsSetup()).toEqual({ ready: 1, timedOut: 0 });
+    expect(await checkGuestSetup()).toEqual({ ready: 1, timedOut: 0 });
     inst = await prisma.vpsInstance.findUniqueOrThrow({ where: { id: r.id } });
     expect(inst.guestSetupStartedAt).toBeNull();
     expect(inst.guestSetupNote).toBeNull();
     const notice = await prisma.notification.findFirst({ where: { organizationId: staffOrg.id, type: "vps.ready" } });
-    expect(notice?.body).toMatch(/Remote Desktop as Administrator/);
+    expect(notice?.body).toMatch(/^Windows finished setting up.*Remote Desktop as Administrator\./);
 
     const users: string[] = [];
     vi.spyOn(SimulatorDriver.prototype, "setPassword").mockImplementation(async (_ref, user) => {
@@ -240,11 +240,15 @@ describe("Windows staff test servers", () => {
     vi.spyOn(SimulatorDriver.prototype, "guestSetupState").mockResolvedValue("pending");
     const r = await adminCreateTestServer(admin.id, order("windows-server-2022"));
     await drain();
-    expect(await checkWindowsSetup()).toEqual({ ready: 0, timedOut: 0 });
-    expect(await checkWindowsSetup(new Date(Date.now() + 26 * 60_000))).toEqual({ ready: 0, timedOut: 1 });
+    expect(await checkGuestSetup()).toEqual({ ready: 0, timedOut: 0 });
+    expect(await checkGuestSetup(new Date(Date.now() + 26 * 60_000))).toEqual({ ready: 0, timedOut: 1 });
     const inst = await prisma.vpsInstance.findUniqueOrThrow({ where: { id: r.id } });
     expect(inst.guestSetupStartedAt).toBeNull();
     expect(inst.guestSetupNote).toMatch(/did not confirm/);
+    // Not confirmed: the notice does not say Windows finished setting up.
+    const notice = await prisma.notification.findFirst({ where: { type: "vps.ready" } });
+    expect(notice?.body).toMatch(/^Windows is running.*Remote Desktop as Administrator once its setup has finished\./);
+    expect(notice?.body).toMatch(/did not confirm/);
   });
 
   it("keeps a finished server pending until its Administrator password is removed from the hypervisor config", async () => {
@@ -257,11 +261,11 @@ describe("Windows staff test servers", () => {
     const r = await adminCreateTestServer(admin.id, order("windows-server-2022"));
     await drain();
     // The cleanup fails once: no readiness notice yet, the row is retried on the next tick.
-    expect(await checkWindowsSetup()).toEqual({ ready: 0, timedOut: 0 });
+    expect(await checkGuestSetup()).toEqual({ ready: 0, timedOut: 0 });
     let inst = await prisma.vpsInstance.findUniqueOrThrow({ where: { id: r.id } });
     expect(inst.guestSetupStartedAt).not.toBeNull();
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("will retry"));
-    expect(await checkWindowsSetup()).toEqual({ ready: 1, timedOut: 0 });
+    expect(await checkGuestSetup()).toEqual({ ready: 1, timedOut: 0 });
     inst = await prisma.vpsInstance.findUniqueOrThrow({ where: { id: r.id } });
     expect(inst.guestSetupStartedAt).toBeNull();
     expect(forget).toHaveBeenCalledTimes(2);
@@ -275,10 +279,10 @@ describe("Windows staff test servers", () => {
     const r = await adminCreateTestServer(admin.id, order("windows-server-2022"));
     await drain();
     // Not expired and not complete: nothing is removed yet.
-    expect(await checkWindowsSetup()).toEqual({ ready: 0, timedOut: 0 });
+    expect(await checkGuestSetup()).toEqual({ ready: 0, timedOut: 0 });
     expect(forget).not.toHaveBeenCalled();
     const late = new Date(Date.now() + 26 * 60_000);
-    expect(await checkWindowsSetup(late)).toEqual({ ready: 0, timedOut: 1 });
+    expect(await checkGuestSetup(late)).toEqual({ ready: 0, timedOut: 1 });
     expect(forget).toHaveBeenCalledTimes(1);
     expect((await prisma.vpsInstance.findUniqueOrThrow({ where: { id: r.id } })).guestSetupStartedAt).toBeNull();
 
@@ -288,13 +292,15 @@ describe("Windows staff test servers", () => {
       data: { status: "STOPPED", guestSetupStartedAt: new Date(Date.now() - 30 * 60_000) },
     });
     forget.mockReset().mockRejectedValue(new Error("no such node"));
-    for (let i = 1; i < WINDOWS_FORGET_MAX_ATTEMPTS; i++) {
-      expect(await checkWindowsSetup()).toEqual({ ready: 0, timedOut: 0 });
+    // Retried on every tick until WINDOWS_FORGET_MAX_MS has passed since the first failure.
+    const t0 = Date.now();
+    for (const offset of [0, 10_000, 20_000, WINDOWS_FORGET_MAX_MS - 1]) {
+      expect(await checkGuestSetup(new Date(t0 + offset))).toEqual({ ready: 0, timedOut: 0 });
       expect((await prisma.vpsInstance.findUniqueOrThrow({ where: { id: r.id } })).guestSetupStartedAt).not.toBeNull();
     }
-    expect(await checkWindowsSetup()).toEqual({ ready: 0, timedOut: 1 });
+    expect(await checkGuestSetup(new Date(t0 + WINDOWS_FORGET_MAX_MS))).toEqual({ ready: 0, timedOut: 1 });
     expect((await prisma.vpsInstance.findUniqueOrThrow({ where: { id: r.id } })).guestSetupStartedAt).toBeNull();
-    expect(forget).toHaveBeenCalledTimes(WINDOWS_FORGET_MAX_ATTEMPTS);
+    expect(forget).toHaveBeenCalledTimes(5);
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("Giving up"));
   });
 
@@ -311,7 +317,7 @@ describe("Windows staff test servers", () => {
     expect(inst.image.slug).toBe("windows-server-2022");
     expect(inst.guestSetupStartedAt).not.toBeNull();
     // SSH keys do not apply to Windows.
-    await checkWindowsSetup();
+    await checkGuestSetup();
     await expect(
       reinstallInstance(admin.id, staffOrg.id, r.id, { image: "windows-server-2022", sshKeyIds: ["x"] }),
     ).rejects.toThrow(/SSH keys do not apply/);

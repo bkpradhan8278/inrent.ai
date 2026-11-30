@@ -51,9 +51,11 @@ import {
   formatTransfer,
   JOB_LABEL,
   POWER_LABEL,
+  showsProvision,
   STATUS_LABEL,
   STATUS_VARIANT,
 } from "@/components/vps/format";
+import { ProvisionProgress } from "@/components/vps/provision-progress";
 import { SERIES, UsageChart, type UsagePoint } from "@/components/vps/usage-chart";
 import { formatDateTime, formatRupees } from "@/lib/format";
 import { TimeAgo } from "@/components/ui/time-ago";
@@ -130,6 +132,7 @@ export function ServerDetail({
   const windows = s.image.os === "windows";
   const loginUser = s.image.defaultUser;
   const settingUp = Boolean(s.setup);
+  const building = showsProvision(s);
   // Reinstall: images that fit this server's size. A customer's server keeps its OS family (a
   // Windows licence is priced per server); staff test servers may switch.
   const reinstallImages = images.filter(
@@ -165,6 +168,30 @@ export function ServerDetail({
     const t = setInterval(() => void refresh(), busy ? 2500 : settingUp ? 5000 : 30_000);
     return () => clearInterval(t);
   }, [busy, settingUp, refresh]);
+
+  // Keep the finished progress bar on screen for a while after this page saw the build end.
+  // The end is seen while rendering (not in an effect), so the bar never unmounts for a frame and
+  // its live region announces the change; the 90-second timer depends only on `finished`, so
+  // the 30-second refreshes after it do not cancel it.
+  const [finished, setFinished] = React.useState<{ id: string; startedAt: string } | null>(null);
+  const nowBuilding = building && !s.provision?.failed;
+  const [prevBuilding, setPrevBuilding] = React.useState(nowBuilding);
+  if (prevBuilding !== nowBuilding) {
+    setPrevBuilding(nowBuilding);
+    if (prevBuilding && !building && s.provision?.stage === "READY")
+      setFinished({ id: s.id, startedAt: s.provision.startedAt });
+  }
+  React.useEffect(() => {
+    if (!finished) return;
+    const t = setTimeout(() => setFinished(null), 90_000);
+    return () => clearTimeout(t);
+  }, [finished]);
+  const showFinished =
+    !building &&
+    finished !== null &&
+    s.provision?.stage === "READY" &&
+    s.provision.startedAt === finished.startedAt &&
+    s.status === "RUNNING";
 
   // When a job finishes, pull the activity list again.
   const wasBusy = React.useRef(busy);
@@ -328,20 +355,24 @@ export function ServerDetail({
           {s.lastError}
         </div>
       ) : null}
-      {s.status === "PROVISIONING" ? (
+      {building || showFinished ? (
+        <ProvisionProgress provision={s.provision!} os={s.image.os} justFinished={showFinished} className="mb-6" />
+      ) : s.status === "PROVISIONING" ? (
+        // A build that started before steps were recorded.
         <div className="mb-6 flex items-center gap-2 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
           <Loader2 className="size-4 animate-spin" />{" "}
           {windows
             ? "Creating the server. Windows then needs about 5–10 minutes to finish its first-boot setup."
-            : "Creating the server. This usually takes under a minute; billing starts once it is running."}
+            : "Creating the server. Billing starts once it is running."}
         </div>
-      ) : null}
-      {settingUp && s.status === "RUNNING" ? (
+      ) : settingUp && s.status === "RUNNING" ? (
         <div role="status" className="mb-6 flex items-start gap-2 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
           <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" />
           <span>
-            <strong className="font-semibold">Windows is finishing setup (about 5–10 minutes).</strong> It applies the network, extends the disk, sets the
-            Administrator password and restarts once. Remote Desktop and password resets work once this is done; you can watch it in the Screen console.
+            <strong className="font-semibold">The server is finishing its first-boot setup.</strong>{" "}
+            {windows
+              ? "Remote Desktop and password resets work once this is done; you can watch it in the Screen console."
+              : "Logging in and password resets work once this is done; you can watch it in the console."}
           </span>
         </div>
       ) : null}

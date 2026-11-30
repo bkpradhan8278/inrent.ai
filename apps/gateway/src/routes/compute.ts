@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { describeZodError, Errors, evaluateRateLimits, InrentError, nanoToDecimalString, roleCan, type OrgPermission, type RateLimitRule } from "@inrent/core";
+import { describeZodError, Errors, evaluateRateLimits, InrentError, nanoToDecimalString, PROVISION_STAGES, provisionProgress, provisionStageApi, roleCan, type OrgPermission, type RateLimitRule } from "@inrent/core";
 import { hashIp } from "@inrent/core/server";
 import { prisma } from "@inrent/db";
 import { ServiceError } from "@inrent/services";
@@ -32,6 +32,7 @@ import {
   setFirewall,
   type ActorMeta,
   type SerializedInstance,
+  type SerializedProvision,
 } from "@inrent/services/vps";
 import { authenticate, requirePermission } from "../auth";
 import { buildRules } from "../pipeline/rateLimits";
@@ -209,6 +210,26 @@ function id(c: Context<GatewayEnv>, name: string, what: string): string {
 const rupees = (paise: number | null) => (paise === null ? null : (paise / 100).toFixed(2));
 const hourlyRupees = (nano: string | null) => (nano === null ? null : nanoToDecimalString(BigInt(nano), 6));
 
+/**
+ * Build progress (a new server or a reinstall): the current step, when each step started, an
+ * estimate of the time left while it runs, and how the first-boot setup ended.
+ */
+export function provisioningJson(p: SerializedProvision, now = Date.now()) {
+  const progress = provisionProgress(p, now);
+  return {
+    stage: provisionStageApi(p.stage),
+    kind: p.kind,
+    failed: p.failed,
+    started_at: p.startedAt,
+    stage_started_at: p.track.at[p.stage] ?? p.startedAt,
+    finished_at: p.stage === "READY" ? (p.track.at.READY ?? null) : null,
+    steps: PROVISION_STAGES.map((stage) => ({ stage: provisionStageApi(stage), started_at: p.track.at[stage] ?? null })),
+    estimated_seconds_remaining:
+      progress.done || progress.failed || progress.remainingMs === null ? null : Math.ceil(progress.remainingMs / 1000),
+    setup_result: p.track.setupOutcome ?? null,
+  };
+}
+
 export function serverJson(s: SerializedInstance) {
   return {
     id: s.id,
@@ -226,8 +247,9 @@ export function serverJson(s: SerializedInstance) {
     region: s.region,
     // Licence-safe: no template or licence details.
     image: { slug: s.image.slug, name: s.image.name, family: s.image.family, os: s.image.os, default_user: s.image.defaultUser },
-    /** Windows: true while its first-boot setup still runs (log in once it is false). */
+    /** True while its first-boot setup (cloud-init, or Cloudbase-Init on Windows) still runs. */
     setup_pending: Boolean(s.setup),
+    provisioning: s.provision ? provisioningJson(s.provision) : null,
     plan: s.plan,
     firewall_enabled: s.firewallEnabled,
     backups_enabled: s.backupsEnabled,

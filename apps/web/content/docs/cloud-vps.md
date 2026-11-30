@@ -18,7 +18,9 @@ Cloud VPS servers are KVM virtual machines on hardware operated by INRENT. They 
 - **Authentication.** SSH keys from your workspace (recommended). A root password is always generated as well.
 - **Hostname.** Letters a–z, digits and hyphens.
 
-Your wallet needs at least one day of the server's price to order it. The server is usually running within a minute.
+Your wallet needs at least one day of the server's price to order it.
+
+The server page shows the build step by step, with the time so far and an estimate: **Queued**, **Preparing disk** (the image is copied onto the server's disk), **Configuring** (size, network, login and firewall), **Starting**, **First-boot setup** (cloud-init sets the network, hostname, root password and SSH keys inside the server) and **Ready**. Billing starts when the server starts running, at first-boot setup. Log in once it shows Ready: a password reset is refused until then, because the first-boot setup would overwrite it. If a build fails, the page shows the step it stopped at. A reinstall shows the same steps.
 
 ### Server limits
 

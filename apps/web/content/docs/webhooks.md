@@ -20,7 +20,7 @@ description: Receive signed events for requests, credits, payments, provider hea
 | Event | When |
 | --- | --- |
 | `server.created` | A server was ordered and is being built |
-| `server.ready` | A server finished building and is running (billing starts) |
+| `server.ready` | A server (new or reinstalled) finished its first-boot setup and can be logged in to. Billing started when it began running, a little earlier. If INRENT cannot confirm the setup, it is sent anyway when it stops waiting: at once for an image it cannot check, after 5 minutes if the server's guest agent does not answer, and otherwise after 15 minutes (25 on Windows). The server's `provisioning.setup_result` says which. It is not sent if the server was switched off before its setup finished, or if the server was built while the workspace was suspended (it is left off) |
 | `server.failed` | A server could not be built, rebuilt, resumed or deleted, and is in the error state |
 | `server.suspended` | A server was powered off by a suspension: empty wallet, suspended workspace or INRENT staff |
 | `server.resumed` | A suspended server was started again |

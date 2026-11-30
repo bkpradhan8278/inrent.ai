@@ -69,6 +69,26 @@ const server = {
   image: { slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", os: "linux" as const, defaultUser: "root" },
   setup: null,
   setupNote: null,
+  provision: {
+    stage: "READY" as const,
+    kind: "create" as const,
+    startedAt: "2026-11-01T00:00:00.000Z",
+    failed: false,
+    track: {
+      at: {
+        QUEUED: "2026-11-01T00:00:00.000Z",
+        PREPARING_DISK: "2026-11-01T00:00:02.000Z",
+        CONFIGURING: "2026-11-01T00:00:14.000Z",
+        STARTING: "2026-11-01T00:00:22.000Z",
+        FIRST_BOOT: "2026-11-01T00:00:26.000Z",
+        READY: "2026-11-01T00:01:10.000Z",
+      },
+      typicalMs: { QUEUED: 3000, PREPARING_DISK: 12000, CONFIGURING: 8000, STARTING: 4000, FIRST_BOOT: 45000 },
+      samples: 0,
+      kind: "create" as const,
+      setupOutcome: "complete" as const,
+    },
+  },
   staffTest: false,
   plan: { slug: "nano", name: "Nano" },
   firewallEnabled: true,
@@ -475,7 +495,22 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
         { slug: "xl", name: "XL", category: "DEDICATED", vcpu: 8, ramMb: 32768, diskGb: 320, bandwidthGb: 8000, tagline: "", priceMonthlyCents: null, hourlyNano: null },
       ],
     });
-    vps.createInstance.mockResolvedValue({ instance: { ...server, status: "PROVISIONING", ipv4: null, plan: null }, rootPassword: "pw-123" });
+    vps.createInstance.mockResolvedValue({
+      instance: {
+        ...server,
+        status: "PROVISIONING",
+        ipv4: null,
+        plan: null,
+        provision: {
+          stage: "QUEUED",
+          kind: "create",
+          startedAt: T,
+          failed: false,
+          track: { at: { QUEUED: T }, typicalMs: server.provision.track.typicalMs, samples: 0, kind: "create" },
+        },
+      },
+      rootPassword: "pw-123",
+    });
     vps.instanceActivity.mockResolvedValue([
       { id: JOB, kind: "instance.power", action: "reboot", status: "DONE", attempts: 1, error: null, createdAt: T, finishedAt: T },
       { id: JOB, kind: "instance.provision", action: null, status: "FAILED", attempts: 3, error: "boom", createdAt: T, finishedAt: null },
@@ -543,6 +578,30 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
       expect(violations(await res.json(), schema!)).toEqual([]);
     });
   }
+
+  it("describes build progress: steps, estimate and how the first boot ended", async () => {
+    const { provisioningJson } = await import("../../src/routes/compute");
+    const done = provisioningJson(server.provision);
+    expect(done).toMatchObject({
+      stage: "ready",
+      kind: "create",
+      failed: false,
+      finished_at: "2026-11-01T00:01:10.000Z",
+      estimated_seconds_remaining: null,
+      setup_result: "complete",
+    });
+    expect(done.steps.map((s) => s.stage)).toEqual(["queued", "preparing_disk", "configuring", "starting", "first_boot", "ready"]);
+    // Two seconds into "Configuring" (typically 8 s), with "Starting" (4 s) and first boot (45 s) still to come.
+    const at = { QUEUED: T, PREPARING_DISK: "2026-11-01T00:00:01.000Z", CONFIGURING: "2026-11-01T00:00:10.000Z" };
+    const running = provisioningJson(
+      { ...server.provision, stage: "CONFIGURING", track: { ...server.provision.track, at, setupOutcome: undefined } },
+      Date.parse("2026-11-01T00:00:12.000Z"),
+    );
+    expect(running).toMatchObject({ stage: "configuring", stage_started_at: at.CONFIGURING, finished_at: null, estimated_seconds_remaining: 55, setup_result: null });
+    expect(running.steps[3]).toEqual({ stage: "starting", started_at: null });
+    const failed = provisioningJson({ ...server.provision, stage: "CONFIGURING", failed: true, track: { ...server.provision.track, at, failedAt: "2026-11-01T00:00:20.000Z" } });
+    expect(failed).toMatchObject({ stage: "configuring", failed: true, estimated_seconds_remaining: null });
+  });
 
   it("catches a response that leaves out the envelope", () => {
     const op = computeOps.find((o) => o.op.operationId === "getServer")!.op;

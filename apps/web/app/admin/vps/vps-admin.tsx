@@ -37,7 +37,8 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TimeAgo } from "@/components/ui/time-ago";
 import { useResetOnChange } from "@/lib/hooks";
-import { formatCents, formatRam, STATUS_LABEL, STATUS_VARIANT } from "@/components/vps/format";
+import { formatCents, formatRam, showsProvision, STATUS_LABEL, STATUS_VARIANT } from "@/components/vps/format";
+import { ProvisionProgressCompact } from "@/components/vps/provision-progress";
 import {
   addIpRangeAction,
   cancelJobAction,
@@ -179,6 +180,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                         ) : null}
                         {i.pendingJob ? <Badge variant="amber">{i.pendingJob}</Badge> : null}
                       </div>
+                      {showsProvision(i) ? <ProvisionProgressCompact provision={i.provision} /> : null}
                       {i.scheduledDeletionAt ? (
                         <div className="mt-1 text-[11.5px] text-amber">
                           Deleted {formatLifecycleDate(i.scheduledDeletionAt)} unless the wallet covers it

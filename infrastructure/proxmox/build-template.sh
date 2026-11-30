@@ -266,13 +266,33 @@ for e in /boot/loader/entries/*.conf; do
   if [ -n "$k" ] && [ ! -e "/boot$k" ] && [ ! -e "$k" ]; then rm -f "$e"; fi
 done
 EOF
+  # RHEL's agent only answers an allow-list of commands. "Reset root password" needs
+  # guest-set-user-password; the progress bar's first-boot check reads cloud-init's result file
+  # (/run/cloud-init/result.json) with guest-file-open, -read and -close. Without those a new
+  # server shows as ready as soon as its agent answers, with a note that INRENT could not check.
+  # Only active lines count and change: the package ships commented examples naming the same
+  # commands (a block list of guest-file-*), which must not keep them out of the allow-list.
+  cat >"$FILES/qemu-ga-rpcs.sh" <<'EOF'
+set -eu
+f="${1:-/etc/sysconfig/qemu-ga}"
+[ -f "$f" ] || exit 0
+for rpc in guest-set-user-password guest-file-open guest-file-read guest-file-close; do
+  # An active allow-list without the command: add it.
+  if grep -Eq '^[[:space:]]*FILTER_RPC_ARGS="?--allow-rpcs=' "$f" &&
+    ! grep -E '^[[:space:]]*FILTER_RPC_ARGS=' "$f" | grep -o -- '--allow-rpcs=[^"]*' |
+    sed 's/^--allow-rpcs=//' | tr ',' '\n' | grep -qx -- "$rpc"; then
+    sed -i -E "/^[[:space:]]*#/!s/--allow-rpcs=/--allow-rpcs=$rpc,/" "$f"
+  fi
+  # An active block list that names it: take it out.
+  sed -i -E "/^[[:space:]]*#/!{/(--block-rpcs=|BLACKLIST_RPC=)/{s/([=,\"])$rpc(,|\"|$)/\1\2/;s/,,/,/g;s/(=\"?),/\1/;s/,(\"|$)/\1/}}" "$f"
+done
+EOF
   CUSTOMIZE+=(
     --run "$FILES/rhel-update.sh"
     # dnf-automatic: security updates only, installed without a reboot.
     --run-command 'sed -i -e "s/^upgrade_type *=.*/upgrade_type = security/" -e "s/^apply_updates *=.*/apply_updates = yes/" /etc/dnf/automatic.conf && systemctl enable dnf-automatic.timer qemu-guest-agent'
-    # RHEL's agent only answers an allow-list of commands; "Reset root password" needs
-    # guest-set-user-password.
-    --run-command 'f=/etc/sysconfig/qemu-ga; if [ -f $f ] && grep -q -- "--allow-rpcs=" $f && ! grep -q "guest-set-user-password" $f; then sed -i "s/--allow-rpcs=/--allow-rpcs=guest-set-user-password,/" $f; fi; if [ -f $f ]; then sed -i -E "s/(--block-rpcs=|BLACKLIST_RPC=)([^\"]*)guest-set-user-password,?/\1\2/" $f; fi'
+    # The guest agent's allow-list (see qemu-ga-rpcs.sh above).
+    --run "$FILES/qemu-ga-rpcs.sh"
     --run-command 'dnf clean all; rm -rf /var/cache/dnf/*'
   )
 fi

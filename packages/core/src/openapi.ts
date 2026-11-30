@@ -239,7 +239,44 @@ const serverFields = {
   ipv4: nullableStr,
   region: obj({ slug: str, name: str, city: str }),
   image: obj({ slug: str, name: str, family: str, os: { type: "string", enum: ["linux", "windows"] }, default_user: str }),
-  setup_pending: { type: "boolean", description: "Windows: true while the first-boot setup still runs (about 5-10 minutes); log in once it is false" },
+  setup_pending: { type: "boolean", description: "True while the server's first-boot setup still runs (cloud-init on Linux, about 5-10 minutes on Windows); log in once it is false" },
+  provisioning: {
+    type: ["object", "null"],
+    description: "Progress of the server's last build (a new server or a reinstall). Null for servers built before progress was recorded.",
+    required: ["stage", "kind", "failed", "started_at", "stage_started_at", "finished_at", "steps", "estimated_seconds_remaining", "setup_result"],
+    additionalProperties: false,
+    properties: {
+      stage: {
+        type: "string",
+        enum: ["queued", "preparing_disk", "configuring", "starting", "first_boot", "ready"],
+        description: "The current step. The server is running (and billed) from first_boot; ready means the first-boot setup finished, or INRENT stopped waiting for it (see setup_result).",
+      },
+      kind: { type: "string", enum: ["create", "reinstall"] },
+      failed: { type: "boolean", description: "True when the build gave up at this stage (the server status is error)" },
+      started_at: dateTime,
+      stage_started_at: dateTime,
+      finished_at: { type: ["string", "null"], format: "date-time", description: "When the build reached ready" },
+      steps: {
+        type: "array",
+        description: "Every step in order, with the time it started (null if not reached)",
+        items: obj({
+          stage: { type: "string", enum: ["queued", "preparing_disk", "configuring", "starting", "first_boot", "ready"] },
+          started_at: { type: ["string", "null"], format: "date-time" },
+        }),
+      },
+      estimated_seconds_remaining: {
+        type: ["integer", "null"],
+        description:
+          "Estimate from recent builds on the server's node, or from typical build times until there are enough of them; null when the build is finished or failed, or the current step is taking longer than usual.",
+      },
+      setup_result: {
+        type: ["string", "null"],
+        enum: ["complete", "errors", "unobservable", "no_agent", "timeout", "interrupted", null],
+        description:
+          "How the first-boot setup ended: complete; errors (cloud-init reported errors); unobservable (the image cannot be checked from outside); no_agent (the guest agent did not answer); timeout (no confirmation within 15 minutes, 25 on Windows); interrupted (the server was switched off first). Null until ready, and for a build that finished while the workspace was suspended (the server was left off).",
+      },
+    },
+  },
   plan: { type: ["object", "null"], required: ["slug", "name"], additionalProperties: false, properties: { slug: str, name: str } },
   firewall_enabled: bool,
   backups_enabled: bool,
