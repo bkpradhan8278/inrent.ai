@@ -245,10 +245,8 @@ fi
 echo "# installer (scripts/install-db-backup.sh over a fake ssh)"
 if [ "$PERMS_OK" = 1 ] && git -C "$REPO" cat-file -e HEAD:scripts/backup-db.sh 2>/dev/null; then
   setup
-  tr -d '
-' < "$HERE/fakes/ssh" > "$T/bin/ssh"
-  tr -d '
-' < "$HERE/fakes/backup-systemctl" > "$T/bin/systemctl"
+  tr -d '\r' < "$HERE/fakes/ssh" > "$T/bin/ssh"
+  tr -d '\r' < "$HERE/fakes/backup-systemctl" > "$T/bin/systemctl"
   chmod +x "$T/bin/ssh" "$T/bin/systemctl"
   H=$T/host
   mkdir -p "$H/opt/inrent/deploy" "$H/etc/cron.d"
@@ -263,9 +261,7 @@ if [ "$PERMS_OK" = 1 ] && git -C "$REPO" cat-file -e HEAD:scripts/backup-db.sh 2
   rc=$?
   check "install succeeds" '[ "$rc" = 0 ]'
   check "installs the scripts, wrapper, units and example" '[ -x "$H/opt/inrent/bin/backup-db.sh" ] && [ -x "$H/opt/inrent/bin/restore-db-test.sh" ] && [ -x "$H/usr/local/bin/inrent-backup" ] && [ -f "$H/etc/systemd/system/inrent-db-backup.timer" ] && [ -f "$H/etc/systemd/system/inrent-db-restore-test.service" ] && [ -f "$H/opt/inrent/backup.env.example" ]'
-  check "installed files are the committed ones with LF endings" 'git -C "$REPO" show HEAD:scripts/backup-db.sh | tr -d "
-" | cmp -s - "$H/opt/inrent/bin/backup-db.sh" && ! grep -q "$(printf "
-")" "$H/etc/systemd/system/inrent-db-backup.service"'
+  check "installed files are the committed ones with LF endings" 'git -C "$REPO" show HEAD:scripts/backup-db.sh | cmp -s - "$H/opt/inrent/bin/backup-db.sh" && ! grep -q "$(printf "\r")" "$H/etc/systemd/system/inrent-db-backup.service"'
   check "never installs backup.env" '[ ! -e "$H/opt/inrent/backup.env" ]'
   check "retires the old cron entry" '[ ! -e "$H/etc/cron.d/inrent-backup" ] && [ -e "$H/opt/inrent/deploy/cron.d-inrent-backup.retired" ]'
   check "reloads systemd and enables both timers" 'grep -q "daemon-reload" "$FAKE_STATE/systemctl.log" && [ -e "$FAKE_STATE/enabled/inrent-db-backup.timer" ] && [ -e "$FAKE_STATE/enabled/inrent-db-restore-test.timer" ]'
