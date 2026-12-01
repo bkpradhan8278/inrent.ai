@@ -124,9 +124,13 @@ jobs:
         run: |
           shellcheck --version
           shellcheck -s sh -x scripts/deploy-compose.sh scripts/rollback-compose.sh scripts/lib/*.sh \
-            scripts/test/deploy-compose.test.sh scripts/test/fakes/* infrastructure/backup/inrent-backup.sh
+            scripts/backup-db.sh scripts/restore-db-test.sh scripts/install-db-backup.sh \
+            scripts/test/deploy-compose.test.sh scripts/test/db-backup.test.sh scripts/test/fakes/* \
+            infrastructure/backup/inrent-backup.sh
       - name: Deploy and rollback tests (fake docker, ssh and curl)
         run: sh scripts/test/deploy-compose.test.sh
+      - name: Database backup, restore drill and installer tests (fake docker, ssh, systemctl and curl)
+        run: sh scripts/test/db-backup.test.sh
       - name: Cloud VPS template builder (bash syntax, ShellCheck, tests with fake Proxmox tools)
         run: |
           for f in infrastructure/proxmox/*.sh infrastructure/proxmox/test/*.sh infrastructure/proxmox/test/fakes/*; do

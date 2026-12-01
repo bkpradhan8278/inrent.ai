@@ -1,0 +1,13 @@
+# Runs the restore drill every Sunday at 22:30 UTC (Monday 04:00 IST), after that night's backup.
+[Unit]
+Description=INRENT weekly database restore drill
+
+[Timer]
+OnCalendar=Sun *-*-* 22:30:00 UTC
+RandomizedDelaySec=10min
+AccuracySec=1min
+Persistent=true
+Unit=inrent-db-restore-test.service
+
+[Install]
+WantedBy=timers.target

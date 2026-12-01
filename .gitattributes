@@ -6,3 +6,6 @@ infrastructure/proxmox/test/fakes/* text eol=lf
 infrastructure/proxmox/test/fixtures/* text eol=lf
 # Windows batch files run on Windows (the template build): keep them CRLF.
 *.cmd text eol=crlf
+# systemd units and the backup settings template are installed on the Linux app VM as they are.
+scripts/systemd/* text eol=lf
+scripts/backup.env.example text eol=lf

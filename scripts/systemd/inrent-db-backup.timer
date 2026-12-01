@@ -1,0 +1,14 @@
+# Runs inrent-db-backup.service every night at 21:00 UTC (02:30 IST), up to 10 minutes later.
+# Persistent=true: a run missed while the VM was off happens as soon as it is back.
+[Unit]
+Description=INRENT nightly PostgreSQL backup (02:30 IST)
+
+[Timer]
+OnCalendar=*-*-* 21:00:00 UTC
+RandomizedDelaySec=10min
+AccuracySec=1min
+Persistent=true
+Unit=inrent-db-backup.service
+
+[Install]
+WantedBy=timers.target

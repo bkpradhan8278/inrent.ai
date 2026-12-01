@@ -1,0 +1,23 @@
+# Nightly INRENT database backup: scripts/backup-db.sh, installed by scripts/install-db-backup.sh.
+# Started by inrent-db-backup.timer. A failed run leaves this unit "failed":
+#   systemctl status inrent-db-backup.service; journalctl -u inrent-db-backup.service
+[Unit]
+Description=INRENT nightly PostgreSQL backup
+Documentation=file:/opt/inrent/app/docs/deployment.md
+Wants=network-online.target
+After=network-online.target docker.service
+ConditionPathExists=/opt/inrent/bin/backup-db.sh
+
+[Service]
+Type=oneshot
+ExecStart=/opt/inrent/bin/backup-db.sh
+SyslogIdentifier=inrent-db-backup
+UMask=0077
+# A backup must not slow the site down: lowest CPU and I/O priority for the script and its tools.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=3h
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=full

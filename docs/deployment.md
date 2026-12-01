@@ -29,22 +29,24 @@ not overwritten.
 
 Host layout:
 
-| Path                          | What                                                                                      |
-| ----------------------------- | ----------------------------------------------------------------------------------------- |
-| `/opt/inrent/app`             | the running release (a `git archive` of one commit; its `REVISION` file names the commit) |
-| `/opt/inrent/app.prev`        | the release before it, kept for rollback                                                  |
-| `/opt/inrent/app.rolled-back` | the release the last rollback replaced, kept for inspection                               |
-| `/opt/inrent/.env.production` | secrets (never in Git)                                                                    |
-| `/opt/inrent/backups`         | database dumps from `/usr/local/bin/inrent-backup`                                        |
-| `/opt/inrent/deploy`          | deploy helper, uploaded archives, job logs (`logs/`), lock                                |
-| `/etc/inrent/cloudflared`     | tunnel credentials                                                                        |
+| Path                          | What                                                                                                        |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `/opt/inrent/app`             | the running release (a `git archive` of one commit; its `REVISION` file names the commit)                   |
+| `/opt/inrent/app.prev`        | the release before it, kept for rollback                                                                    |
+| `/opt/inrent/app.rolled-back` | the release the last rollback replaced, kept for inspection                                                 |
+| `/opt/inrent/.env.production` | secrets (never in Git)                                                                                      |
+| `/opt/inrent/backups`         | database dumps, `last-success`, `last-failure`, `last-restore-test` ([Database backups](#database-backups)) |
+| `/opt/inrent/bin`             | `backup-db.sh` and `restore-db-test.sh`, run by the `inrent-db-*` systemd timers                            |
+| `/opt/inrent/backup.env`      | off-site copy and heartbeat settings, mode 600 (never in Git; optional)                                     |
+| `/opt/inrent/deploy`          | deploy helper, uploaded archives, job logs (`logs/`), lock                                                  |
+| `/etc/inrent/cloudflared`     | tunnel credentials                                                                                          |
 
 ## One-time setup
 
 The VM already has the layout above. For a new host, or to enable scripted deploys on the current one:
 
-1. **Backups:** install `infrastructure/backup/inrent-backup.sh` as `/usr/local/bin/inrent-backup` with its cron
-   entry (see [Database backups](#database-backups)). A deploy refuses to start without it.
+1. **Backups:** run `scripts/install-db-backup.sh` (see [Database backups](#database-backups)). It installs the
+   nightly timer and `/usr/local/bin/inrent-backup`, which a deploy runs first; a deploy refuses to start without it.
 2. **Deploy key:** create a dedicated key (`ssh-keygen -t ed25519 -f ~/.ssh/inrent_deploy -C inrent-deploy`) and add
    the public half to `/root/.ssh/authorized_keys` on the VM. You can limit it to the LAN and tailnet with
    `from="192.168.0.0/16,100.64.0.0/10" ssh-ed25519 …`, matching the VM's firewall.
@@ -84,7 +86,7 @@ can always be found again (the script warns if you haven't).
 3. **On the host**, it starts a background job that survives a dropped SSH connection. The laptop streams the log
    and reattaches where it left off if the connection drops. The job:
    1. takes the lock (`/opt/inrent/deploy/lock`);
-   2. runs `/usr/local/bin/inrent-backup` and **aborts if the backup fails**;
+   2. runs `/usr/local/bin/inrent-backup` (`backup-db.sh --pre-deploy`) and **aborts if the backup fails**;
    3. unpacks the release into `/opt/inrent/app.new` and writes `REVISION`;
    4. tags the images now running as `inrent/<service>:rev-<commit>`, then builds
       `migrate gateway worker console web` from `app.new`, passing the commit (from `REVISION`) as the build
@@ -198,14 +200,184 @@ If a deploy job died and left `/opt/inrent/deploy/lock` behind, check that no jo
 
 ## Database backups
 
-`infrastructure/backup/inrent-backup.sh` is installed as `/usr/local/bin/inrent-backup`. It runs from cron at
-02:30 every night **and before every deploy**. It writes `pg_dump` custom-format files to `/opt/inrent/backups`,
-keeps 14 days, and exits non-zero without leaving a file when the dump fails or is empty. That exit is what stops
-a deploy. Details and the restore command are in [infrastructure/backup/README.md](../infrastructure/backup/README.md).
+Backups run on the app VM. A systemd timer starts them every night, and a deploy runs one before it changes
+anything:
 
-Still open: the dumps sit on the same disk and host as the database. Copy them off the host (for example to
-object storage), and do a restore drill into a scratch database regularly. There is no point-in-time recovery
-(WAL archiving) yet.
+| What                                        | When                                             | Does                                                                          |
+| ------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `inrent-db-backup.timer` → `.service`       | every night 21:00 UTC (**02:30 IST**), +0–10 min | `/opt/inrent/bin/backup-db.sh`: dump, verify, prune, off-site copy, heartbeat |
+| `/usr/local/bin/inrent-backup`              | before every deploy                              | `backup-db.sh --pre-deploy`: dump, verify, prune (no upload, no heartbeat)    |
+| `inrent-db-restore-test.timer` → `.service` | Sundays 22:30 UTC (Monday 04:00 IST)             | `/opt/inrent/bin/restore-db-test.sh`: restore drill (below)                   |
+
+The sources are `scripts/backup-db.sh`, `scripts/restore-db-test.sh`, `scripts/systemd/` and
+`infrastructure/backup/inrent-backup.sh`. Settings go in `/opt/inrent/backup.env` (template:
+`scripts/backup.env.example`). Without that file the backups run, but only locally.
+
+The timers are `Persistent=true`, so a run missed while the VM was off starts as soon as it is back. Both scripts
+run with the lowest CPU and I/O priority. They share the lock `/opt/inrent/backups/.lock`, so a deploy's backup
+waits for a nightly run that is still going, and the other way round.
+
+### What a backup does
+
+1. Runs `pg_dump -Fc` inside the compose project's `postgres` container (found by its compose labels). It writes
+   `/opt/inrent/backups/inrent-YYYYMMDD-HHMM.dump.tmp`, named in the host's local time, which is UTC on VM 110.
+2. **Verifies the dump** before keeping it. `pg_restore --list` must show data for the table `user`, and
+   `pg_restore` must read the whole archive to the end. Only then is the file renamed to `.dump` (mode 600, in a
+   mode 700 directory). A failed or empty dump leaves no file behind.
+3. **Local retention** keeps every dump from the last 14 days (`BACKUP_KEEP_DAILY`), nightly and pre-deploy alike,
+   plus the newest dump of each of the 8 ISO weeks before that (`BACKUP_KEEP_WEEKLY`), and deletes the rest. That is
+   about ten weeks of history. The newest dump is never deleted, and a failed run deletes nothing. A backup refuses
+   to start with less than 1 GB free (`BACKUP_MIN_FREE_MB`), because the database lives on the same disk.
+4. **Off-site copy** (nightly runs only, and only when `BACKUP_S3_BUCKET` is set). The dump is encrypted with
+   `gpg` to an OpenPGP **public** key, uploaded as `<prefix>/inrent-YYYYMMDD-HHMM.dump.gpg` with a pinned
+   `rclone/rclone` container (`docker run`, so nothing is installed on the host), and its size is read back. Copies
+   older than 90 days are then deleted (`BACKUP_OFFSITE_KEEP_DAYS`). The private key never touches the server, so
+   someone who takes over the VM cannot read the off-site copies. The bucket keys reach the container through its
+   environment, never on a command line, and neither the scripts nor the logs ever print them.
+5. **Heartbeat** (nightly runs only). The run writes `/opt/inrent/backups/last-success` (first line: UTC
+   timestamp, then the file, its size and the off-site object) and fetches `HEALTHCHECK_URL`.
+
+**A failure is never silent.** The script exits 1, and systemd marks `inrent-db-backup.service` as **failed**
+(`systemctl --failed`). The run also writes `/opt/inrent/backups/last-failure` with the reason and fetches
+`HEALTHCHECK_FAIL_URL`. A missing ping alerts too: the heartbeat monitor raises an alarm when the success ping does
+not arrive in time. That covers a VM that is off, a timer that was disabled, or a script that hangs. The app itself
+has no admin alert channel that the host could call, so the heartbeat monitor is the alert. Set it up (next
+section).
+
+### Installing or updating
+
+The installer runs from a laptop, with the same SSH settings as a deploy. It is idempotent, so run it again after
+any change to the backup files. It installs the **committed** versions only:
+
+```sh
+export DEPLOY_HOST=root@<app-vm> DEPLOY_KEY=~/.ssh/inrent_deploy
+sh scripts/install-db-backup.sh --dry-run    # host checks + which files would change; installs nothing
+sh scripts/install-db-backup.sh              # asks, then installs; --yes skips the question
+sh scripts/install-db-backup.sh --run-now    # ...and runs one nightly backup right away, showing its log
+```
+
+The installer checks the host for root, systemd, docker, flock, GNU date, the running postgres container, and the
+mode of `backup.env`. It then copies the scripts to `/opt/inrent/bin`, the wrapper to `/usr/local/bin/inrent-backup`,
+the units to `/etc/systemd/system` and the template to `/opt/inrent/backup.env.example`. It never writes
+`backup.env`. It runs `daemon-reload` only when a unit changed, and enables and starts both timers. It retires the
+old `/etc/cron.d/inrent-backup` entry and keeps a copy as `/opt/inrent/deploy/cron.d-inrent-backup.retired`.
+Finally it runs `backup-db.sh --check-config`.
+
+### Heartbeat monitor (do this once)
+
+UptimeRobot's free plan checks URLs, but it cannot see a file on the VM. Use a heartbeat (cron) monitor instead:
+[healthchecks.io](https://healthchecks.io) (free), a Better Stack heartbeat, an UptimeRobot heartbeat (paid plans)
+or Cronitor. It has to run off the VM.
+
+1. Create a check named "INRENT database backup" with a period of **1 day** and a grace time of **2 hours**. Put its
+   ping URL in `backup.env` as `HEALTHCHECK_URL`. For healthchecks.io and Better Stack, also set
+   `HEALTHCHECK_FAIL_URL` to that URL with `/fail` added, so a failure alerts at once.
+2. Optionally, add a second check, "INRENT restore drill", with a period of **7 days** and a grace time of 6 hours,
+   and set it as `RESTORE_TEST_HEALTHCHECK_URL`.
+3. Route its alerts to the owner (email or phone).
+
+### Off-site copy to Cloudflare R2 (step by step)
+
+1. **Bucket.** In the Cloudflare dashboard, go to **R2 → Create bucket**. Name it `inrent-db-backups`, pick the
+   location hint _Asia-Pacific_, and leave the default jurisdiction. Keep public access **off**: no r2.dev URL and
+   no custom domain.
+2. **API token.** Go to **R2 → Manage API tokens → Create API token** and choose permission **Object Read &
+   Write**, _Apply to specific buckets only_ → `inrent-db-backups`, TTL forever. Note the **Access Key ID**, the
+   **Secret Access Key** (shown once) and the S3 endpoint `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`.
+3. **Encryption key, on the laptop** (Git Bash ships `gpg`). Choose a strong passphrase when asked:
+
+   ```sh
+   gpg --quick-generate-key "INRENT database backups" future-default default never
+   FPR=$(gpg --with-colons --list-keys "INRENT database backups" | awk -F: '$1 == "fpr" { print $10; exit }')
+   gpg --armor --export "$FPR" > inrent-backup-public.asc
+   gpg --armor --export-secret-keys "$FPR" > inrent-backup-PRIVATE.asc
+   echo "$FPR"
+   ```
+
+   Keep `inrent-backup-PRIVATE.asc` and its passphrase **off the server**, in two places (for example a password
+   manager and an offline USB key), then delete the loose file. Without that key the off-site copies cannot be
+   read. Never copy it to the VM. The backup refuses to run if it finds a private key there.
+
+4. **Public key to the VM:**
+   `scp -i ~/.ssh/inrent_deploy inrent-backup-public.asc root@<app-vm>:/opt/inrent/backup-recipient.asc`
+5. **Settings on the VM:**
+
+   ```sh
+   install -m 600 -o root -g root /opt/inrent/backup.env.example /opt/inrent/backup.env
+   nano /opt/inrent/backup.env   # BACKUP_S3_ENDPOINT, _BUCKET, _ACCESS_KEY_ID, _SECRET_ACCESS_KEY,
+                                 # BACKUP_GPG_FINGERPRINT=<FPR>, HEALTHCHECK_URL, HEALTHCHECK_FAIL_URL
+   /opt/inrent/bin/backup-db.sh --check-config   # key, bucket and credentials, without uploading
+   systemctl start inrent-db-backup.service && journalctl -u inrent-db-backup.service -n 30 --no-pager
+   ```
+
+   `gpg` comes with Ubuntu Server. If `--check-config` says it is missing, run `apt-get install -y gnupg`.
+
+6. **Prove it once.** Download the new object from the R2 dashboard and decrypt it on the laptop (see below).
+7. **Optional hardening.** Under the bucket's **Settings**:
+   - add an _Object lifecycle rule_ that deletes `inrent-db/` objects after, say, 120 days, as a backstop;
+   - add a _Bucket lock rule_ on `inrent-db/`, for example 30 days, so that stolen keys cannot delete recent
+     copies. Keep the lock shorter than `BACKUP_OFFSITE_KEEP_DAYS`, or the nightly cleanup fails on locked objects.
+     If a lifecycle rule handles expiry, you can set `BACKUP_OFFSITE_KEEP_DAYS=0` and give the token write access
+     without delete.
+
+Every setting, with its default, is in `scripts/backup.env.example`. Other S3-compatible stores work too: set
+`BACKUP_S3_PROVIDER` to the rclone provider name (`AWS`, `Backblaze`, `Wasabi` or `Other`).
+
+### Checking that backups work
+
+```sh
+/opt/inrent/bin/backup-db.sh --status          # last success and its age, last failure, last drill, newest dumps, timers
+systemctl list-timers 'inrent-db-*'            # next and last run
+journalctl -u inrent-db-backup.service -n 50   # the last runs' logs
+cat /opt/inrent/backups/last-success           # line 1 = UTC time of the last good nightly backup
+```
+
+`--status` exits 1 when the last successful nightly backup is more than 26 hours old (`BACKUP_MAX_AGE_HOURS`), so
+other scripts and monitors can use it too.
+
+### Restore drill
+
+`restore-db-test.sh` restores the newest dump, or `--file <dump>`, into the throwaway database
+`inrent_restore_test` in the same postgres container, using `pg_restore --exit-on-error`. It prints the row counts of
+`user`, `Organization` and `VpsInstance` next to the live ones, then drops the throwaway database, even when the
+drill fails. It fails if the restore fails, if a table is missing, or if the copy has no users while the live
+database has some. It only reads the live database, checks first that there is room for a second copy, and writes
+`/opt/inrent/backups/last-restore-test` when it passes. The timer runs it weekly. To run it by hand:
+`systemctl start inrent-db-restore-test.service` or `/opt/inrent/bin/restore-db-test.sh`.
+
+### Restoring production
+
+Restoring the whole database throws away every write made since the dump. For a bad migration, deploy a forward fix
+instead (see [Rollback](#rollback)). If a restore is really needed:
+
+1. **Pick the dump.** Run `ls -lt /opt/inrent/backups`. The dump a deploy took just before it changed anything is
+   the newest one before that deploy's log time. To use an **off-site copy**, download it on the laptop from the R2
+   dashboard (or with rclone), then run
+   `gpg --output inrent-YYYYMMDD-HHMM.dump --decrypt inrent-YYYYMMDD-HHMM.dump.gpg`, which asks for the private key's
+   passphrase. Copy the result to the VM with
+   `scp -i ~/.ssh/inrent_deploy inrent-YYYYMMDD-HHMM.dump root@<app-vm>:/root/`.
+2. **Prove it restores:** `/opt/inrent/bin/restore-db-test.sh --file <dump>`.
+3. **Save the current state** first: `/usr/local/bin/inrent-backup`.
+4. **Stop the writers, restore, start again** (on the VM):
+
+   ```sh
+   cd /opt/inrent/app
+   dc() { docker compose -p inrent-prod --env-file ../.env.production -f docker-compose.yml -f docker-compose.prod.yml "$@"; }
+   dc stop gateway worker console web
+   docker exec -i "$(dc ps -q postgres)" pg_restore -U inrent -d inrent --clean --if-exists --single-transaction --exit-on-error < <dump>
+   dc up -d --no-deps --no-build gateway worker console web
+   curl -fsS http://127.0.0.1:8080/ready
+   ```
+
+   `--single-transaction` makes the restore all-or-nothing: if it fails, the database stays as it was. Redis (job
+   queues, rate limits) is not part of the dump. Jobs that were queued after the dump was taken are lost, and VPS
+   jobs recorded in the database are picked up again by the worker.
+
+### Limits
+
+- There is no point-in-time recovery (WAL archiving) yet. At worst you lose the writes since the last dump: up to a
+  day, or less when a deploy took a dump in between.
+- Until `backup.env` sets up the off-site copy, the dumps share one disk and one host with the database. Set it up.
 
 ## Uptime monitoring
 
@@ -258,7 +430,7 @@ every PR. A deploy applies them after the backup and before any service restarts
 - [ ] Payment providers in live mode with webhooks pointing at `https://inrent.ai/api/webhooks/{stripe|razorpay}`. Credits are in rupees and charged in INR; set the USD→INR rate for AI model prices in Admin → Billing.
 - [ ] Email provider configured (`EMAIL_PROVIDER=resend|sendgrid`, `EMAIL_FROM` on a verified domain).
 - [ ] `SENTRY_DSN` and `OTEL_EXPORTER_OTLP_ENDPOINT` for error reporting and tracing. Alert rules from `infrastructure/prometheus/alerts.yml`.
-- [ ] Nightly backups copied off the host, and a tested restore ([Database backups](#database-backups)).
+- [ ] Nightly backups installed, copied off the host (R2), watched by a heartbeat monitor, and a restore drill that passes ([Database backups](#database-backups)).
 - [ ] External uptime monitor on `/ready` and `/api/health` ([Uptime monitoring](#uptime-monitoring)).
 - [ ] Providers: follow the admin workflow in [provider-routing.md](provider-routing.md) before enabling anything, and set credential references for platform-funded providers.
 - [ ] Legal pages reviewed by counsel (they ship as templates).
