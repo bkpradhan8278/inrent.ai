@@ -207,15 +207,16 @@ pveum user token add inrent@pve control --privsep 0
 
 `VM.GuestAgent.Unrestricted` lets INRENT set a password through the guest agent (Proxmox VE 9 has separate guest-agent privileges; on an existing role add it with `pveum role modify INRENTControl --append 1 --privs VM.GuestAgent.Unrestricted`). The token is printed once; the credential is `inrent@pve!control=<secret>`. Pin the self-signed certificate:
 
-ISOs (see [ISOs, blank servers and rescue mode](#isos-blank-servers-and-rescue-mode)) need two more privileges: `Datastore.AllocateTemplate` (download an ISO to the ISO storage and delete it) and `Sys.AccessNetwork` (Proxmox VE 8.1 and later: lets `download-url` and `query-url-metadata` reach the internet; the older alternative, `Sys.Modify` on `/`, is far broader and not needed). Proxmox checks the first on `/storage/<iso storage>` and the second on `/nodes/<node>`, so grant them there in a role of their own rather than on `/`:
+ISOs (see [ISOs, blank servers and rescue mode](#isos-blank-servers-and-rescue-mode)) need two more privileges: `Datastore.AllocateTemplate` (download an ISO to the ISO storage and delete it) and `Sys.AccessNetwork` (Proxmox VE 8.1 and later: lets `download-url` and `query-url-metadata` reach the internet; the older alternative, `Sys.Modify` on `/`, is far broader and not needed). Proxmox checks the first on `/storage/<iso storage>` and the second on `/nodes/<node>`, so grant them there in a role of their own rather than on `/`. **Grant `INRENTControl` on the same paths in the same command:** a role set on a deeper path replaces, for that user, everything inherited from `/` (it does not add to it). With `INRENTIso` alone on `/nodes/pve` the token loses `Sys.Audit` there, the node turns ERROR in INRENT and new servers are refused.
 
 ```bash
 pveum role add INRENTIso --privs "Datastore.AllocateTemplate Sys.AccessNetwork"
-pveum acl modify /storage/local --users inrent@pve --roles INRENTIso   # the node's ISO storage
-pveum acl modify /nodes/pve --users inrent@pve --roles INRENTIso       # each node's name
+pveum acl modify /storage/local --users inrent@pve --roles INRENTControl,INRENTIso   # the node's ISO storage
+pveum acl modify /nodes/pve --users inrent@pve --roles INRENTControl,INRENTIso       # each node's name
+pveum user permissions inrent@pve --path /nodes/pve   # must list Sys.Audit and Sys.AccessNetwork
 ```
 
-Undo with `pveum acl delete <path> --users inrent@pve --roles INRENTIso` on both paths.
+Undo with `pveum acl delete <path> --users inrent@pve --roles INRENTIso` on both paths (leaving `INRENTControl` there is harmless: it is what `/` already grants).
 
 Without them every ISO download fails with a 403 on the node (the job's error says so) and nothing else is affected.
 
