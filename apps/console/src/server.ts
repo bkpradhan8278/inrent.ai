@@ -6,6 +6,7 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { recordAudit, ServiceError } from "@inrent/services";
 import {
   authorizeConsoleTicket,
+  DriverError,
   isAllowedConsoleMessage,
   type AuthorizedConsole,
   type ConsoleMode,
@@ -47,6 +48,8 @@ export interface ConsoleServerOptions {
   idleMs?: number;
   /** Hard limit on one session. */
   maxSessionMs?: number;
+  /** How often a text console checks that the VM was not restarted or stopped underneath it. */
+  vmCheckMs?: number;
   audit?: boolean;
 }
 
@@ -75,6 +78,7 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
   const authorize = opts.authorize ?? authorizeConsoleTicket;
   const idleMs = opts.idleMs ?? 30 * 60_000;
   const maxSessionMs = opts.maxSessionMs ?? 4 * 3600_000;
+  const vmCheckMs = opts.vmCheckMs ?? 5_000;
   const checkEveryMs = Math.max(50, Math.min(15_000, Math.floor(idleMs / 4)));
   const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
   let active = 0;
@@ -128,7 +132,11 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
           ? e.message
           : "Could not open the console. Try again in a moment.";
       if (!(e instanceof ServiceError)) opts.log.error({ err: e }, "console: open failed");
-      return fail(text);
+      // 4003: refused for good (bad, used or expired ticket, no permission, server not running);
+      // the page does not retry. 4004: the hypervisor could not open it right now (for example a
+      // VM whose new process is still starting after a restart); the page may try again.
+      const refused = e instanceof ServiceError || (e instanceof DriverError && !e.retryable);
+      return fail(text, refused ? 4003 : 4004);
     }
     if (vc?.kind === "simulated")
       return fail("The graphical console is not available for simulated servers.");
@@ -220,6 +228,28 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
       fail("The server's console closed.", 4000);
       finish("upstream-closed");
     });
+    // termproxy stays open when the VM's process ends (a restart or shutdown from the hypervisor)
+    // and the terminal would just freeze: end the session instead, so the browser can reconnect.
+    // A failed check (hypervisor busy or unreachable) leaves the session alone.
+    const sameVm = sc.sameVm;
+    if (sameVm) {
+      let checking = false;
+      timers.push(
+        setInterval(() => {
+          if (checking || closed) return;
+          checking = true;
+          sameVm()
+            .then((same) => {
+              if (same || closed) return;
+              fail("The server restarted or stopped. Reconnect to continue.", 4000);
+              upstream.close();
+              finish("vm-restarted");
+            })
+            .catch(() => {})
+            .finally(() => (checking = false));
+        }, vmCheckMs),
+      );
+    }
     upstream.on("error", (err) => {
       opts.log.warn({ err: err.message, instanceId: auth.instanceId }, "console: upstream error");
       fail("Lost the connection to the server's console.", 4002);
@@ -338,7 +368,7 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
             { instanceId: auth.instanceId, err: e instanceof Error ? e.message : String(e) },
             "console: vnc handshake failed",
           );
-          fail(text, 4002);
+          fail(text, 4004);
           upstream.close();
           return finish("handshake-failed");
         }
@@ -364,7 +394,7 @@ export function createConsoleServer(opts: ConsoleServerOptions) {
     upstream.on("error", (err) => {
       opts.log.warn({ err: err.message, instanceId: auth.instanceId }, "console: upstream error");
       fromServer.fail(new RfbError("Lost the connection to the server's display."));
-      fail("Lost the connection to the server's display.", 4002);
+      fail("Lost the connection to the server's display.", 4004);
       finish("upstream-error");
     });
 

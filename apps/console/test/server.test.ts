@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { ForbiddenError } from "@inrent/services";
-import type { AuthorizedConsole } from "@inrent/services/vps";
+import { ConflictError, type AuthorizedConsole } from "@inrent/services/vps";
 import { createConsoleServer, originChecker } from "../src/server";
 import { ByteReader, isRfbUserInput, vncAuthResponse } from "../src/vnc";
 
@@ -147,6 +147,27 @@ beforeAll(async () => {
             headers: { authorization: "PVEAPIToken=inrent@pve!control=x" },
             password: VNC_PASSWORD,
           }),
+        };
+      if (ticket === "vnc-boom")
+        return {
+          ...base,
+          simulated: false,
+          mode,
+          open: noSerial,
+          // What the driver throws when Proxmox cannot open a display yet (VM still starting).
+          openVnc: async () => {
+            throw new Error("vncproxy: VM 100 not running");
+          },
+        };
+      if (ticket === "vnc-conflict")
+        return {
+          ...base,
+          simulated: false,
+          mode,
+          open: noSerial,
+          openVnc: async () => {
+            throw new ConflictError("The server is not running.");
+          },
         };
       if (ticket === "vnc-sim")
         return {
@@ -329,7 +350,7 @@ describe("graphical console (VNC)", () => {
     const { code, reason } = await v.closed;
     vncPassword = VNC_PASSWORD;
     expect(vncAuthResults).toEqual([false]);
-    expect(code).toBe(4002);
+    expect(code).toBe(4004);
     expect(reason).toMatch(/did not accept the session password/);
     // The browser was never offered a session.
     expect(v.bytes().length).toBe(0);
@@ -343,6 +364,20 @@ describe("graphical console (VNC)", () => {
     const code = await new Promise<number>((r) => c.ws.on("close", (code) => r(code)));
     expect(code).toBe(4003);
     expect(c.text()).toMatch(/different console/);
+  });
+
+  it("closes with 4004 (worth retrying) when the hypervisor cannot open the display yet", async () => {
+    const { code, reason } = await viewer("vnc-boom").closed;
+    expect(code).toBe(4004);
+    expect(reason).toMatch(/Could not open the console/);
+    // The internal error text is not shown to the browser.
+    expect(reason).not.toMatch(/vncproxy/);
+  });
+
+  it("closes with 4003 (refused, no retry) when the server is not running", async () => {
+    const { code, reason } = await viewer("vnc-conflict").closed;
+    expect(code).toBe(4003);
+    expect(reason).toMatch(/not running/);
   });
 
   it("explains that simulated servers have no screen", async () => {
@@ -490,5 +525,80 @@ describe("close reasons", () => {
     expect(Buffer.byteLength(r)).toBeLessThanOrEqual(123);
     expect(r).toBe("é".repeat(61));
     expect(closeReason("short")).toBe("short");
+  });
+});
+
+describe("text console after the VM restarts", () => {
+  let vmGateway: ReturnType<typeof createConsoleServer>;
+  let vmUrl = "";
+  /** What the hypervisor answers: same VM process, a new one, or no answer at all. */
+  let vmState: "same" | "restarted" | "unreachable" = "same";
+  let checks = 0;
+  beforeAll(async () => {
+    vmGateway = createConsoleServer({
+      isAllowedOrigin: () => true,
+      log: quiet,
+      audit: false,
+      vmCheckMs: 40,
+      authorize: async (_ticket, mode) => ({
+        ...base,
+        simulated: false,
+        mode,
+        openVnc: noVnc,
+        open: async () => ({
+          kind: "proxmox-termproxy",
+          url: pveUrl,
+          headers: {},
+          authLine: "inrent@pve!control:PVEVNC:abc\n",
+          sameVm: async () => {
+            checks++;
+            if (vmState === "unreachable") throw new Error("hypervisor busy");
+            return vmState === "same";
+          },
+        }),
+      }),
+    });
+    await new Promise<void>((r) => vmGateway.server.listen(0, "127.0.0.1", r));
+    vmUrl = `ws://127.0.0.1:${(vmGateway.server.address() as AddressInfo).port}`;
+  });
+  afterAll(() => new Promise<void>((r) => vmGateway.server.close(() => r())));
+
+  function open() {
+    const ws = new WebSocket(`${vmUrl}/v1/serial?t=real`, ["binary"]);
+    const chunks: string[] = [];
+    ws.on("message", (d) => chunks.push(d.toString()));
+    const closed = new Promise<{ code: number; reason: string }>((r) =>
+      ws.on("close", (code, reason) => r({ code, reason: reason.toString() })),
+    );
+    return { ws, closed, text: () => chunks.join("") };
+  }
+
+  it("keeps the session while the VM is the same, or while the hypervisor cannot be asked", async () => {
+    vmState = "same";
+    checks = 0;
+    const c = open();
+    await until(() => c.text().includes("login:"));
+    await until(() => checks >= 3);
+    vmState = "unreachable";
+    const seen = checks;
+    await until(() => checks >= seen + 3);
+    expect(c.ws.readyState).toBe(WebSocket.OPEN);
+    c.ws.close();
+    await c.closed;
+  });
+
+  it("ends the session with a reason when the VM was restarted or stopped underneath it", async () => {
+    vmState = "same";
+    const c = open();
+    await until(() => c.text().includes("login:"));
+    vmState = "restarted";
+    const { code, reason } = await c.closed;
+    expect(code).toBe(4000);
+    expect(reason).toMatch(/restarted or stopped/);
+    expect(c.text()).toMatch(/Reconnect to continue/);
+    // No more checks once the session is over.
+    const after = checks;
+    await new Promise((r) => setTimeout(r, 150));
+    expect(checks).toBe(after);
   });
 });

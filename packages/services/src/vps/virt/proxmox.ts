@@ -1023,6 +1023,15 @@ export class ProxmoxDriver implements VirtDriver {
   }
 
   async serialConsole(ref: string): Promise<SerialConsole> {
+    // The QEMU process this session attaches to: a restart from Proxmox starts a new one (new pid),
+    // and termproxy stays connected to the old, dead serial port.
+    const current = () =>
+      this.request<{ status: string; pid?: number | string }>("GET", `${this.n}/qemu/${ref}/status/current`);
+    const at = await current();
+    const sameVm = async () => {
+      const now = await current();
+      return now.status === "running" && (at.pid === undefined || String(now.pid) === String(at.pid));
+    };
     // termproxy attaches to the VM's serial0 socket and returns a one-time ticket for the websocket.
     const tp = await this.request<{ port: number | string; ticket: string; user: string }>(
       "POST",
@@ -1036,6 +1045,7 @@ export class ProxmoxDriver implements VirtDriver {
       tlsFingerprint: this.cfg.tlsFingerprint,
       authLine: `${tp.user}:${tp.ticket}
 `,
+      sameVm,
     };
   }
 

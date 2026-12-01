@@ -138,6 +138,13 @@ export type SerialConsole =
       /** First message Proxmox expects on the socket: "<user>:<ticket>
 ". */
       authLine: string;
+      /**
+       * Whether the VM is still running the same process this session attached to. Proxmox's
+       * termproxy keeps the websocket open when the VM's QEMU process ends (a restart or shutdown
+       * from the hypervisor), so the terminal would freeze; the gateway asks this now and then
+       * and ends the session when it answers false. Throws when the hypervisor cannot be asked.
+       */
+      sameVm?: () => Promise<boolean>;
     }
   | { kind: "simulated"; hostname: string };
 

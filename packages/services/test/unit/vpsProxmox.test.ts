@@ -48,6 +48,8 @@ const vms = new Map<
 let nextIds: number[] = [];
 /** Datacenter firewall "enable" as /cluster/firewall/options reports it. */
 let datacenterFirewall = 1;
+/** The QEMU process id a running VM reports (a restart from Proxmox starts a new process). */
+let qemuPid = 4242;
 /** Every rule-list length seen while rules were being replaced. */
 let ruleCounts: number[] = [];
 /** vzdump tasks /nodes/pve1/tasks?source=active lists (an earlier attempt's backup still running). */
@@ -180,6 +182,7 @@ beforeAll(async () => {
         if (rest === "/status/current")
           return send(200, {
             status: vm.status,
+            ...(vm.status === "running" ? { pid: qemuPid } : {}),
             cpu: 0.42,
             mem: 2 * 1024 ** 3,
             maxmem: 4 * 1024 ** 3,
@@ -239,6 +242,8 @@ beforeAll(async () => {
           );
           return send(200, null);
         }
+        if (rest === "/termproxy")
+          return send(200, { port: "5900", ticket: "PVEVNC:TERM", user: "inrent@pve!control" });
         if (rest === "/vncproxy")
           return send(200, {
             ticket: "PVEVNC:ABC",
@@ -293,6 +298,7 @@ beforeEach(() => {
   guestFiles.clear();
   nextIds = [];
   datacenterFirewall = 1;
+  qemuPid = 4242;
   ruleCounts = [];
   activeTasks = [];
   backupStorage = { storage: "backups", type: "pbs" };
@@ -715,6 +721,29 @@ describe("ProxmoxDriver", () => {
       tlsFingerprint: undefined,
       password: "Xy7!kQ2z",
     });
+  });
+
+  it("opens a text console that can tell when the VM was restarted underneath it", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    calls = [];
+    const sc = await d.serialConsole(ref);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      `GET /nodes/pve1/qemu/${ref}/status/current`,
+      `POST /nodes/pve1/qemu/${ref}/termproxy`,
+    ]);
+    expect(calls.at(-1)!.form.get("serial")).toBe("serial0");
+    if (sc.kind !== "proxmox-termproxy") throw new Error("expected a termproxy console");
+    expect(sc.url).toBe(`${base.replace("http:", "ws:")}/api2/json/nodes/pve1/qemu/${ref}/vncwebsocket?port=5900&vncticket=PVEVNC%3ATERM`);
+    expect(await sc.sameVm!()).toBe(true);
+    // A restart from Proxmox: the VM runs again, but in a new QEMU process.
+    qemuPid = 5151;
+    expect(await sc.sameVm!()).toBe(false);
+    qemuPid = 4242;
+    expect(await sc.sameVm!()).toBe(true);
+    // Shut down.
+    await d.stopVm(ref);
+    expect(await sc.sameVm!()).toBe(false);
   });
 
   it("sets a user's password through the guest agent", async () => {
