@@ -122,6 +122,7 @@ check "deploy succeeds" '[ $rc -eq 0 ]' "$OUT"
 check "deploy switches app to the new release and keeps the old one as app.prev" '[ "$(rev "$ROOT/app")" = "$NEW_SHA" ] && [ "$(rev "$ROOT/app.prev")" = "$OLD_SHA" ] && [ ! -d "$ROOT/app.new" ]'
 check "deploy backs up before it builds, and builds before it migrates and restarts" '[ "$(line_of "^backup")" -lt "$(line_of "compose.* build")" ] && [ "$(line_of "compose.* build")" -lt "$(line_of "compose.* run --rm --no-deps -T migrate")" ] && [ "$(line_of "compose.* run")" -lt "$(line_of "compose.* up")" ]'
 check "deploy builds all five images from app.new" 'calls | grep -q "^app.new | docker compose .* build migrate gateway worker console web$"'
+check "deploy builds the images with the release commit (INRENT_RELEASE)" '[ "$(tail -n 1 "$FAKE_STATE/build-releases")" = "$NEW_SHA" ]'
 check "deploy restarts services without building or touching dependencies" 'calls | grep -q "compose .* up -d --no-deps --no-build gateway worker console web$"'
 check "deploy keeps the old images under the old revision tag" '[ "$(ref inrent/web:rev-111111111111)" = img-111111111111-web ] && [ "$(ref inrent/migrate:rev-111111111111)" = img-111111111111-migrate ]'
 check "deploy prunes revision tags of older releases" '[ -z "$(ref inrent/gateway:rev-deadbeef0000)" ]'

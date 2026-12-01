@@ -87,7 +87,8 @@ can always be found again (the script warns if you haven't).
    2. runs `/usr/local/bin/inrent-backup` and **aborts if the backup fails**;
    3. unpacks the release into `/opt/inrent/app.new` and writes `REVISION`;
    4. tags the images now running as `inrent/<service>:rev-<commit>`, then builds
-      `migrate gateway worker console web` from `app.new`. A failed build changes nothing;
+      `migrate gateway worker console web` from `app.new`, passing the commit (from `REVISION`) as the build
+      argument `INRENT_RELEASE`, which the service images report as their version. A failed build changes nothing;
    5. swaps directories: `app` becomes `app.prev` (the old `app.prev` is deleted), and `app.new` becomes `app`;
    6. runs `docker compose run --rm --no-deps -T migrate`, which applies pending migrations and then the
       idempotent catalog seed (plans, flags, catalog rows; no demo data);
@@ -215,6 +216,11 @@ Two endpoints are meant for monitors. The deploy uses the same ones:
   A monitor should check for HTTP 200 **and** the keyword `ready`, because a stopped worker silently stops VPS jobs,
   billing, backups and email.
 - `https://inrent.ai/api/health` returns 200 when the web app can reach the database, and 503 otherwise.
+
+Both, and the gateway's `/health`, carry `"version"`: the commit the running image was built from
+(`INRENT_RELEASE`, baked in by the Dockerfile; also the `version` field of every log line and the error reporter's
+`release`). Compare it with the deployed commit to see what is live. Images built without the argument, and local
+runs, report `dev` (the older variables `INRENT_VERSION` and `APP_VERSION` are still honoured when set).
 
 This repository does not set up a monitor. Point an external service (UptimeRobot, Better Stack, Cloudflare health
 checks, or similar) at both URLs every 1–5 minutes and alert the owner. It has to run off the VM, because the

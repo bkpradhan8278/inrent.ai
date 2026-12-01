@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
+import { releaseVersion } from "./release";
 
 /**
  * Error reporting abstraction. With SENTRY_DSN set, events are sent using the Sentry
@@ -70,7 +71,7 @@ class SentryEnvelopeReporter implements ErrorReporter {
       logger: this.service,
       server_name: this.service,
       environment: process.env.INRENT_ENV ?? process.env.NODE_ENV,
-      release: process.env.INRENT_VERSION,
+      release: releaseVersion(),
       exception: { values: [{ type: ex.type, value: ex.value }] },
       tags: { service: this.service, ...(context.requestId ? { request_id: context.requestId } : {}), ...context.tags },
       extra: { stack: ex.stack, organization_id: context.organizationId, ...context.extra },

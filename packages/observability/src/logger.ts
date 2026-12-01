@@ -1,4 +1,5 @@
 import pino, { type Logger } from "pino";
+import { releaseVersion } from "./release";
 
 /**
  * Structured JSON logging. Secrets are redacted by path so a stray object can't leak keys.
@@ -31,7 +32,7 @@ export function createLogger(service: string, opts: { level?: string } = {}): Lo
     base: {
       service,
       env: process.env.INRENT_ENV ?? process.env.NODE_ENV ?? "development",
-      version: process.env.INRENT_VERSION ?? "dev",
+      version: releaseVersion(),
     },
     redact: { paths: REDACT_PATHS, censor: "[redacted]" },
     timestamp: pino.stdTimeFunctions.isoTime,

@@ -77,7 +77,8 @@ services:
     restart: "no"
 
   gateway:
-    build: { context: ., target: gateway }
+    # INRENT_RELEASE: the commit the image is built from (the production deploy sets it; "dev" otherwise).
+    build: { context: ., target: gateway, args: { INRENT_RELEASE: "${INRENT_RELEASE:-dev}" } }
     image: inrent/gateway:local
     init: true
     environment:
@@ -90,7 +91,7 @@ services:
     restart: unless-stopped
 
   worker:
-    build: { context: ., target: worker }
+    build: { context: ., target: worker, args: { INRENT_RELEASE: "${INRENT_RELEASE:-dev}" } }
     image: inrent/worker:local
     init: true
     environment: *app-env
@@ -100,7 +101,7 @@ services:
     restart: unless-stopped
 
   console:
-    build: { context: ., target: console }
+    build: { context: ., target: console, args: { INRENT_RELEASE: "${INRENT_RELEASE:-dev}" } }
     image: inrent/console:local
     init: true
     environment:
@@ -121,6 +122,7 @@ services:
       args:
         NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
         NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8080/v1}
+        INRENT_RELEASE: ${INRENT_RELEASE:-dev}
     image: inrent/web:local
     init: true
     environment: *app-env

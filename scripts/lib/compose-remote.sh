@@ -62,10 +62,13 @@ warn() { printf '[%s] WARNING: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 err() { printf '[%s] ERROR: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
 # docker compose for the release in directory $1, always under the production project name.
+# INRENT_RELEASE (the release's commit, from its REVISION file) is a build argument: the images
+# report it from their health endpoints and in their logs. The shell's value wins over the env file.
 compose_at() {
   dir=$1
   shift
-  (cd "$dir" && docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f docker-compose.yml -f docker-compose.prod.yml "$@")
+  release=$(revision_of "$dir")
+  (cd "$dir" && INRENT_RELEASE=$release docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f docker-compose.yml -f docker-compose.prod.yml "$@")
 }
 
 revision_of() {

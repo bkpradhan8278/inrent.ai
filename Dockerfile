@@ -7,7 +7,9 @@
 #   docker build --target web     -t inrent/web     --build-arg NEXT_PUBLIC_APP_URL=https://inrent.ai --build-arg NEXT_PUBLIC_API_BASE_URL=https://api.inrent.ai/v1 .
 #   docker build --target migrate -t inrent/migrate .
 #
-# No secrets are baked into images: all configuration is supplied at runtime.
+# No secrets are baked into images: all configuration is supplied at runtime. The one build
+# argument every service image takes is INRENT_RELEASE, the git commit it is built from (the
+# deploy passes it; see scripts/lib/compose-remote.sh); without it the image reports "dev".
 # Services handle SIGTERM themselves (graceful drain); run with an init process
 # (`docker run --init`, compose `init: true`) to reap zombies.
 
@@ -60,6 +62,10 @@ WORKDIR /app
 COPY --from=build-gateway --chown=node:node /out /app
 USER node
 EXPOSE 8080
+# The release commit, reported by the health endpoints and in logs (packages/observability
+# release.ts). Last, so a new commit only changes this layer; "dev" when built without it.
+ARG INRENT_RELEASE=dev
+ENV INRENT_RELEASE=$INRENT_RELEASE
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 CMD node -e "fetch('http://127.0.0.1:'+(process.env.GATEWAY_PORT||8080)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "--enable-source-maps", "dist/index.js"]
 
@@ -75,6 +81,8 @@ ENV NODE_ENV=production INRENT_ENV=production
 WORKDIR /app
 COPY --from=build-worker --chown=node:node /out /app
 USER node
+ARG INRENT_RELEASE=dev
+ENV INRENT_RELEASE=$INRENT_RELEASE
 CMD ["node", "--enable-source-maps", "dist/index.js"]
 
 # ── Console gateway (Cloud VPS browser console) ──────────────────────────────
@@ -87,6 +95,8 @@ WORKDIR /app
 COPY --from=build-console --chown=node:node /out /app
 USER node
 EXPOSE 8380
+ARG INRENT_RELEASE=dev
+ENV INRENT_RELEASE=$INRENT_RELEASE
 HEALTHCHECK --interval=15s --timeout=3s --start-period=15s --retries=3 CMD node -e "fetch('http://127.0.0.1:'+(process.env.CONSOLE_PORT||8380)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "--enable-source-maps", "dist/index.js"]
 
@@ -110,6 +120,8 @@ COPY --from=build-web --chown=node:node /repo/apps/web/.next/static ./apps/web/.
 COPY --from=build-web --chown=node:node /repo/apps/web/public ./apps/web/public
 USER node
 EXPOSE 3000
+ARG INRENT_RELEASE=dev
+ENV INRENT_RELEASE=$INRENT_RELEASE
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 CMD node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "apps/web/server.js"]
 

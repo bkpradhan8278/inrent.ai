@@ -40,6 +40,9 @@ if [ "${1:-}" = compose ]; then
       ;;
     build)
       [ "${FAKE_BUILD_FAIL:-0}" = 1 ] && { echo "fake build failed" >&2; exit 1; }
+      # The release commit compose passes to the images as a build argument.
+      printf '%s
+' "${INRENT_RELEASE:-unset}" >> "$S/build-releases"
       for svc in "$@"; do
         case " ${FAKE_UNCHANGED:-} " in
           *" $svc "*) [ -n "$(ref_id "inrent/$svc:local")" ] && continue ;;
