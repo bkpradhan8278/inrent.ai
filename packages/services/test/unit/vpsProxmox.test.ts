@@ -668,6 +668,21 @@ describe("ProxmoxDriver", () => {
     expect(vms.get(105)!.snapshots).toEqual([]);
   });
 
+  it("rolls back without starting when asked, so the caller can fix the boot media first", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    const snap = await d.createSnapshot(ref, "before");
+    calls = [];
+    await d.restoreSnapshot(ref, snap.ref, { start: false });
+    const rollback = calls.find((c) => c.path.endsWith("/rollback"))!;
+    expect(rollback.form.has("start")).toBe(false);
+    expect(calls.some((c) => c.path.endsWith("/status/current") || c.path.endsWith("/status/start"))).toBe(false);
+    // The default still starts it as part of the rollback.
+    calls = [];
+    await d.restoreSnapshot(ref, snap.ref);
+    expect(calls.find((c) => c.path.endsWith("/rollback"))!.form.get("start")).toBe("1");
+  });
+
   it("backs up with vzdump and finds the archive", async () => {
     const d = new ProxmoxDriver(node());
     const { ref } = await d.createVm(spec);

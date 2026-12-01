@@ -82,7 +82,45 @@ export interface VmSpec {
    * node's own rate, if it has one). Omitted: the VM's limits are left as they are.
    */
   limits?: VmLimits;
+  /**
+   * A blank server: no template and no cloud-init. createBlankVm makes an empty disk of `diskGb`
+   * and puts this ISO (a volume from downloadIso) in the cdrom drive, booting the disk first so the
+   * VM falls through to the installer while the disk is empty and boots the installed system once
+   * there is one. The customer sets the password and the network in the installer.
+   */
+  blank?: { isoVolid: string; windows?: boolean };
 }
+
+/** An ISO to download onto a node's ISO storage (Proxmox: storage "local", content iso). */
+export interface IsoDownload {
+  url: string;
+  /** File name on the storage; [A-Za-z0-9._-] ending in .iso (isoFileName in @inrent/core). */
+  fileName: string;
+  /** Lower-case hex digest the hypervisor verifies before keeping the file. */
+  checksum?: string;
+  checksumAlgorithm?: "sha256" | "sha512";
+  /** Refuse (and remove) a file larger than this many bytes. */
+  maxBytes?: number;
+  /**
+   * How large the file is expected to be (the size its server reported), checked against the free
+   * space on the ISO storage before downloading; maxBytes is assumed when it is not known.
+   */
+  expectedBytes?: number | null;
+}
+
+/** An ISO file on a node's ISO storage. */
+export interface IsoFile {
+  /** The hypervisor's volume id, e.g. "local:iso/inrent-lib-….iso". */
+  volid: string;
+  sizeBytes: number;
+}
+
+/**
+ * What a VM's cdrom drive holds and what it boots first: `null` ejects the ISO and boots the disk.
+ * "cdrom" boots the ISO before the disk (boot from ISO, rescue); "disk" boots the disk and falls
+ * through to the ISO when the disk has no boot loader (a blank server).
+ */
+export type BootMedia = { isoVolid: string; first: "cdrom" | "disk" } | null;
 
 /** Per-VM disk and network limits, from the server's plan. */
 export type VmLimits = VpsPlanLimits;
@@ -191,6 +229,12 @@ export interface VirtDriver {
   /** Creates a stopped VM from the image template, tagged with the instance id. */
   cloneVm(spec: VmSpec): Promise<{ ref: string }>;
   /**
+   * Creates a stopped, tagged VM for a blank server (spec.blank): an empty disk of the plan's size,
+   * the plan's CPU, memory and limits, the network card (no cloud-init drive) and the ISO in the
+   * cdrom drive. Used instead of cloneVm + configureVm.
+   */
+  createBlankVm(spec: VmSpec): Promise<{ ref: string }>;
+  /**
    * Applies size, cloud-init (user, password, keys, network) and grows the disk. Safe to repeat on
    * a stopped VM: the network card keeps its MAC address, so the guest's network configuration
    * (pinned to that MAC by cloud-init) still matches. Callers skip it while the VM runs.
@@ -223,7 +267,12 @@ export interface VirtDriver {
   vmUsageAll(vms: Array<{ ref: string; size: VmSize }>): Promise<Map<string, VmUsage>>;
 
   createSnapshot(ref: string, name: string): Promise<{ ref: string; sizeGb: number }>;
-  restoreSnapshot(ref: string, snapshotRef: string): Promise<void>;
+  /**
+   * Rolls the VM back to a snapshot (its disk and its configuration, boot media included). The VM
+   * is started afterwards unless `start` is false: then the caller fixes the configuration up and
+   * starts it with startVm.
+   */
+  restoreSnapshot(ref: string, snapshotRef: string, opts?: { start?: boolean }): Promise<void>;
   deleteSnapshot(ref: string, snapshotRef: string): Promise<void>;
   createBackup(ref: string): Promise<{ ref: string; sizeGb: number }>;
   /**
@@ -261,6 +310,30 @@ export interface VirtDriver {
     instanceId: string,
     policy?: NetworkPolicy,
   ): Promise<void>;
+  /**
+   * ISOs. Library and customer ISOs live on each node's ISO storage under INRENT's own file names.
+   *
+   * isoUrlSize asks the hypervisor how large the file at `url` is (Proxmox: query-url-metadata),
+   * or null when the server does not say. downloadIso has the hypervisor download the file and
+   * verify its checksum; it is safe to repeat: a file already on the storage is kept (it was
+   * verified when it was downloaded), and a download an earlier attempt started that is still
+   * running is waited for. deleteIso removes the file and does nothing when it is gone.
+   */
+  isoUrlSize(url: string): Promise<number | null>;
+  /**
+   * Free and total bytes on the node's ISO storage, or null when the hypervisor does not say.
+   * downloadIso refuses (not retryable) a download that would leave less than the reserve
+   * (isoStorageProblem in @inrent/core) free.
+   */
+  isoStorageFree(): Promise<{ avail: number; total: number } | null>;
+  downloadIso(iso: IsoDownload): Promise<IsoFile>;
+  deleteIso(volid: string): Promise<void>;
+  /**
+   * Puts an ISO in the VM's cdrom drive (or ejects it) and sets what boots first. Configuration
+   * only: callers stop the VM first and start it after, so the new boot order applies. Refuses (not
+   * retryable) a VM that is not `instanceId`'s. Safe to repeat.
+   */
+  setBootMedia(ref: string, instanceId: string, media: BootMedia): Promise<void>;
   /** Opens a graphical-console (VNC) session on the VM's display. */
   vncConsole(ref: string): Promise<VncConsole>;
   /** Opens a serial-console session (VMs need `serial0: socket`, which INRENT templates have). */

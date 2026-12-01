@@ -1,4 +1,4 @@
-import type { WebhookEventType } from "@inrent/core";
+import { CUSTOM_OS_IMAGE, type WebhookEventType } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { emitWebhookEvent } from "../webhooks";
 
@@ -53,7 +53,8 @@ export async function serverEventServer(instanceId: string): Promise<ServerEvent
     status: s.status.toLowerCase(),
     region: s.region.slug,
     plan: s.plan?.slug ?? null,
-    image: s.image.slug,
+    // A blank server (installed from an ISO) has no image: "custom".
+    image: s.image?.slug ?? CUSTOM_OS_IMAGE.slug,
     ipv4: s.ips[0]?.address ?? null,
     vcpu: s.vcpu,
     memory_mb: s.ramMb,

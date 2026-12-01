@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  CUSTOM_OS_IMAGE,
   defaultFirewallRules,
   effectiveLicense,
   formatMoney,
@@ -19,6 +20,7 @@ import { getBalance } from "../billing";
 import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
 import { emitServerEvent } from "./events";
+import { ISO_PAID_ONLY, isoFeaturesAllowed, usableIso } from "./isoAccess";
 import { busyVpsJobWhere } from "./lanes";
 import { assertCanCreateServer } from "./limits";
 import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
@@ -55,7 +57,8 @@ export const instanceInclude = {
   region: true,
   image: true,
   plan: true,
-  node: { select: { name: true, driver: true } },
+  iso: { select: { id: true, name: true, family: true } },
+  node: { select: { name: true, driver: true, driverConfig: true } },
   ips: { where: { isPrimary: true }, take: 1 },
   jobs: {
     // Busy jobs only: a queued automatic backup does not block (or show) — actions overtake it.
@@ -68,7 +71,17 @@ export const instanceInclude = {
 
 export type InstanceRow = Prisma.VpsInstanceGetPayload<{ include: typeof instanceInclude }>;
 
+/** The resolvers a server's own network setup should use (the node's, as cloud-init would set). */
+export function nameserversOf(node: { driverConfig?: unknown } | null | undefined): string[] {
+  const cfg = (node?.driverConfig ?? {}) as { nameservers?: unknown };
+  const list = typeof cfg.nameservers === "string" && cfg.nameservers.trim() ? cfg.nameservers : "1.1.1.1 8.8.8.8";
+  return list.split(/[\s,]+/).filter(Boolean);
+}
+
 export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = {}) {
+  // A blank server (installed from an ISO) has no image.
+  const image = row.image ?? CUSTOM_OS_IMAGE;
+  const ip = row.ips[0];
   return {
     id: row.id,
     name: row.name,
@@ -85,12 +98,31 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     region: { slug: row.region.slug, name: row.region.name, city: row.region.city },
     // Licence-safe: never the template's licence mode or its hypervisor reference.
     image: {
-      slug: row.image.slug,
-      name: row.image.name,
-      family: row.image.family,
+      slug: image.slug,
+      name: image.name,
+      family: image.family,
       os: guestOsOf(row.image),
-      defaultUser: row.image.defaultUser,
+      defaultUser: image.defaultUser,
     },
+    /** Created with an empty disk and installed from an ISO by the customer (no image, no INRENT password). */
+    blank: row.imageId === null,
+    /**
+     * What the server boots: "DISK", "ISO" (an ISO in the cdrom drive, ahead of the disk; a blank
+     * server boots its disk first and falls through to the ISO while the disk is empty) or "RESCUE".
+     */
+    boot: {
+      mode: row.bootMode,
+      iso: row.iso ? { id: row.iso.id, name: row.iso.name } : null,
+    },
+    /** The static network settings an installer or rescue system needs (no DHCP on INRENT networks). */
+    network: ip
+      ? {
+          address: ip.address,
+          prefixLen: ip.prefixLen,
+          gateway: ip.gateway,
+          nameservers: nameserversOf(row.node),
+        }
+      : null,
     /**
      * First boot still running (null otherwise): cloud-init on Linux, Cloudbase-Init on Windows.
      * `setupNote` explains a setup INRENT could not confirm.
@@ -381,25 +413,35 @@ async function place(
   tx: TransactionClient,
   need: Need & {
     regionId: string;
-    imageId: string;
-    /** Which of the image's templates this order may use (the licence gate). */
-    allowed: (license: VpsImageLicense) => boolean;
-  },
+  } & (
+      | {
+          imageId: string;
+          /** Which of the image's templates this order may use (the licence gate). */
+          allowed: (license: VpsImageLicense) => boolean;
+        }
+      | {
+          /** A blank server: the nodes that hold a ready copy of its ISO. */
+          isoNodes: Set<string>;
+        }
+    ),
 ) {
   // Lock the region's nodes so two concurrent orders cannot both take the last slot.
   await tx.$queryRaw`SELECT id FROM "VpsNode" WHERE "regionId" = ${need.regionId}::uuid FOR UPDATE`;
-  const withImage = new Set(
-    (
-      await tx.vpsNodeImage.findMany({
-        where: { imageId: need.imageId },
-        select: { nodeId: true, license: true },
-      })
-    )
-      .filter((r) => need.allowed(r.license))
-      .map((r) => r.nodeId),
-  );
+  const eligible =
+    "isoNodes" in need
+      ? need.isoNodes
+      : new Set(
+          (
+            await tx.vpsNodeImage.findMany({
+              where: { imageId: need.imageId },
+              select: { nodeId: true, license: true },
+            })
+          )
+            .filter((r) => need.allowed(r.license))
+            .map((r) => r.nodeId),
+        );
   const candidates = (await nodeCapacity(tx, need.regionId)).filter(
-    (n) => withImage.has(n.id) && fits(n, need),
+    (n) => eligible.has(n.id) && fits(n, need),
   );
   if (!candidates.length) {
     throw new UnavailableError(
@@ -417,9 +459,16 @@ async function place(
 export interface CreateInstanceInput {
   name: string;
   region: string;
+  /** The image slug. Ignored when `iso` is given. */
   image: string;
   plan: string;
   sshKeyIds?: string[];
+  /**
+   * A blank server ("Install from ISO"): the id of an ISO the organization may boot. The server
+   * gets an empty disk of the plan's size, no image, no cloud-init and no INRENT password, and
+   * boots the ISO's installer. Paid organizations only (staff test servers exempt).
+   */
+  iso?: string;
 }
 
 /** A password that is easy to copy and has no ambiguous or shell-hostile characters. */
@@ -477,27 +526,39 @@ export async function createInstance(
       "Server names use lowercase letters, digits and hyphens (1–63 characters), starting and ending with a letter or digit.",
     );
 
+  const staffTest = Boolean(opts.staffTest);
+  // A blank server: the paid-organization rule first, then the ISO (another organization's ISO
+  // looks like an unknown one).
+  const blank = input.iso !== undefined && input.iso !== null && input.iso !== "";
+  if (blank && !(await isoFeaturesAllowed(organizationId, { staff: staffTest })))
+    throw new ForbiddenError(ISO_PAID_ONLY);
+  const blankIso = blank ? await usableIso(input.iso!, { organizationId, staff: staffTest }) : null;
+  if (blank && input.sshKeyIds?.length)
+    throw new ValidationError(
+      "SSH keys are not added to a server you install from an ISO: set up your login in the installer.",
+    );
+
   const [region, image, plan] = await Promise.all([
     prisma.vpsRegion.findFirst({
       where: { slug: input.region, ...(opts.staffTest ? {} : { enabled: true }) },
     }),
-    prisma.vpsImage.findFirst({ where: { slug: input.image, enabled: true } }),
+    blank ? null : prisma.vpsImage.findFirst({ where: { slug: input.image, enabled: true } }),
     prisma.vpsPlan.findFirst({ where: { slug: input.plan, active: true } }),
   ]);
-  const staffTest = Boolean(opts.staffTest);
   if (!region) throw new ValidationError(`Unknown region "${input.region}".`);
   // A Windows image a customer may not order looks exactly like one that does not exist: its
   // evaluation template is for INRENT's own testing only (windows.ts).
-  if (!image || (!staffTest && !(await customerMayOrder(image))))
+  if (!blank && (!image || (!staffTest && !(await customerMayOrder(image)))))
     throw new ValidationError(`Unknown image "${input.image}".`);
   if (!plan) throw new ValidationError(`Unknown plan "${input.plan}".`);
   if (plan.priceMonthlyCents === null && !staffTest)
     throw new UnavailableError(`${plan.name} is not on sale yet.`);
-  const unfit = planImageProblem(plan, image, { customer: !staffTest });
+  const unfit = image ? planImageProblem(plan, image, { customer: !staffTest }) : null;
   if (unfit) throw new ValidationError(unfit);
   const os = guestOsOf(image);
-  // Windows: the plan's SPLA licence add-on is part of the price (0 for staff test servers).
-  const licenseCents = windowsLicenseAddonCents(plan, image, { staffTest });
+  // Windows: the plan's SPLA licence add-on is part of the price (0 for staff test servers and
+  // blank servers, which INRENT does not license anything for).
+  const licenseCents = image ? windowsLicenseAddonCents(plan, image, { staffTest }) : 0;
   const priceMonthlyCents = staffTest ? 0 : plan.priceMonthlyCents! + licenseCents;
   const priceHourlyCents = staffTest
     ? 0
@@ -531,7 +592,8 @@ export async function createInstance(
   if (keys.length !== keyIds.length)
     throw new ValidationError("One of the selected SSH keys does not belong to this organization.");
 
-  const rootPassword = passwordFor(image);
+  // A blank server has no INRENT password: its login is set up in the installer.
+  const rootPassword = image ? passwordFor(image) : null;
 
   const id = await prisma.$transaction(async (tx) => {
     // Serialize orders per organization so the server limits and unique names hold under concurrency.
@@ -544,15 +606,19 @@ export async function createInstance(
     if (dup) throw new ConflictError(`You already have a server called "${name}".`);
 
     const dedicated = plan.category === "DEDICATED";
-    const node = await place(tx, {
-      regionId: region.id,
-      imageId: image.id,
-      vcpu: plan.vcpu,
-      ramMb: plan.ramMb,
-      diskGb: plan.diskGb,
-      dedicated,
-      allowed: (license) => templateAllowed(image, license, { staffTest, windowsCustomerEnabled }),
-    });
+    const size = { regionId: region.id, vcpu: plan.vcpu, ramMb: plan.ramMb, diskGb: plan.diskGb, dedicated };
+    const node = image
+      ? await place(tx, {
+          ...size,
+          imageId: image.id,
+          allowed: (license) => templateAllowed(image, license, { staffTest, windowsCustomerEnabled }),
+        })
+      : await place(tx, { ...size, isoNodes: new Set(blankIso!.ready.keys()) }).catch((e: unknown) => {
+          // No node in the region has the ISO ready (still downloading, or failed there).
+          if (e instanceof UnavailableError && !blankIso!.ready.size)
+            throw new UnavailableError(`${blankIso!.iso.name} is not ready yet. Try again in a few minutes.`);
+          throw e;
+        });
 
     const [ip] = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id::text FROM "VpsIpAddress" WHERE "regionId" = ${region.id}::uuid AND status = 'FREE' AND version = 4
@@ -563,7 +629,7 @@ export async function createInstance(
       );
 
     // The progress bar starts at "Queued", with an estimate from recent builds on this node.
-    const progress = await startProvisionData({ nodeId: node.id, os, kind: "create" }, tx);
+    const progress = await startProvisionData({ nodeId: node.id, os, kind: "create", blank: !image }, tx);
     const inst = await tx.vpsInstance.create({
       data: {
         ...progress,
@@ -572,7 +638,8 @@ export async function createInstance(
         nodeId: node.id,
         regionId: region.id,
         planId: plan.id,
-        imageId: image.id,
+        imageId: image?.id ?? null,
+        ...(blankIso ? { bootMode: "ISO" as const, isoId: blankIso.iso.id } : {}),
         name,
         hostname: name,
         status: "PROVISIONING",
@@ -605,7 +672,9 @@ export async function createInstance(
         kind: "instance.provision",
         instanceId: inst.id,
         organizationId,
-        payload: { rootPasswordEnc: encrypt(rootPassword, aad.vpsRootPassword(inst.id)) },
+        payload: rootPassword
+          ? { rootPasswordEnc: encrypt(rootPassword, aad.vpsRootPassword(inst.id)) }
+          : { blank: true, isoId: blankIso!.iso.id },
       },
     });
     await recordAudit(
@@ -620,7 +689,7 @@ export async function createInstance(
           name,
           plan: plan.slug,
           region: region.slug,
-          image: image.slug,
+          ...(image ? { image: image.slug } : { iso: blankIso!.iso.name, isoId: blankIso!.iso.id }),
           staffTest,
         },
         ...meta,
@@ -633,7 +702,10 @@ export async function createInstance(
   await emitServerEvent("server.created", organizationId, id);
   return {
     instance: serializeInstance(await loadInstance(id, { organizationId })),
-    /** Shown once. It is not stored in readable form after provisioning completes. */
+    /**
+     * Shown once. It is not stored in readable form after provisioning completes. Null for a blank
+     * server: its login is set up in the installer.
+     */
     rootPassword,
   };
 }
@@ -775,6 +847,9 @@ export async function reinstallInstance(
       data: {
         status: "REINSTALLING",
         imageId: image.id,
+        // The boot mode and ISO stay as they are until the worker has deleted the old VM (its
+        // cdrom included): a reinstall cancelled before the wipe leaves that VM booting what it did,
+        // and its ISO must stay protected from removal. The new VM boots its disk.
         lastError: null,
         guestSetupStartedAt: null,
         guestSetupNote: null,
@@ -891,7 +966,11 @@ export async function instanceActivity(organizationId: string, id: string) {
     id: j.id,
     kind: j.kind,
     action:
-      j.kind === "instance.power" ? String((j.payload as { action?: string })?.action ?? "") : null,
+      j.kind === "instance.power"
+        ? String((j.payload as { action?: string })?.action ?? "")
+        : j.kind === "instance.boot_media"
+          ? `boot:${String((j.payload as { mode?: string })?.mode ?? "")}`
+          : null,
     status: j.status,
     attempts: j.attempts,
     error: j.error,

@@ -1,13 +1,16 @@
 import http from "node:http";
 import https from "node:https";
 import type { TLSSocket } from "node:tls";
-import type { VpsGuestOs } from "@inrent/core";
+import { isoStorageProblem, type VpsGuestOs } from "@inrent/core";
 import {
   DEFAULT_NETWORK_POLICY,
   DriverError,
   round1 as round,
+  type BootMedia,
   type FirewallRule,
   type GuestSetupState,
+  type IsoDownload,
+  type IsoFile,
   type NetworkPolicy,
   type NodeInfo,
   type NodeRecord,
@@ -58,6 +61,7 @@ export function memPct(mem: number, maxmem: number): number {
  *   storage          Storage for VM disks, e.g. "local-zfs"                 (required)
  *   bridge           Network bridge, default "vmbr0"
  *   backupStorage    Storage for vzdump backups, default = storage
+ *   isoStorage       Storage for ISOs (content "iso"), default "local"
  *   tlsFingerprint   SHA-256 fingerprint of the API certificate. Proxmox ships a self-signed
  *                    certificate; pin it here instead of disabling verification.
  *   nameservers      Space-separated resolvers for guests, default "1.1.1.1 8.8.8.8"
@@ -67,13 +71,16 @@ export function memPct(mem: number, maxmem: number): number {
  * Credentials (`VpsNode.credentialsEnc`, AES-256-GCM, opened by the caller): an API token
  * in the form user@realm!tokenid=uuid
  * Use a dedicated token with the PVEVMAdmin, PVEDatastoreUser and PVESDNUser roles — not root.
- * See docs/cloud-vps.md for the exact pveum commands.
+ * ISOs (download-url, query-url-metadata, deleting an ISO) also need Datastore.AllocateTemplate and
+ * Sys.AccessNetwork (Proxmox VE 8.1+; the alternative, Sys.Modify on /, is far broader). See
+ * docs/cloud-vps.md for the exact pveum commands.
  */
 interface PveConfig {
   pveNode: string;
   storage: string;
   bridge: string;
   backupStorage: string;
+  isoStorage: string;
   tlsFingerprint?: string;
   nameservers: string;
   rateMbps?: number;
@@ -99,6 +106,7 @@ export class ProxmoxDriver implements VirtDriver {
       storage: c.storage,
       bridge: c.bridge || "vmbr0",
       backupStorage: c.backupStorage || c.storage,
+      isoStorage: c.isoStorage || "local",
       tlsFingerprint: c.tlsFingerprint?.replace(/[^0-9a-f]/gi, "").toUpperCase() || undefined,
       nameservers: c.nameservers || "1.1.1.1 8.8.8.8",
       rateMbps: c.rateMbps,
@@ -383,6 +391,69 @@ export class ProxmoxDriver implements VirtDriver {
   }
 
   /**
+   * The cdrom drive INRENT puts ISOs in. Every INRENT template keeps cloud-init on ide2 and leaves
+   * ide0 free (the Windows builder removes its install media from ide0, ide1 and ide3).
+   */
+  static readonly ISO_DRIVE = "ide0";
+
+  /**
+   * The creation form of a blank server's VM (static so it can be tested): the same hardware as
+   * INRENT's templates (host CPU, virtio-scsi-single, virtio NIC with the firewall flag, serial0
+   * for the Text console, guest agent device), an empty disk of the plan's size with its limits,
+   * and the ISO in the cdrom drive. The disk boots first: while it is empty the BIOS falls through
+   * to the installer, and once an OS is installed the server boots it, whether or not the ISO was
+   * ejected. No cloud-init drive: the customer sets the password and network in the installer.
+   */
+  static blankForm(spec: VmSpec, vmid: number, storage: string, net0: string): Form {
+    if (!spec.blank) throw new DriverError("Not a blank server.", false);
+    const drive = ProxmoxDriver.ISO_DRIVE;
+    return {
+      vmid,
+      name: spec.hostname,
+      description: ProxmoxDriver.tag(spec.instanceId),
+      ostype: spec.blank.windows ? "win11" : "l26",
+      cores: spec.vcpu,
+      memory: spec.ramMb,
+      balloon: 0,
+      cpu: "host",
+      cpuunits: spec.dedicated ? 4096 : 1024,
+      onboot: 1,
+      scsihw: "virtio-scsi-single",
+      scsi0: ProxmoxDriver.diskLine(`${storage}:${spec.diskGb},discard=on,ssd=1`, {
+        diskReadIops: null,
+        diskWriteIops: null,
+        diskReadMBps: null,
+        diskWriteMBps: null,
+        netRateMbps: null,
+        ...spec.limits,
+      }),
+      net0,
+      [drive]: `${spec.blank.isoVolid},media=cdrom`,
+      boot: `order=scsi0;${drive}`,
+      serial0: "socket",
+      agent: "enabled=1",
+    };
+  }
+
+  /**
+   * The configuration write that puts an ISO in the cdrom drive (or ejects it) and sets the boot
+   * order (static so it can be tested). `current` is the drive's line now, if any.
+   */
+  static bootMediaForm(current: string | undefined, media: BootMedia): Form {
+    const drive = ProxmoxDriver.ISO_DRIVE;
+    if (current && (!/(^|,)media=cdrom(,|$)/.test(current) || /cloudinit/.test(current)))
+      throw new DriverError(
+        `The VM's ${drive} is not a cdrom drive INRENT can use (${current.split(",")[0]}); nothing was changed.`,
+        false,
+      );
+    if (!media) return { ...(current ? { delete: drive } : {}), boot: "order=scsi0" };
+    return {
+      [drive]: `${media.isoVolid},media=cdrom`,
+      boot: media.first === "cdrom" ? `order=${drive};scsi0` : `order=scsi0;${drive}`,
+    };
+  }
+
+  /**
    * The net0 line INRENT wants: virtio on the node's bridge with the firewall on, rate-limited to
    * the plan's rate (or the node's, when the plan has none).
    *
@@ -488,6 +559,28 @@ export class ProxmoxDriver implements VirtDriver {
     };
   }
 
+  async createBlankVm(spec: VmSpec): Promise<{ ref: string }> {
+    if (!spec.blank) throw new DriverError("Not a blank server.", false);
+    // As for a clone: /cluster/nextid does not reserve the id, so a race shows as "already exists".
+    for (let attempt = 1; ; attempt++) {
+      const vmid = Number(await this.request<string | number>("GET", "/cluster/nextid"));
+      try {
+        await this.task(
+          await this.request<string>(
+            "POST",
+            `${this.n}/qemu`,
+            ProxmoxDriver.blankForm(spec, vmid, this.cfg.storage, this.netLine(undefined, spec.limits)),
+          ),
+          "Creating the VM",
+        );
+        return { ref: String(vmid) };
+      } catch (e) {
+        if (attempt < 5 && e instanceof DriverError && /already exists/i.test(e.message)) continue;
+        throw e;
+      }
+    }
+  }
+
   async configureVm(ref: string, spec: VmSpec): Promise<void> {
     const vm = `${this.n}/qemu/${ref}`;
     const current = await this.request<Record<string, string>>("GET", `${vm}/config`);
@@ -543,11 +636,16 @@ export class ProxmoxDriver implements VirtDriver {
 
   async startVm(ref: string): Promise<void> {
     // Idempotent: a retried job may find the VM already running, and Proxmox fails a second start.
-    const state = await this.request<{ status: string }>(
-      "GET",
-      `${this.n}/qemu/${ref}/status/current`,
-    );
-    if (state.status === "running") return;
+    // A lock a task that just finished (a rollback) still holds for a moment is waited out first.
+    for (let attempt = 0; ; attempt++) {
+      const state = await this.request<{ status: string; lock?: string }>(
+        "GET",
+        `${this.n}/qemu/${ref}/status/current`,
+      );
+      if (state.status === "running") return;
+      if (!state.lock || attempt >= 9) break;
+      await new Promise((r) => setTimeout(r, Number(process.env.PVE_POLL_MS ?? 1500)));
+    }
     await this.task(
       await this.request<string>("POST", `${this.n}/qemu/${ref}/status/start`),
       "Start",
@@ -780,18 +878,20 @@ export class ProxmoxDriver implements VirtDriver {
     return { ref: snapname, sizeGb: 0 };
   }
 
-  async restoreSnapshot(ref: string, snapshotRef: string): Promise<void> {
-    // Rolling back a disk-only snapshot leaves the VM stopped. Ask Proxmox to start it as part of
-    // the rollback, then make sure it really runs (a start racing the rollback lock used to fail silently).
+  async restoreSnapshot(ref: string, snapshotRef: string, opts?: { start?: boolean }): Promise<void> {
+    // Rolling back a disk-only snapshot leaves the VM stopped. Unless the caller starts it itself
+    // (after fixing up the restored configuration), ask Proxmox to start it as part of the rollback,
+    // then make sure it really runs (a start racing the rollback lock used to fail silently).
+    const start = opts?.start !== false;
     await this.task(
       await this.request<string>(
         "POST",
         `${this.n}/qemu/${ref}/snapshot/${encodeURIComponent(snapshotRef)}/rollback`,
-        { start: 1 },
+        start ? { start: 1 } : undefined,
       ),
       "Rollback",
     );
-    await this.ensureRunning(ref);
+    if (start) await this.ensureRunning(ref);
   }
 
   /** Starts the VM if it is not running, retrying while Proxmox still holds a lock on it. */
@@ -991,6 +1091,155 @@ export class ProxmoxDriver implements VirtDriver {
     for (const ip of want) if (!have.includes(ip)) await this.request("POST", `${fw}/ipset/${set}`, { cidr: ip });
     for (const ip of have)
       if (!want.has(ip)) await this.request("DELETE", `${fw}/ipset/${set}/${encodeURIComponent(ip)}`);
+  }
+
+  // ── ISOs and boot media ──────────────────────────────────────────────────────
+
+  private isoVolid(fileName: string): string {
+    return `${this.cfg.isoStorage}:iso/${fileName}`;
+  }
+
+  private async isoOnStorage(volid: string): Promise<{ volid: string; size: number } | null> {
+    const list = await this.request<{ volid: string; size: number }[]>(
+      "GET",
+      `${this.n}/storage/${encodeURIComponent(this.cfg.isoStorage)}/content?content=iso`,
+    );
+    return list.find((c) => c.volid === volid) ?? null;
+  }
+
+  async isoUrlSize(url: string): Promise<number | null> {
+    // Needs the same rights as download-url; without them the size is simply unknown here, and
+    // downloadIso still enforces the limit once the file is on the storage.
+    const meta = await this.request<{ size?: number | string } | null>(
+      "GET",
+      `${this.n}/query-url-metadata?url=${encodeURIComponent(url)}&verify-certificates=1`,
+    ).catch(() => null);
+    const size = Number(meta?.size);
+    return Number.isFinite(size) && size > 0 ? size : null;
+  }
+
+  async isoStorageFree(): Promise<{ avail: number; total: number } | null> {
+    const s = await this.request<{ avail?: number | string; total?: number | string } | null>(
+      "GET",
+      `${this.n}/storage/${encodeURIComponent(this.cfg.isoStorage)}/status`,
+    );
+    const avail = Number(s?.avail);
+    const total = Number(s?.total);
+    return Number.isFinite(avail) && Number.isFinite(total) && total > 0 ? { avail, total } : null;
+  }
+
+  async downloadIso(iso: IsoDownload): Promise<IsoFile> {
+    if (!/^[A-Za-z0-9._-]+\.iso$/.test(iso.fileName))
+      throw new DriverError(`"${iso.fileName}" is not a valid ISO file name.`, false);
+    const volid = this.isoVolid(iso.fileName);
+    let file = await this.isoOnStorage(volid);
+    if (!file) {
+      // An earlier attempt's download may still run on the hypervisor (its worker died): wait for
+      // it instead of starting a second one into the same file.
+      const active = await this.request<{ upid: string; type?: string; id?: string }[]>(
+        "GET",
+        `${this.n}/tasks?typefilter=download&source=active`,
+      ).catch(() => []);
+      for (const t of active.filter((t) => (!t.type || t.type === "download") && String(t.upid).includes(iso.fileName)))
+        await this.task(t.upid, "Downloading the ISO", ProxmoxDriver.ISO_DOWNLOAD_MS).catch(() => undefined);
+      file = await this.isoOnStorage(volid);
+    }
+    if (!file) {
+      // The ISO storage is usually the hypervisor's root filesystem: never let a download fill it.
+      const free = await this.isoStorageFree();
+      const expected = iso.expectedBytes ?? (await this.isoUrlSize(iso.url)) ?? iso.maxBytes ?? 0;
+      const problem = free ? isoStorageProblem(free, expected) : null;
+      if (problem) throw new DriverError(problem, false);
+      try {
+        await this.task(
+          await this.request<string>(
+            "POST",
+            `${this.n}/storage/${encodeURIComponent(this.cfg.isoStorage)}/download-url`,
+            {
+              content: "iso",
+              filename: iso.fileName,
+              url: iso.url,
+              checksum: iso.checksum || undefined,
+              "checksum-algorithm": iso.checksum ? iso.checksumAlgorithm : undefined,
+              "verify-certificates": 1,
+            },
+          ),
+          "Downloading the ISO",
+          ProxmoxDriver.ISO_DOWNLOAD_MS,
+        );
+      } catch (e) {
+        throw ProxmoxDriver.downloadFailure(e);
+      }
+      file = await this.isoOnStorage(volid);
+      if (!file) throw new DriverError("The download finished, but the ISO is not on the storage.");
+    }
+    if (iso.maxBytes && file.size > iso.maxBytes) {
+      await this.deleteIso(volid).catch(() => undefined);
+      throw new DriverError(
+        `The ISO is ${Math.round(file.size / 1024 ** 2)} MB, more than the ${Math.round(iso.maxBytes / 1024 ** 2)} MB allowed; it was removed.`,
+        false,
+      );
+    }
+    return { volid, sizeBytes: Number(file.size) };
+  }
+
+  /** How long one ISO download may take on the hypervisor. */
+  static readonly ISO_DOWNLOAD_MS = 3 * 3_600_000;
+
+  /**
+   * A failed download-url → a DriverError that is only retried when trying again could help: a
+   * checksum mismatch, a missing file or a refused certificate will fail the same way again.
+   */
+  static downloadFailure(e: unknown): unknown {
+    if (!(e instanceof DriverError)) return e;
+    if (/checksum|mismatch/i.test(e.message))
+      return new DriverError(`The downloaded file does not match the checksum: ${e.message}`, false);
+    if (/\b(403|404|410)\b|not found|certificate|ssl|tls/i.test(e.message) || / failed: 4\d\d\b/.test(e.message))
+      return new DriverError(e.message, false);
+    return e;
+  }
+
+  async deleteIso(volid: string): Promise<void> {
+    const storage = volid.split(":")[0] || this.cfg.isoStorage;
+    try {
+      await this.task(
+        await this.request<string | null>(
+          "DELETE",
+          `${this.n}/storage/${encodeURIComponent(storage)}/content/${encodeURIComponent(volid)}`,
+        ),
+        "Deleting the ISO",
+      );
+    } catch (e) {
+      // Already gone: deleting is idempotent.
+      if (e instanceof DriverError && /does not exist|not found|no such|\b404\b/i.test(e.message)) return;
+      throw e;
+    }
+  }
+
+  async setBootMedia(ref: string, instanceId: string, media: BootMedia): Promise<void> {
+    const cfg = await this.vmConfig(ref);
+    if (!cfg) throw new DriverError(`VM ${ref} no longer exists.`, false);
+    if (!String(cfg.description ?? "").includes(ProxmoxDriver.tag(instanceId)))
+      throw new DriverError(`VM ${ref} belongs to another server; nothing was changed.`, false);
+    const current = cfg[ProxmoxDriver.ISO_DRIVE];
+    const { boot, ...drive } = ProxmoxDriver.bootMediaForm(current, media);
+    // Proxmox reports the drive with its size added ("…,media=cdrom,size=1400768K"): compare the volume.
+    const volume = current?.split(",")[0];
+    const driveChanged = media ? volume !== media.isoVolid : current !== undefined;
+    // Two writes, the drive first: Proxmox appends a cdrom drive it adds to the boot order as it
+    // was before the write, overriding a `boot` sent in the same request (the server would boot
+    // its disk instead of the rescue system).
+    if (driveChanged)
+      await this.task(
+        await this.request<string | null>("POST", `${this.n}/qemu/${ref}/config`, drive),
+        media ? "Attaching the ISO" : "Ejecting the ISO",
+      );
+    // Nothing else to change on a retry after both writes went through.
+    if (!driveChanged && cfg.boot === boot) return;
+    await this.task(
+      await this.request<string | null>("POST", `${this.n}/qemu/${ref}/config`, { boot }),
+      "Setting the boot order",
+    );
   }
 
   // ── Console ──────────────────────────────────────────────────────────────────

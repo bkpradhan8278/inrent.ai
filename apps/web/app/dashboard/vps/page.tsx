@@ -101,7 +101,7 @@ export default async function VpsPage() {
                         </Badge>
                       ) : null}
                     </div>
-                    {showsProvision(s) ? <ProvisionProgressCompact provision={s.provision} /> : null}
+                    {showsProvision(s) ? <ProvisionProgressCompact provision={s.provision} installer={s.blank} /> : null}
                   </TD>
                   <TD className="font-mono text-[13px]">{s.ipv4 ?? "—"}</TD>
                   <TD className="hidden text-fg-muted md:table-cell">{s.region.name}</TD>

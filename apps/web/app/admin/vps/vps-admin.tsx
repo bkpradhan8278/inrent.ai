@@ -46,6 +46,7 @@ import {
   createTestServerAction,
   createRegionAction,
   removeIpsAction,
+  rescueServerAction,
   retryJobAction,
   serverAction,
   setImageEnabledAction,
@@ -59,6 +60,7 @@ import {
   updateNodeAction,
   updatePlanAction,
 } from "./actions";
+import { IsoLibrary } from "./iso-library";
 
 type Data = VpsAdminOverview;
 type NodeRow = Data["nodes"][number];
@@ -107,6 +109,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
     hold?: boolean;
   } | null>(null);
   const [testOpen, setTestOpen] = React.useState(false);
+  const [rescue, setRescue] = React.useState<{ id: string; name: string; on: boolean } | null>(null);
   const [jobConfirm, setJobConfirm] = React.useState<{ job: JobRow; action: "retry" | "cancel" } | null>(null);
 
   return (
@@ -179,8 +182,13 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                           <Badge variant="outline">{i.suspendedReason}</Badge>
                         ) : null}
                         {i.pendingJob ? <Badge variant="amber">{i.pendingJob}</Badge> : null}
+                        {i.boot.mode === "RESCUE" ? (
+                          <Badge variant="danger">rescue</Badge>
+                        ) : i.boot.mode === "ISO" ? (
+                          <Badge variant="amber">ISO: {i.boot.iso?.name ?? "attached"}</Badge>
+                        ) : null}
                       </div>
-                      {showsProvision(i) ? <ProvisionProgressCompact provision={i.provision} /> : null}
+                      {showsProvision(i) ? <ProvisionProgressCompact provision={i.provision} installer={i.blank} /> : null}
                       {i.scheduledDeletionAt ? (
                         <div className="mt-1 text-[11.5px] text-amber">
                           Deleted {formatLifecycleDate(i.scheduledDeletionAt)} unless the wallet covers it
@@ -241,6 +249,17 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                             Suspend
                           </Button>
                         )}
+                        {i.status === "RUNNING" || i.status === "STOPPED" ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={Boolean(i.pendingJob)}
+                            title={i.boot.mode === "RESCUE" ? "Boot the server from its disk again" : "Boot the server into the rescue system with its disk attached"}
+                            onClick={() => setRescue({ id: i.id, name: i.name, on: i.boot.mode !== "RESCUE" })}
+                          >
+                            {i.boot.mode === "RESCUE" ? "Exit rescue" : "Rescue"}
+                          </Button>
+                        ) : null}
                         <Button
                           size="sm"
                           variant="ghost"
@@ -544,6 +563,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
             </TBody>
           </Table>
         </div>
+        <IsoLibrary isos={data.isos} customerIsoUrls={data.customerIsoUrls} canWrite={canWrite} />
       </TabsContent>
 
       {/* ── Jobs ── */}
@@ -681,6 +701,25 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
       />
 
       <TestServerDialog open={testOpen} onOpenChange={setTestOpen} data={data} />
+      <ConfirmDialog
+        open={Boolean(rescue)}
+        onOpenChange={(o) => !o && setRescue(null)}
+        title={rescue?.on ? `Boot ${rescue.name} into rescue mode?` : `Exit rescue mode on ${rescue?.name ?? "the server"}?`}
+        description={
+          rescue?.on
+            ? "The server shuts down (switched off after 90 seconds if it does not stop) and starts the rescue system with its disk attached. The organization's admins get an email. You may be asked to confirm it's you."
+            : "The rescue ISO is ejected and the server starts from its own disk. The organization's admins get an email."
+        }
+        confirmLabel={rescue?.on ? "Boot into rescue" : "Exit rescue mode"}
+        pending={pending}
+        onConfirm={async () => {
+          if (!rescue) return;
+          const r = await run(() => rescueServerAction(rescue.id, rescue.on), {
+            success: rescue.on ? "Starting rescue mode" : "Leaving rescue mode",
+          });
+          if (r) setRescue(null);
+        }}
+      />
       <NodeDialog
         open={nodeOpen}
         onOpenChange={setNodeOpen}
@@ -1595,10 +1634,13 @@ function TestServerDialog({
     image: data.images[0]?.slug ?? "",
     plan: data.plans[0]?.slug ?? "",
   });
-  const [created, setCreated] = React.useState<{ name: string; rootPassword: string; user: string } | null>(null);
+  const [created, setCreated] = React.useState<{ name: string; rootPassword: string | null; user: string } | null>(null);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setF((x) => ({ ...x, [k]: e.target.value }));
   const image = data.images.find((i) => i.slug === f.image);
+  // "iso:<id>": a blank test server installed from a library ISO.
+  const isoId = f.image.startsWith("iso:") ? f.image.slice(4) : null;
+  const readyIsos = data.isos.filter((i) => !i.organization && i.status === "READY");
   // Sizes too small for the image (Windows Server: 40 GB disk, 2 GB memory) cannot be picked.
   const unfit = (p: Data["plans"][number]) => (image ? planImageProblem(p, image) : null);
   const chosenPlan = data.plans.find((p) => p.slug === f.plan);
@@ -1616,12 +1658,16 @@ function TestServerDialog({
           </DialogTitle>
           <DialogDescription>
             {created
-              ? `Save the ${created.user} password now: it is shown only once. The server is in your own console under Cloud VPS.`
+              ? created.rootPassword
+                ? `Save the ${created.user} password now: it is shown only once. The server is in your own console under Cloud VPS.`
+                : "It boots the ISO with an empty disk: run the installer in the Screen console of the server in your own console under Cloud VPS. There is no INRENT password."
               : "Free, in your own organization. Any region, including ones hidden from customers."}
           </DialogDescription>
         </DialogHeader>
         {created ? (
-          <SecretReveal secret={created.rootPassword} label={`${created.user} password`} hashedOnly={false} />
+          created.rootPassword ? (
+            <SecretReveal secret={created.rootPassword} label={`${created.user} password`} hashedOnly={false} />
+          ) : null
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid gap-1.5 sm:col-span-2">
@@ -1657,6 +1703,15 @@ function TestServerDialog({
                     {i.name}
                   </option>
                 ))}
+                {readyIsos.length ? (
+                  <optgroup label="Install from ISO (empty disk)">
+                    {readyIsos.map((i) => (
+                      <option key={i.id} value={`iso:${i.id}`}>
+                        {i.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
               </NativeSelect>
             </div>
             {image?.windows ? (
@@ -1698,7 +1753,7 @@ function TestServerDialog({
               <Button
                 disabled={pending || Boolean(planProblem)}
                 onClick={async () => {
-                  const r = await run(() => createTestServerAction(f));
+                  const r = await run(() => createTestServerAction(isoId ? { ...f, image: "", iso: isoId } : f));
                   if (r) setCreated({ name: r.name, rootPassword: r.rootPassword, user: image?.defaultUser ?? "root" });
                 }}
               >

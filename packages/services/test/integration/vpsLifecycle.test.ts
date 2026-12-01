@@ -451,7 +451,7 @@ describe("Servers left suspended for an empty wallet", () => {
     const server = await runningServer(user.id, org.id);
     await suspendForBilling(org.id);
     await suspendedDaysAgo(server.id, 1.5);
-    expect(await vpsJanitor()).toEqual({ reminded: 1, deleted: 0, backupsPurged: 0 });
+    expect(await vpsJanitor()).toEqual({ reminded: 1, deleted: 0, backupsPurged: 0, isosExpired: 0 });
   });
 });
 

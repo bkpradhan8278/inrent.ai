@@ -318,7 +318,7 @@ export function VncConsole({ id, name, running, simulated, windows = false }: { 
             </p>
             {windows ? null : (
               <Button asChild size="sm" variant="secondary">
-                <Link href={`/dashboard/vps/${id}/console`}>
+                <Link href={`/dashboard/vps/${id}/console?view=text`}>
                   <TerminalSquare /> Open the text console
                 </Link>
               </Button>

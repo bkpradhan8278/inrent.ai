@@ -57,6 +57,8 @@ const row = (over: Record<string, unknown> = {}) => ({
   jobs: [] as { kind: string }[],
   image: { name: "Ubuntu 24.04", family: "ubuntu", defaultUser: "root" },
   guestSetupStartedAt: null,
+  // Booting its own disk (not rescue mode or an ISO).
+  bootMode: "DISK",
   ...over,
 });
 

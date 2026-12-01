@@ -1,4 +1,5 @@
 import {
+  CUSTOM_OS_IMAGE,
   DEFAULT_PROVISION_MS,
   GUEST_AGENT_GRACE_MS,
   guestOsOf,
@@ -83,13 +84,18 @@ export function clearProvisionHistoryCache(): void {
   historyCache.clear();
 }
 
-/** The columns a build starts with: QUEUED now, with its estimate. */
+/**
+ * The columns a build starts with: QUEUED now, with its estimate. A blank server (installed from
+ * an ISO) has no first boot to watch, so that step takes no time in its estimate.
+ */
 export async function startProvisionData(
-  opts: { nodeId: string | null; os: VpsGuestOs; kind: ProvisionTrack["kind"] },
+  opts: { nodeId: string | null; os: VpsGuestOs; kind: ProvisionTrack["kind"]; blank?: boolean },
   db: TransactionClient = prisma,
   now = new Date(),
 ): Promise<{ provisionStage: "QUEUED"; provisionStartedAt: Date; provision: Prisma.InputJsonValue }> {
-  const { typicalMs, samples } = await typicalForNode(opts.nodeId, opts.os, db);
+  const typical = await typicalForNode(opts.nodeId, opts.os, db);
+  const samples = typical.samples;
+  const typicalMs = opts.blank ? { ...typical.typicalMs, FIRST_BOOT: 0 } : typical.typicalMs;
   const track: ProvisionTrack = { at: { QUEUED: now.toISOString() }, typicalMs, samples, kind: opts.kind };
   return { provisionStage: "QUEUED", provisionStartedAt: now, provision: track as unknown as Prisma.InputJsonValue };
 }
@@ -183,6 +189,68 @@ export async function firstBootData(
     provisionStartedAt: row?.provisionStartedAt ?? now,
     provision: track as unknown as Prisma.InputJsonValue,
   };
+}
+
+/**
+ * The columns that end a blank server's build: nothing of INRENT's runs inside a server installed
+ * from an ISO, so there is no first boot to watch. Once its VM runs the installer, the build is
+ * READY (no setup outcome, so it never counts towards the node's typical build times).
+ */
+export async function blankReadyData(
+  inst: { id: string; nodeId: string | null },
+  now = new Date(),
+): Promise<{
+  guestSetupStartedAt: null;
+  guestSetupNote: null;
+  provisionStage: "READY";
+  provisionStartedAt: Date;
+  provision: Prisma.InputJsonValue;
+}> {
+  const row = await prisma.vpsInstance.findUnique({
+    where: { id: inst.id },
+    select: { provision: true, provisionStartedAt: true },
+  });
+  const base =
+    (row?.provisionStartedAt ? trackOf(row.provision) : null) ??
+    ((await startProvisionData({ nodeId: inst.nodeId, os: "linux", kind: "create", blank: true }, prisma, now))
+      .provision as unknown as ProvisionTrack);
+  return {
+    guestSetupStartedAt: null,
+    guestSetupNote: null,
+    provisionStage: "READY",
+    provisionStartedAt: row?.provisionStartedAt ?? now,
+    provision: nextTrack(base, "READY", now) as unknown as Prisma.InputJsonValue,
+  };
+}
+
+/** The "is ready" notice of a blank server: it is booting the installer, which runs in the Screen console. */
+export async function sendInstallerNotice(
+  inst: { id: string; name: string; organizationId: string; ips: Array<{ address: string; prefixLen: number; gateway: string | null }> },
+  o: { isoName: string; nameservers: string[]; simulated: boolean },
+): Promise<void> {
+  const ip = inst.ips[0];
+  await notify({
+    organizationId: inst.organizationId,
+    type: "vps.ready",
+    title: `${inst.name} is booting ${o.isoName}`,
+    body: `Your server started from ${o.isoName}. Open the Screen console on the server page to run the installer; you set the password there. Billing started when it was switched on.${o.simulated ? " (Simulated server — no real machine.)" : ""}`,
+    link: `/dashboard/vps/${inst.id}/console?view=screen`,
+    dedupeKey: `vps-ready:${inst.id}:installer`,
+    email: {
+      audience: "admins",
+      subject: `Your server ${inst.name} is ready to install`,
+      lines: [
+        `The server started from ${o.isoName} with an empty disk. Open the Screen console on the server page to run the installer.`,
+        ...(ip
+          ? [
+              `Network settings for the installer (there is no DHCP): address ${ip.address}/${ip.prefixLen}${ip.gateway ? `, gateway ${ip.gateway}` : ""}, name servers ${o.nameservers.join(", ")}.`,
+            ]
+          : []),
+        "INRENT does not set a password on this server: you choose the login in the installer.",
+      ],
+      actionLabel: "Open the Screen console",
+    },
+  });
 }
 
 /** Records that a build gave up at its current step (the job used all its attempts). */
@@ -377,7 +445,7 @@ async function sendReadyNotice(
     id: string;
     name: string;
     organizationId: string;
-    image: { name: string; defaultUser: string };
+    image: { name: string; defaultUser: string } | null;
     ips: Array<{ address: string }>;
   },
   o: {
@@ -391,14 +459,15 @@ async function sendReadyNotice(
 ): Promise<void> {
   const ip = inst.ips[0]?.address;
   const on = ip ? ` on ${ip}` : "";
-  const user = inst.image.defaultUser || "root";
+  const image = inst.image ?? CUSTOM_OS_IMAGE;
+  const user = image.defaultUser || "root";
   // Only a guest that said so finished its setup; otherwise the note says what INRENT could not confirm.
   const confirmed = o.outcome === "complete" || o.outcome === "errors";
   const what = o.reinstall
-    ? `The reinstall finished: ${inst.name} runs ${inst.image.name}${on}.`
+    ? `The reinstall finished: ${inst.name} runs ${image.name}${on}.`
     : confirmed
-      ? `Your server finished its first-boot setup and runs ${inst.image.name}${on}.`
-      : `Your server is running ${inst.image.name}${on}.`;
+      ? `Your server finished its first-boot setup and runs ${image.name}${on}.`
+      : `Your server is running ${image.name}${on}.`;
   const body =
     o.os === "windows"
       ? confirmed

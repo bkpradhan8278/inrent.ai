@@ -71,9 +71,19 @@ export const JOB_LABEL: Record<string, string> = {
   "snapshot.delete": "Delete snapshot",
   "backup.restore": "Restore backup",
   "firewall.apply": "Apply firewall",
+  "instance.boot_media": "Change boot media",
 };
 
-export const POWER_LABEL: Record<string, string> = { start: "Power on", stop: "Shut down", reboot: "Restart", force_stop: "Force off" };
+/** Power actions, and the boot-media changes of the activity list ("boot:<mode>"). */
+export const POWER_LABEL: Record<string, string> = {
+  start: "Power on",
+  stop: "Shut down",
+  reboot: "Restart",
+  force_stop: "Force off",
+  "boot:ISO": "Boot from ISO",
+  "boot:RESCUE": "Boot into rescue",
+  "boot:DISK": "Boot from disk",
+};
 
 export function osIcon(family: string): string {
   return { ubuntu: "U", debian: "D", almalinux: "A", rocky: "R" }[family] ?? family.slice(0, 1).toUpperCase();

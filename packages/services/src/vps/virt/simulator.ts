@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
-import type { VpsGuestOs } from "@inrent/core";
+import { isoStorageProblem, type VpsGuestOs } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import {
   DriverError,
+  type BootMedia,
   type GuestSetupState,
+  type IsoDownload,
+  type IsoFile,
   round1 as round,
   type SerialConsole,
   type FirewallRule,
@@ -94,6 +97,13 @@ export class SimulatorDriver implements VirtDriver {
     return { ref: `sim-${spec.instanceId.slice(0, 8)}` };
   }
 
+  async createBlankVm(spec: VmSpec): Promise<{ ref: string }> {
+    // Same refusal as the Proxmox driver for a spec that is not a blank server.
+    if (!spec.blank) throw new DriverError("Not a blank server.", false);
+    await delay(1500 / speed());
+    return { ref: `sim-${spec.instanceId.slice(0, 8)}` };
+  }
+
   async configureVm(): Promise<void> {
     await delay(1000 / speed());
   }
@@ -153,7 +163,7 @@ export class SimulatorDriver implements VirtDriver {
     return { ref: `${ref}@${name}`, sizeGb: round(1.5 + 6 * unit(`${ref}:${name}`)) };
   }
 
-  async restoreSnapshot(): Promise<void> {
+  async restoreSnapshot(_ref: string, _snapshotRef: string, _opts?: { start?: boolean }): Promise<void> {
     await delay(3000 / speed());
   }
 
@@ -193,6 +203,46 @@ export class SimulatorDriver implements VirtDriver {
     // the rules and the network policy (the port 25 block) are accepted and change nothing.
     if (!addresses.length)
       throw new DriverError("The server has no IP address; the firewall was not changed.", false);
+    await delay(500 / speed());
+  }
+
+  /** A stable pretend size for an ISO (300 MB to 3 GB), derived from its URL. */
+  static isoSize(url: string): number {
+    return Math.round((300 + 2700 * unit(`iso:${url}`)) * 1024 ** 2);
+  }
+
+  async isoUrlSize(url: string): Promise<number | null> {
+    await delay(200 / speed());
+    return SimulatorDriver.isoSize(url);
+  }
+
+  /** A pretend ISO storage with plenty of room (tests override it). */
+  async isoStorageFree(): Promise<{ avail: number; total: number } | null> {
+    return { avail: 1024 ** 4, total: 2 * 1024 ** 4 };
+  }
+
+  async downloadIso(iso: IsoDownload): Promise<IsoFile> {
+    // Same checks as the Proxmox driver; nothing is downloaded.
+    if (!/^[A-Za-z0-9._-]+\.iso$/.test(iso.fileName))
+      throw new DriverError(`"${iso.fileName}" is not a valid ISO file name.`, false);
+    const free = await this.isoStorageFree();
+    const problem = free ? isoStorageProblem(free, iso.expectedBytes ?? iso.maxBytes ?? 0) : null;
+    if (problem) throw new DriverError(problem, false);
+    await delay(3000 / speed());
+    const size = SimulatorDriver.isoSize(iso.url);
+    if (iso.maxBytes && size > iso.maxBytes)
+      throw new DriverError(
+        `The ISO is ${Math.round(size / 1024 ** 2)} MB, more than the ${Math.round(iso.maxBytes / 1024 ** 2)} MB allowed; it was removed.`,
+        false,
+      );
+    return { volid: `sim:iso/${iso.fileName}`, sizeBytes: size };
+  }
+
+  async deleteIso(_volid: string): Promise<void> {
+    await delay(300 / speed());
+  }
+
+  async setBootMedia(_ref: string, _instanceId: string, _media: BootMedia): Promise<void> {
     await delay(500 / speed());
   }
 

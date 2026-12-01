@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Check, Cpu, FlaskConical, Globe2, HardDrive, KeyRound, MapPin, MemoryStick, Plus, Server, Wallet } from "lucide-react";
+import { AlertTriangle, Check, Cpu, Disc3, FlaskConical, Globe2, HardDrive, KeyRound, Lock, MapPin, MemoryStick, Monitor, Plus, Server, Wallet } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { planImageProblem } from "@inrent/core";
@@ -9,7 +9,7 @@ import { SecretReveal, useAction } from "@/components/dashboard/client-kit";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { FieldHint, Input, Label } from "@/components/ui/input";
+import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import Link from "@/components/ui/link";
 import { formatCents, formatHourly, formatRam, formatTransfer, osIcon } from "@/components/vps/format";
 import { hrefFor } from "@/lib/hosts";
@@ -60,7 +60,27 @@ function Choice({ selected, disabled, onClick, children, className }: { selected
   );
 }
 
-export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: OrderCatalog; sshKeys: Array<{ id: string; name: string; fingerprint: string }>; balanceNano: string }) {
+/** "Install from ISO (advanced)": a blank server booting an installer. Paid organizations only. */
+export interface IsoInstall {
+  allowed: boolean;
+  /** Customers may add their own ISO links (once paid). */
+  customerUrls: boolean;
+  isos: Array<{ id: string; name: string; own: boolean; size: string; regions: string[] }>;
+}
+
+type Network = { address: string; prefixLen: number; gateway: string | null; nameservers: string[] } | null;
+
+export function CreateServer({
+  catalog,
+  sshKeys,
+  balanceNano,
+  isoInstall,
+}: {
+  catalog: OrderCatalog;
+  sshKeys: Array<{ id: string; name: string; fingerprint: string }>;
+  balanceNano: string;
+  isoInstall: IsoInstall;
+}) {
   const router = useRouter();
   const { pending, run } = useAction();
   const sellable = catalog.regions.filter((r) => r.availablePlans.length > 0);
@@ -68,11 +88,19 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
   const regionInfo = catalog.regions.find((r) => r.slug === region);
   const imagesHere = catalog.images.filter((i) => regionInfo?.images.includes(i.slug));
   const [image, setImage] = React.useState(imagesHere[0]?.slug ?? "");
+  // A blank server installed from an ISO instead of an image.
+  const [fromIso, setFromIso] = React.useState(false);
+  const isosHere = isoInstall.isos.filter((i) => i.regions.includes(region));
+  // Only offered (or promised after the first payment) where INRENT has an ISO to install from.
+  const isoOffered = isoInstall.isos.length > 0 || isoInstall.customerUrls;
+  const [iso, setIso] = React.useState(isoInstall.isos[0]?.id ?? "");
+  const isoInfo = isosHere.find((i) => i.id === iso);
   const [category, setCategory] = React.useState<"SHARED" | "DEDICATED">("SHARED");
   const plansShown = catalog.plans.filter((p) => p.category === category);
   // Only offer a CPU type that has sizes on sale.
   const categories = (["SHARED", "DEDICATED"] as const).filter((c) => catalog.plans.some((p) => p.category === c));
-  const imageInfo = catalog.images.find((i) => i.slug === image);
+  // A blank server has no image, and so no image minimums.
+  const imageInfo = fromIso ? undefined : catalog.images.find((i) => i.slug === image);
   // Why the chosen image cannot run on a plan (Windows Server: 40 GB disk, 2 GB memory, and a plan
   // its licence is sold on), or null.
   const unfitFor = (p: Plan, img = imageInfo) => (img ? planImageProblem(p, img, { customer: true }) : null);
@@ -80,7 +108,7 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
   const [plan, setPlan] = React.useState(catalog.plans.find((p) => p.category === "SHARED" && canOrder(p))?.slug ?? "");
   const [keys, setKeys] = React.useState<string[]>(sshKeys.length ? [sshKeys[0]!.id] : []);
   const [name, setName] = React.useState(() => `server-${Math.random().toString(36).slice(2, 6)}`);
-  const [created, setCreated] = React.useState<{ id: string; name: string; rootPassword: string } | null>(null);
+  const [created, setCreated] = React.useState<{ id: string; name: string; rootPassword: string | null; network: Network } | null>(null);
 
   // Changing region keeps the image and size when the new region offers them.
   function chooseRegion(slug: string) {
@@ -88,6 +116,8 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
     setRegion(slug);
     if (!r) return;
     if (!r.images.includes(image)) setImage(r.images[0] ?? "");
+    const isos = isoInstall.isos.filter((i) => i.regions.includes(slug));
+    if (!isos.some((i) => i.id === iso)) setIso(isos[0]?.id ?? "");
     const fitsHere = (p: Plan) => p.priceMonthlyCents !== null && r.availablePlans.includes(p.slug);
     const current = catalog.plans.find((p) => p.slug === plan);
     if (!current || !fitsHere(current)) setPlan(catalog.plans.find((p) => p.category === category && fitsHere(p))?.slug ?? "");
@@ -95,6 +125,7 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
 
   // Choosing an image keeps the size when it fits; otherwise the first size that does.
   function chooseImage(slug: string) {
+    setFromIso(false);
     setImage(slug);
     const img = catalog.images.find((i) => i.slug === slug);
     const current = catalog.plans.find((p) => p.slug === plan);
@@ -103,19 +134,25 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
 
   const selectedPlan = catalog.plans.find((p) => p.slug === plan);
   const selectedImage = imageInfo;
-  const windows = selectedImage?.os === "windows";
+  const windows = !fromIso && selectedImage?.os === "windows";
   const loginUser = selectedImage?.defaultUser ?? "root";
   const licenseCents = windows ? (selectedPlan?.windowsLicenseMonthlyCents ?? 0) : 0;
   const balance = BigInt(balanceNano);
   const deposit = selectedPlan?.hourlyNano ? BigInt(selectedPlan.hourlyNano) * 24n : 0n;
   const enough = balance >= deposit;
   const nameOk = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
-  const ready = Boolean(regionInfo && selectedImage && selectedPlan && canOrder(selectedPlan) && nameOk && enough);
+  const ready = Boolean(
+    regionInfo && (fromIso ? isoInstall.allowed && isoInfo : selectedImage) && selectedPlan && canOrder(selectedPlan) && nameOk && enough,
+  );
 
   async function submit() {
     if (!ready) return;
-    // SSH keys do not apply to Windows (Administrator logs in with the password, over RDP).
-    const r = await run(() => createServerAction({ name, region, image, plan, sshKeyIds: windows ? [] : keys }), { refresh: false });
+    // SSH keys do not apply to Windows (Administrator logs in with the password, over RDP), nor to
+    // a server installed from an ISO (the login is set up in the installer).
+    const r = await run(
+      () => createServerAction({ name, region, image, plan, sshKeyIds: windows || fromIso ? [] : keys, ...(fromIso ? { iso } : {}) }),
+      { refresh: false },
+    );
     if (r) setCreated(r);
   }
 
@@ -170,7 +207,7 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
             {catalog.images.map((i) => {
               const here = imagesHere.some((x) => x.slug === i.slug);
               return (
-                <Choice key={i.slug} selected={i.slug === image} disabled={!here} onClick={() => chooseImage(i.slug)}>
+                <Choice key={i.slug} selected={!fromIso && i.slug === image} disabled={!here} onClick={() => chooseImage(i.slug)}>
                   <div className="flex items-center gap-2.5 pr-5">
                     <span className="flex size-8 items-center justify-center rounded-md border border-border-strong bg-surface-2 font-display text-[14px] font-semibold text-fg">{osIcon(i.family)}</span>
                     <div>
@@ -181,7 +218,61 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
                 </Choice>
               );
             })}
+            {isoOffered ? (
+              <Choice
+                selected={fromIso}
+                disabled={!isoInstall.allowed || !isosHere.length}
+                onClick={() => {
+                  setFromIso(true);
+                  if (!isosHere.some((i) => i.id === iso)) setIso(isosHere[0]?.id ?? "");
+                }}
+              >
+                <div className="flex items-center gap-2.5 pr-5">
+                  <span className="flex size-8 items-center justify-center rounded-md border border-dashed border-border-strong bg-surface-2 text-fg-muted">
+                    {isoInstall.allowed ? <Disc3 className="size-4" /> : <Lock className="size-4" />}
+                  </span>
+                  <div>
+                    <div className="text-[14px] font-medium text-fg">Install from ISO</div>
+                    <div className="text-[12px] text-fg-subtle">
+                      {!isoInstall.allowed ? "After your first payment" : isosHere.length ? "Advanced: empty disk" : "Not in this region"}
+                    </div>
+                  </div>
+                </div>
+              </Choice>
+            ) : null}
           </div>
+          {!isoInstall.allowed && isoOffered ? (
+            <p className="mt-3 flex items-start gap-1.5 text-[12.5px] text-fg-subtle" data-testid="iso-install-locked">
+              <Lock className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                Installing your own operating system from an ISO is available once your organization has made its first payment.{" "}
+                <Link href="/dashboard/billing" className="font-medium text-fg underline underline-offset-2">
+                  Add credits
+                </Link>
+              </span>
+            </p>
+          ) : null}
+          {fromIso ? (
+            <div className="mt-4 grid gap-3 rounded-lg border border-border bg-surface-2 p-4" data-testid="iso-install">
+              <div className="grid max-w-md gap-1.5">
+                <Label htmlFor="install-iso">ISO</Label>
+                <NativeSelect id="install-iso" value={iso} onChange={(e) => setIso(e.target.value)}>
+                  {isosHere.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name}
+                      {i.own ? " (yours)" : ""} · {i.size}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+              <ul className="grid list-disc gap-1.5 pl-4 text-[12.5px] text-fg-muted">
+                <li>The server gets an empty disk of the size you choose and starts the ISO&apos;s installer. You run it in the browser Screen console.</li>
+                <li>INRENT sets no password and adds no SSH keys: you create your login in the installer.</li>
+                <li>There is no DHCP: enter the address, gateway and name servers shown after you create the server.</li>
+                <li>You can reinstall it with one of the images above at any time.</li>
+              </ul>
+            </div>
+          ) : null}
         </Step>
 
         <Step n={3} title="Size" description="Charged by the hour while the server exists (running or off), never more than the monthly price.">
@@ -245,8 +336,20 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
           </div>
         </Step>
 
-        <Step n={4} title="Authentication" description={windows ? "You log in as Administrator with a strong password that is generated and shown to you once." : "SSH keys are the safest way in. A root password is also generated and shown to you once."}>
-          {windows ? (
+        <Step
+          n={4}
+          title="Authentication"
+          description={
+            fromIso
+              ? "You set up your login in the installer."
+              : windows
+                ? "You log in as Administrator with a strong password that is generated and shown to you once."
+                : "SSH keys are the safest way in. A root password is also generated and shown to you once."
+          }
+        >
+          {fromIso ? (
+            <p className="text-[13px] text-fg-muted">INRENT does not set a password or add SSH keys on a server you install from an ISO: the installer asks you for them.</p>
+          ) : windows ? (
             <p className="text-[13px] text-fg-muted">SSH keys do not apply to Windows. Connect with Remote Desktop (or the browser Screen console) as Administrator; the server page has a ready-made .rdp file.</p>
           ) : sshKeys.length ? (
             <div className="grid gap-2 sm:grid-cols-2">
@@ -266,7 +369,7 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
           ) : (
             <p className="text-[13px] text-fg-muted">No SSH keys yet. You can sign in with the root password, or add a key first.</p>
           )}
-          {windows ? null : (
+          {windows || fromIso ? null : (
             <Button asChild variant="ghost" size="sm" className="mt-3">
               <Link href="/dashboard/vps/ssh-keys">
                 <Plus /> Add an SSH key
@@ -292,10 +395,14 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
           <dl className="grid gap-2.5 px-5 py-4 text-[13px]">
             {[
               ["Region", regionInfo?.name ?? "—"],
-              ["Image", selectedImage?.name ?? "—"],
+              fromIso ? ["Install from", isoInfo?.name ?? "—"] : ["Image", selectedImage?.name ?? "—"],
               ["Size", selectedPlan ? `${selectedPlan.vcpu} vCPU · ${formatRam(selectedPlan.ramMb)} · ${selectedPlan.diskGb} GB` : "—"],
               ["Network", "1 public IPv4"],
-              windows ? ["Login", "Administrator (password)"] : ["SSH keys", keys.length ? `${keys.length} selected` : "Password only"],
+              fromIso
+                ? ["Login", "Set in the installer"]
+                : windows
+                  ? ["Login", "Administrator (password)"]
+                  : ["SSH keys", keys.length ? `${keys.length} selected` : "Password only"],
             ].map(([k, v]) => (
               <div key={k} className="flex items-start justify-between gap-3">
                 <dt className="text-fg-subtle">{k}</dt>
@@ -329,21 +436,59 @@ export function CreateServer({ catalog, sshKeys, balanceNano }: { catalog: Order
           <DialogHeader>
             <DialogTitle>{created?.name} is being created</DialogTitle>
             <DialogDescription>
-              {windows
-                ? "Windows needs about 5–10 minutes to finish its first-boot setup. Save the Administrator password now — it is shown only once and INRENT does not keep a readable copy."
-                : "It is usually running within a minute. Save the root password now — it is shown only once and INRENT does not keep a readable copy."}
+              {created && !created.rootPassword
+                ? `It starts ${isoInfo?.name ?? "the ISO"} with an empty disk, usually within a minute. There is no root password: you set your login in the installer, which runs in the Screen console.`
+                : windows
+                  ? "Windows needs about 5–10 minutes to finish its first-boot setup. Save the Administrator password now — it is shown only once and INRENT does not keep a readable copy."
+                  : "It is usually running within a minute. Save the root password now — it is shown only once and INRENT does not keep a readable copy."}
             </DialogDescription>
           </DialogHeader>
-          {created ? <SecretReveal secret={created.rootPassword} label={windows ? `${loginUser} password` : "Root password"} hashedOnly={false} /> : null}
-          <div className="flex items-start gap-2 rounded-md border border-border bg-surface-2 px-3 py-2 text-[12.5px] text-fg-muted">
-            <KeyRound className="mt-0.5 size-3.5 shrink-0" />
-            {windows
-              ? "Connect with Remote Desktop as Administrator once the server page shows it as ready."
-              : keys.length
-                ? "Your SSH key is installed too: ssh root@<ip> works as soon as it is running."
-                : "Tip: add an SSH key next time and you will not need a password."}
-          </div>
+          {created?.rootPassword ? (
+            <SecretReveal secret={created.rootPassword} label={windows ? `${loginUser} password` : "Root password"} hashedOnly={false} />
+          ) : null}
+          {created && !created.rootPassword ? (
+            <div className="grid gap-2 text-[12.5px] text-fg-muted" data-testid="blank-created">
+              {created.network ? (
+                <>
+                  <p>Enter these network settings in the installer (there is no DHCP):</p>
+                  <dl className="grid gap-1 rounded-md border border-border bg-surface-2 px-3 py-2 font-mono text-[12px] text-fg">
+                    <div>
+                      <dt className="inline text-fg-subtle">Address </dt>
+                      <dd className="inline">
+                        {created.network.address}/{created.network.prefixLen}
+                      </dd>
+                    </div>
+                    {created.network.gateway ? (
+                      <div>
+                        <dt className="inline text-fg-subtle">Gateway </dt>
+                        <dd className="inline">{created.network.gateway}</dd>
+                      </div>
+                    ) : null}
+                    <div>
+                      <dt className="inline text-fg-subtle">Name servers </dt>
+                      <dd className="inline">{created.network.nameservers.join(", ")}</dd>
+                    </div>
+                  </dl>
+                </>
+              ) : null}
+              <p>When the installation has finished, eject the ISO from the server page so it boots only from its disk.</p>
+            </div>
+          ) : (
+            <div className="flex items-start gap-2 rounded-md border border-border bg-surface-2 px-3 py-2 text-[12.5px] text-fg-muted">
+              <KeyRound className="mt-0.5 size-3.5 shrink-0" />
+              {windows
+                ? "Connect with Remote Desktop as Administrator once the server page shows it as ready."
+                : keys.length
+                  ? "Your SSH key is installed too: ssh root@<ip> works as soon as it is running."
+                  : "Tip: add an SSH key next time and you will not need a password."}
+            </div>
+          )}
           <DialogFooter>
+            {created && !created.rootPassword ? (
+              <Button variant="secondary" onClick={() => router.push(hrefFor(`/dashboard/vps/${created.id}/console?view=screen`))}>
+                <Monitor /> Open the Screen console
+              </Button>
+            ) : null}
             <Button onClick={() => created && router.push(hrefFor(`/dashboard/vps/${created.id}`))}>Go to server</Button>
           </DialogFooter>
         </DialogContent>

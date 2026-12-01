@@ -7,6 +7,7 @@ import {
   getSuspendedDeleteDays,
   instanceActivity,
   instanceMetrics,
+  isoOptions,
   listSnapshots,
   listSshKeys,
   loadInstance,
@@ -27,13 +28,14 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
     if (e instanceof NotFoundError) notFound();
     throw e;
   });
-  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes, deleteDays] = await Promise.all([
+  // A staff test server may also be reinstalled with staff-only images (Windows evaluation) and
+  // boot any library ISO. Only to staff: other members of the organization get the customer rules.
+  const staff = row.staffTest && (await isPlatformAdminWith(ws.user.id, "compute:write"));
+  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes, deleteDays, isos] = await Promise.all([
     instanceMetrics(id, "1h"),
     instanceActivity(ws.org.id, id),
     listSshKeys(ws.org.id),
-    // A staff test server may also be reinstalled with staff-only images (Windows evaluation).
-    // Only to staff: other members of the organization see the customer catalog.
-    orderCatalog({ staffTest: row.staffTest && (await isPlatformAdminWith(ws.user.id, "compute:write")) }),
+    orderCatalog({ staffTest: staff }),
     prisma.spendCounter.findUnique({
       where: {
         scope_scopeId_period: {
@@ -47,6 +49,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
     listSnapshots(ws.org.id, id),
     resizeOptions(ws.org.id, id),
     getSuspendedDeleteDays(),
+    isoOptions(ws.org.id, { staff, nodeId: row.nodeId }),
   ]);
   const server = serializeInstance(row);
   return (
@@ -71,6 +74,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
       resizeOptions={sizes}
       surchargePct={BACKUP_SURCHARGE_PCT}
       suspendedDeleteDays={deleteDays}
+      isoOptions={isos}
     />
   );
 }

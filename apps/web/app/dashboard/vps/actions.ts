@@ -5,8 +5,14 @@ import { revalidatePath } from "next/cache";
 import { hashIp } from "@inrent/core/server";
 import { requireOrgPermission, ServiceError } from "@inrent/services";
 import {
+  addCustomerIso,
   addSshKey,
   backupNow,
+  bootFromIso,
+  deleteCustomerIso,
+  ejectIso,
+  enterRescue,
+  exitRescue,
   createInstance,
   createSnapshot,
   deleteSnapshot,
@@ -63,7 +69,8 @@ async function sensitive(userId: string, orgId: string) {
 export async function createServerAction(input: CreateInstanceInput) {
   return run(async ({ userId, orgId, meta }) => {
     const r = await createInstance(userId, orgId, input, meta);
-    return { id: r.instance.id, name: r.instance.name, rootPassword: r.rootPassword };
+    // A blank server (installed from an ISO) has no password; its installer needs the network settings.
+    return { id: r.instance.id, name: r.instance.name, rootPassword: r.rootPassword, network: r.instance.network };
   });
 }
 
@@ -163,4 +170,43 @@ export async function backupNowAction(id: string) {
 
 export async function resizeServerAction(id: string, plan: string) {
   return run(({ userId, orgId, meta }) => resizeInstance(userId, orgId, id, plan, meta), server(id));
+}
+
+// ── ISOs and rescue mode (paid organizations; the services check it) ─────────
+
+/** Boots the server from an ISO with its disk attached. Like a console, it gives full control of the disk: needs a recent re-authentication. */
+export async function bootFromIsoAction(id: string, isoId: string) {
+  return run(async ({ userId, orgId, meta }) => {
+    await sensitive(userId, orgId);
+    return bootFromIso(userId, orgId, id, isoId, meta);
+  }, server(id));
+}
+
+/** Ejects the ISO and boots the server from its disk again. */
+export async function ejectIsoAction(id: string) {
+  return run(({ userId, orgId, meta }) => ejectIso(userId, orgId, id, meta), server(id));
+}
+
+/** Boots the server into rescue mode. Needs a recent re-authentication ("Confirm it's you"). */
+export async function enterRescueAction(id: string) {
+  return run(async ({ userId, orgId, meta }) => {
+    await sensitive(userId, orgId);
+    return enterRescue(userId, orgId, id, meta);
+  }, server(id));
+}
+
+export async function exitRescueAction(id: string) {
+  return run(({ userId, orgId, meta }) => exitRescue(userId, orgId, id, meta), server(id));
+}
+
+/** Adds an ISO from the organization's own URL (only while staff allow it). */
+export async function addIsoAction(serverId: string, input: { name: string; url: string; checksum: string }) {
+  return run(({ userId, orgId, meta }) => addCustomerIso(userId, orgId, input, meta), [`/dashboard/vps/${serverId}`, "/dashboard/vps/new"]);
+}
+
+export async function deleteIsoAction(serverId: string, isoId: string) {
+  return run(async ({ userId, orgId, meta }) => {
+    await deleteCustomerIso(userId, orgId, isoId, meta);
+    return true;
+  }, [`/dashboard/vps/${serverId}`, "/dashboard/vps/new"]);
 }

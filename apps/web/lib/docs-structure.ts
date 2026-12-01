@@ -17,6 +17,7 @@ export const DOCS_STRUCTURE: DocSection[] = [
       { slug: "quickstart", title: "Quickstart" },
       { slug: "authentication", title: "Authentication" },
       { slug: "cloud-vps", title: "Cloud VPS" },
+      { slug: "cloud-vps-iso", title: "Boot from ISO and rescue" },
     ],
   },
   {

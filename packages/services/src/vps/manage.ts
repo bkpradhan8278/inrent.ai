@@ -119,6 +119,18 @@ export async function resetRootPassword(
         ? "Power the server on first: the password is changed inside the running system."
         : `The password cannot be reset while the server is ${row.status.toLowerCase()}.`,
     );
+  // A blank server's OS was installed by the customer: INRENT does not know its users. In rescue
+  // or ISO boot, the guest agent (if any) belongs to the live system, not the server's own.
+  if (!row.image)
+    throw new ConflictError(
+      "You installed this server's operating system yourself, so INRENT does not know its users. Change the password inside the server, or use rescue mode if you are locked out.",
+    );
+  if (row.bootMode !== "DISK")
+    throw new ConflictError(
+      row.bootMode === "RESCUE"
+        ? "The server is in rescue mode. Exit rescue mode first: the password is changed inside the server's own system."
+        : "The server is booted from an ISO. Eject it and boot from the disk first: the password is changed inside the server's own system.",
+    );
   // cloud-init (Linux) or Cloudbase-Init (Windows) sets the password during the first boot and
   // would overwrite a reset made before it finished.
   if (row.guestSetupStartedAt)

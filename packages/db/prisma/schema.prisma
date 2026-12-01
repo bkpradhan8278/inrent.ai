@@ -241,6 +241,7 @@ model Organization {
   supportTickets  SupportTicket[]
   vpsInstances    VpsInstance[]
   vpsSshKeys      VpsSshKey[]
+  vpsIsos         VpsIso[]
 
   @@index([planId])
 }
@@ -1341,7 +1342,7 @@ model VpsNode {
   // Proxmox API token, AES-256-GCM (services/secrets, aad vpsNode:<id>). Never returned to a client.
   credentialsEnc String?
   credentialHint String?
-  // Driver settings: { pveNode, storage, bridge, backupStorage, tlsFingerprint, nameservers, rateMbps }.
+  // Driver settings: { pveNode, storage, bridge, backupStorage, isoStorage, tlsFingerprint, nameservers, rateMbps }.
   driverConfig   Json          @default("{}")
   status         VpsNodeStatus @default(OFFLINE)
   accepting      Boolean       @default(true)
@@ -1362,6 +1363,7 @@ model VpsNode {
   updatedAt      DateTime      @updatedAt
 
   images    VpsNodeImage[]
+  isos      VpsNodeIso[]
   instances VpsInstance[]
   metrics   VpsNodeMetric[]
 
@@ -1459,8 +1461,18 @@ model VpsInstance {
   region              VpsRegion         @relation(fields: [regionId], references: [id])
   planId              String?           @db.Uuid
   plan                VpsPlan?          @relation(fields: [planId], references: [id])
-  imageId             String            @db.Uuid
-  image               VpsImage          @relation(fields: [imageId], references: [id])
+  // Null for a blank server: created with an empty disk and booted from an ISO, its operating
+  // system installed by the customer (packages/services/src/vps/iso.ts). A reinstall with an image
+  // sets it.
+  imageId             String?           @db.Uuid
+  image               VpsImage?         @relation(fields: [imageId], references: [id], onDelete: Restrict)
+  // What the server boots: its disk, an ISO (cdrom first; a blank server boots its disk first and
+  // falls through to the ISO while the disk is empty) or the rescue ISO with its disk attached.
+  bootMode            VpsBootMode       @default(DISK)
+  // The ISO in the server's cdrom drive (ISO and RESCUE boot modes, and a blank server whose ISO
+  // has not been ejected yet).
+  isoId               String?           @db.Uuid
+  iso                 VpsIso?           @relation(fields: [isoId], references: [id], onDelete: Restrict)
   name                String
   hostname            String
   status              VpsInstanceStatus @default(PROVISIONING)
@@ -1516,6 +1528,68 @@ model VpsInstance {
   @@index([organizationId, deletedAt])
   @@index([nodeId])
   @@index([status])
+  @@index([isoId])
+}
+
+enum VpsBootMode {
+  DISK
+  ISO
+  RESCUE
+}
+
+enum VpsIsoStatus {
+  DOWNLOADING
+  READY
+  FAILED
+  DELETING
+}
+
+/// An installer or live ISO servers can boot from (packages/services/src/vps/iso.ts). Library ISOs
+/// (organizationId null) are added by staff in Admin -> Cloud VPS -> Images; `visible` offers one
+/// to paid organizations, `rescue` makes it the rescue image (at most one). An ISO with an
+/// organizationId was added by that organization from its own URL (only while the platform setting
+/// "vps.customer_iso_urls" is on) and is removed after `expiresAt`.
+model VpsIso {
+  id                String        @id @default(uuid()) @db.Uuid
+  name              String
+  /// "linux", "bsd", "windows" or "other". Windows ISOs are never offered to customers.
+  family            String        @default("linux")
+  url               String
+  /// "sha256" or "sha512"; empty when no checksum was given (customer ISOs only).
+  checksumAlgorithm String        @default("")
+  checksum          String        @default("")
+  /// The file name on each node's ISO storage (Proxmox: <isoStorage>:iso/<fileName>).
+  fileName          String        @unique
+  visible           Boolean       @default(false)
+  rescue            Boolean       @default(false)
+  organizationId    String?       @db.Uuid
+  organization      Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  expiresAt         DateTime?
+  createdById       String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  nodes     VpsNodeIso[]
+  instances VpsInstance[]
+
+  @@index([organizationId])
+}
+
+/// An ISO's copy on one node, downloaded by an "iso.download" job.
+model VpsNodeIso {
+  nodeId    String       @db.Uuid
+  node      VpsNode      @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  isoId     String       @db.Uuid
+  iso       VpsIso       @relation(fields: [isoId], references: [id], onDelete: Cascade)
+  status    VpsIsoStatus @default(DOWNLOADING)
+  /// The hypervisor's volume id (Proxmox: local:iso/<fileName>) once downloaded.
+  volid     String?
+  sizeBytes BigInt?
+  error     String?
+  updatedAt DateTime     @updatedAt
+
+  @@id([nodeId, isoId])
+  @@index([isoId])
 }
 
 model VpsIpAddress {

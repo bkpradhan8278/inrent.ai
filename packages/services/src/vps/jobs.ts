@@ -1,4 +1,11 @@
-import { guestOsOf, planLimitsOf, scheduledDeletionAt } from "@inrent/core";
+import {
+  CUSTOMER_ISO_MAX_BYTES,
+  guestOsOf,
+  LIBRARY_ISO_MAX_BYTES,
+  planLimitsOf,
+  scheduledDeletionAt,
+  type IsoChecksumAlgorithm,
+} from "@inrent/core";
 import { Prisma, prisma, type VpsInstanceStatus } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { notify } from "../notifications";
@@ -10,12 +17,22 @@ import {
   getSuspendedDeleteDays,
   purgeBackupsTurnedOff,
 } from "./lifecycle";
+import { expireCustomerIsos, type BootMediaPayload } from "./iso";
+import { IsoUrlError, resolveIsoUrl } from "./isoUrl";
+import { nameserversOf } from "./instances";
 import { getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
-import { advanceProvision, failProvision, firstBootData } from "./provision";
+import {
+  advanceProvision,
+  blankReadyData,
+  failProvision,
+  firstBootData,
+  sendInstallerNotice,
+} from "./provision";
 import {
   driverFor,
   DriverError,
+  type BootMedia,
   type FirewallRule,
   type NetworkPolicy,
   type VirtDriver,
@@ -60,6 +77,7 @@ async function limitsOfPlan(planId: string | null | undefined): Promise<VmLimits
 const loadInclude = {
   node: true,
   image: { select: { name: true, family: true, defaultUser: true } },
+  iso: { select: { id: true, name: true, family: true } },
   plan: { select: LIMIT_SELECT },
   ips: { where: { isPrimary: true }, take: 1 },
   organization: { select: { suspendedAt: true } },
@@ -123,9 +141,20 @@ async function vmBuilt(instanceId: string): Promise<boolean | "pending"> {
   return true; // No build job on record (created before jobs were kept): trust the VM.
 }
 
+/** The volume of an ISO's ready copy on a node, or a non-retryable error. */
+async function isoVolidOn(nodeId: string | null, isoId: string | null, what: string): Promise<string> {
+  const copy =
+    nodeId && isoId
+      ? await prisma.vpsNodeIso.findUnique({ where: { nodeId_isoId: { nodeId, isoId } } })
+      : null;
+  if (!copy || copy.status !== "READY" || !copy.volid)
+    throw new DriverError(`${what} is not available on the machine this server runs on any more.`, false);
+  return copy.volid;
+}
+
 async function buildSpec(inst: Loaded, rootPassword: string): Promise<VmSpec> {
   const [mapping, keys] = await Promise.all([
-    inst.nodeId
+    inst.nodeId && inst.imageId
       ? prisma.vpsNodeImage.findUnique({
           where: { nodeId_imageId: { nodeId: inst.nodeId, imageId: inst.imageId } },
         })
@@ -147,9 +176,18 @@ async function buildSpec(inst: Loaded, rootPassword: string): Promise<VmSpec> {
     ip: ip ? { address: ip.address, prefixLen: ip.prefixLen, gateway: ip.gateway } : null,
     sshKeys: keys.map((k) => k.sshKey.publicKey),
     os: guestOsOf(inst.image),
-    user: inst.image.defaultUser,
+    user: inst.image?.defaultUser,
     rootPassword,
     limits: planLimitsOf(inst.plan),
+    // A blank server: an empty disk booting its ISO (no template, no cloud-init).
+    ...(inst.imageId
+      ? {}
+      : {
+          blank: {
+            isoVolid: await isoVolidOn(inst.nodeId, inst.isoId, inst.iso?.name ?? "The server's ISO"),
+            windows: inst.iso?.family === "windows",
+          },
+        }),
   };
 }
 
@@ -230,12 +268,13 @@ async function buildVm(
   if (!ref) {
     await advanceProvision(inst.id, "PREPARING_DISK");
     if (job.attempts > 1) ref = await driver.findVm(inst.id, spec.hostname);
-    if (!ref) ref = (await driver.cloneVm(spec)).ref;
+    // A blank server's VM is created with its whole configuration (an empty disk, no cloud-init).
+    if (!ref) ref = (spec.blank ? await driver.createBlankVm(spec) : await driver.cloneVm(spec)).ref;
     await prisma.vpsInstance.update({ where: { id: inst.id }, data: { driverRef: ref } });
   }
   await advanceProvision(inst.id, "CONFIGURING");
   const running = await driver.vmRunning(ref);
-  if (!running) await driver.configureVm(ref, spec);
+  if (!running && !spec.blank) await driver.configureVm(ref, spec);
   await pushFirewall(driver, ref, inst);
   if (opts.start) {
     await advanceProvision(inst.id, "STARTING");
@@ -327,11 +366,13 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // A suspension (wallet, staff or the organization's) that lands during the build does not
     // stop it: the VM is finished and left off, so a later resume starts a configured server.
     const held = inst.status === "SUSPENDED" || Boolean(inst.organization.suspendedAt);
-    if (held && !("rootPasswordEnc" in job.payload)) {
+    // A blank server (no image) carries no password: its login is set up in the installer.
+    const blank = !inst.imageId;
+    if (held && !blank && !("rootPasswordEnc" in job.payload)) {
       // This build already finished and used its password (its worker died before the job closed).
       return { skipped: "already built", ...(inst.driverRef ? { ref: inst.driverRef } : {}) };
     }
-    const spec = await buildSpec(inst, takePassword(job));
+    const spec = await buildSpec(inst, blank ? "" : takePassword(job));
     const ref = await buildVm(job, inst, driver, spec, { start: !held });
     if (held) {
       if (inst.status === "PROVISIONING") {
@@ -344,6 +385,22 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       await advanceProvision(inst.id, "READY");
       await scrub(job);
       return { ref, held: true, simulated: driver.simulated };
+    }
+    if (blank) {
+      // Nothing of INRENT's runs inside a blank server, so there is no first boot to watch: it is
+      // ready once its VM boots the installer. server.ready and the notice go out now.
+      const moved = await setStatus(inst, "RUNNING", { lastError: null, ...(await blankReadyData(inst)) }, [
+        "PROVISIONING",
+      ]);
+      if (moved) {
+        await emitServerEvent("server.ready", inst.organizationId, inst.id);
+        await sendInstallerNotice(inst, {
+          isoName: inst.iso?.name ?? "the ISO",
+          nameservers: nameserversOf(inst.node),
+          simulated: driver.simulated,
+        });
+      }
+      return { ref, simulated: driver.simulated, setup: "installer" };
     }
     // The server is running (and billed) from here, but not ready yet: cloud-init (Linux), or
     // sysprep's specialize pass and Cloudbase-Init (Windows), still set it up inside. The
@@ -423,7 +480,12 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       if (current) await driver.deleteVm(current, inst.id);
       job.payload = { ...job.payload, wiped: true };
       await prisma.$transaction([
-        prisma.vpsInstance.update({ where: { id: inst.id }, data: { driverRef: null } }),
+        // The old VM, cdrom and all, is gone: the new one is cloned from the image and boots its disk
+        // (this is also how a blank server or one in rescue mode goes back to an ordinary image).
+        prisma.vpsInstance.update({
+          where: { id: inst.id },
+          data: { driverRef: null, bootMode: "DISK", isoId: null },
+        }),
         prisma.vpsJob.update({
           where: { id: job.id },
           data: { payload: job.payload as Prisma.InputJsonValue },
@@ -472,6 +534,13 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     if (inst.guestSetupStartedAt)
       throw new DriverError(
         `The password was not changed: ${guestOsOf(inst.image) === "windows" ? "Windows" : "the server"} is still finishing its first-boot setup. Wait until the server page shows it as ready, then reset the password again.`,
+        false,
+      );
+    // Requested before the server went into rescue or ISO boot (or a blank server, which has no
+    // INRENT login): the system the agent would reach is not the server's own.
+    if (!inst.image || inst.bootMode !== "DISK")
+      throw new DriverError(
+        "The password was not changed: the server is not running its own system from its disk (rescue mode, an ISO, or an OS you installed yourself).",
         false,
       );
     const user = inst.image.defaultUser || "root";
@@ -626,7 +695,8 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       }),
       prisma.vpsInstance.update({
         where: { id: inst.id },
-        data: { status: "DELETED", deletedAt: new Date(), driverRef: null },
+        // The ISO it had in its drive is no longer held by it (so the ISO can be removed).
+        data: { status: "DELETED", deletedAt: new Date(), driverRef: null, isoId: null },
       }),
     ]);
     const reason = job.payload.reason;
@@ -746,7 +816,14 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       where: { id: String(job.payload.snapshotId ?? "") },
     });
     if (!snap?.driverRef || !inst.driverRef) throw new DriverError("Snapshot not found.", false);
-    await driver.restoreSnapshot(inst.driverRef, snap.driverRef);
+    // A rollback brings back the snapshot's whole configuration, boot media included: it may name
+    // an ISO that was attached when it was taken (and may be gone since), or drop today's rescue
+    // image. Roll back without starting, eject, record that, then start. Every step can repeat, so
+    // a retry after a failure part-way converges.
+    await driver.restoreSnapshot(inst.driverRef, snap.driverRef, { start: false });
+    await driver.setBootMedia(inst.driverRef, inst.id, null);
+    await prisma.vpsInstance.update({ where: { id: inst.id }, data: { bootMode: "DISK", isoId: null } });
+    await driver.startVm(inst.driverRef);
     await prisma.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "READY" } });
     await setStatus(inst, "RUNNING", { lastError: null }, ["RUNNING", "STOPPED"]);
     return { restored: snap.id };
@@ -760,6 +837,10 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     });
     if (!snap?.driverRef || !inst.driverRef) throw new DriverError("Backup not found.", false);
     await driver.restoreBackup(inst.driverRef, snap.driverRef);
+    // The archive's configuration may name an ISO that was attached when it was taken (and may be
+    // gone since): a restored server boots its restored disk.
+    await driver.setBootMedia(inst.driverRef, inst.id, null);
+    await prisma.vpsInstance.update({ where: { id: inst.id }, data: { bootMode: "DISK", isoId: null } });
     // The archive may carry an older firewall (or none with anti-spoofing): push today's before
     // the restored system can send a packet.
     await pushFirewall(driver, inst.driverRef, inst);
@@ -791,6 +872,119 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     if (!inst.driverRef) return { skipped: true };
     return { rules: await pushFirewall(driver, inst.driverRef, inst) };
   },
+
+  /**
+   * Boot from ISO, rescue mode and back to the disk (iso.ts): stop the server (gracefully, cut
+   * after 90 seconds), put the ISO in the cdrom drive ahead of the disk or eject it, and start it.
+   * Every step is safe to repeat. The new mode is recorded once the server runs with it.
+   */
+  async "instance.boot_media"(job) {
+    const { inst, driver } = await load(job);
+    const p = job.payload as unknown as BootMediaPayload;
+    if (!inst.driverRef) throw new DriverError("The server has no VM yet.", false);
+    // Queued before a suspension: it would start the server again.
+    if (inst.status === "SUSPENDED") throw new JobSkipped("server is suspended");
+    if (inst.organization.suspendedAt) throw new JobSkipped("organization suspended");
+    if (inst.status !== "RUNNING" && inst.status !== "STOPPED") throw new JobSkipped(`server is ${inst.status}`);
+    let media: BootMedia = null;
+    let iso: { id: string; name: string } | null = null;
+    if (p.mode !== "DISK") {
+      const row = p.isoId ? await prisma.vpsIso.findUnique({ where: { id: p.isoId }, select: { id: true, name: true } }) : null;
+      if (!row) throw new DriverError("The ISO no longer exists.", false);
+      iso = row;
+      media = { isoVolid: await isoVolidOn(inst.nodeId, row.id, row.name), first: "cdrom" };
+    }
+    await driver.stopVm(inst.driverRef);
+    await driver.setBootMedia(inst.driverRef, inst.id, media);
+    await driver.startVm(inst.driverRef);
+    const from = inst.bootMode;
+    await prisma.vpsInstance.update({
+      where: { id: inst.id },
+      data: { bootMode: p.mode, isoId: iso?.id ?? null, lastError: null },
+    });
+    await setStatus(inst, "RUNNING", { lastError: null }, ["RUNNING", "STOPPED"]);
+    // Rescue mode gives whoever is at the console the server's disk: the organization's admins
+    // hear about it whoever started it (staff included).
+    if (p.mode === "RESCUE" || from === "RESCUE") {
+      const entering = p.mode === "RESCUE";
+      const byStaff = p.by === "admin";
+      await notify({
+        organizationId: inst.organizationId,
+        type: entering ? "vps.rescue_entered" : "vps.rescue_exited",
+        title: entering ? `${inst.name} is in rescue mode` : `${inst.name} left rescue mode`,
+        body: entering
+          ? `${byStaff ? "INRENT staff started" : "Someone on your team started"} ${inst.name} from the rescue system (${iso?.name ?? "rescue ISO"}) with its disk attached. Open the Screen console on the server page to use it, and exit rescue mode there when you are done.`
+          : `${inst.name} was restarted from its own disk${byStaff ? " by INRENT staff" : ""}.`,
+        link: `/dashboard/vps/${inst.id}`,
+        dedupeKey: `vps-rescue:${inst.id}:${job.id}`,
+        email: {
+          audience: "admins",
+          actionLabel: "Open server",
+          ...(entering
+            ? { note: "If nobody on your team did this, exit rescue mode, reset the server's passwords and review who has access to the workspace." }
+            : {}),
+        },
+      });
+    }
+    return { mode: p.mode, iso: iso?.name ?? null, simulated: driver.simulated };
+  },
+
+  /** Downloads an ISO to one node's ISO storage (iso.ts). Safe to repeat (downloadIso). */
+  async "iso.download"(job) {
+    const isoId = String(job.payload.isoId ?? "");
+    const nodeId = String(job.payload.nodeId ?? "");
+    const copy = await prisma.vpsNodeIso.findUnique({
+      where: { nodeId_isoId: { nodeId, isoId } },
+      include: { iso: true, node: true },
+    });
+    if (!copy || copy.status !== "DOWNLOADING") return { skipped: copy ? `copy is ${copy.status}` : "ISO removed" };
+    // A customer's address is followed again right before the download (it may redirect elsewhere
+    // by now), and the hypervisor gets where it ends. Library addresses are staff's.
+    let url = copy.iso.url;
+    let expectedBytes: number | null = null;
+    if (copy.iso.organizationId) {
+      try {
+        ({ url, sizeBytes: expectedBytes } = await resolveIsoUrl(copy.iso.url));
+      } catch (e) {
+        if (e instanceof IsoUrlError) throw new DriverError(e.message, e.retryable);
+        throw e;
+      }
+      if (!copy.iso.checksum) throw new DriverError("A customer ISO needs a checksum.", false);
+    }
+    const file = await driverFor(copy.node).downloadIso({
+      url,
+      fileName: copy.iso.fileName,
+      checksum: copy.iso.checksum || undefined,
+      checksumAlgorithm: (copy.iso.checksumAlgorithm || undefined) as IsoChecksumAlgorithm | undefined,
+      maxBytes: copy.iso.organizationId ? CUSTOMER_ISO_MAX_BYTES : LIBRARY_ISO_MAX_BYTES,
+      expectedBytes,
+    });
+    const done = await prisma.vpsNodeIso.updateMany({
+      where: { nodeId, isoId, status: "DOWNLOADING" },
+      data: { status: "READY", volid: file.volid, sizeBytes: BigInt(file.sizeBytes), error: null },
+    });
+    if (!done.count) {
+      // Removed while it downloaded: the delete job found no file yet, so remove it here.
+      await driverFor(copy.node).deleteIso(file.volid).catch(() => undefined);
+      return { skipped: "removed while downloading" };
+    }
+    return { volid: file.volid, sizeBytes: file.sizeBytes, simulated: copy.node.driver === "SIMULATOR" };
+  },
+
+  /** Removes an ISO's copy from one node; the ISO row goes with its last copy. */
+  async "iso.delete"(job) {
+    const isoId = String(job.payload.isoId ?? "");
+    const nodeId = String(job.payload.nodeId ?? "");
+    const copy = await prisma.vpsNodeIso.findUnique({
+      where: { nodeId_isoId: { nodeId, isoId } },
+      include: { node: true },
+    });
+    if (copy?.volid) await driverFor(copy.node).deleteIso(copy.volid);
+    if (copy) await prisma.vpsNodeIso.delete({ where: { nodeId_isoId: { nodeId, isoId } } });
+    const left = await prisma.vpsNodeIso.count({ where: { isoId } });
+    if (!left) await prisma.vpsIso.deleteMany({ where: { id: isoId, instances: { none: {} } } });
+    return { deleted: copy?.volid ?? null };
+  },
 };
 
 /**
@@ -820,6 +1014,19 @@ async function skipRestoreIfHeld(job: VpsJobRow, inst: Loaded): Promise<void> {
 export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<void> {
   // A password that was never applied must not stay in the job, even encrypted.
   await scrub(job);
+  if (job.kind === "iso.download" || job.kind === "iso.delete") {
+    // The copy keeps its state for staff (a failed download can be retried, a failed delete stays
+    // "removing" with its error, and is retried by deleting the ISO again).
+    const where = { nodeId: String(job.payload.nodeId ?? ""), isoId: String(job.payload.isoId ?? "") };
+    await prisma.vpsNodeIso.updateMany({
+      where: { ...where, status: job.kind === "iso.download" ? "DOWNLOADING" : "DELETING" },
+      data: {
+        ...(job.kind === "iso.download" ? { status: "FAILED" as const } : {}),
+        error: error.slice(0, 500),
+      },
+    });
+    return;
+  }
   if (!job.instanceId) return;
   // A failed password reset changes nothing on the server; the job's error says why.
   if (job.kind === "instance.password") return;
@@ -951,6 +1158,27 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
           0,
           500,
         ),
+      },
+    });
+    return;
+  }
+  if (job.kind === "instance.boot_media") {
+    // The server may have been stopped and not started again: show it as it is.
+    const row = await prisma.vpsInstance.findUnique({
+      where: { id: inst.id },
+      select: { status: true, driverRef: true, node: true },
+    });
+    if (row?.status === "RUNNING" && row.driverRef && row.node) {
+      const running = await driverFor(row.node)
+        .vmRunning(row.driverRef)
+        .catch(() => true);
+      if (!running) await setStatus({ id: inst.id, status: row.status }, "STOPPED", {}, ["RUNNING"]);
+    }
+    const mode = String((job.payload as Partial<BootMediaPayload>).mode ?? "");
+    await prisma.vpsInstance.update({
+      where: { id: inst.id },
+      data: {
+        lastError: `${mode === "RESCUE" ? "Starting rescue mode" : mode === "ISO" ? "Booting from the ISO" : "Booting from the disk"} failed: ${message}`.slice(0, 500),
       },
     });
     return;
@@ -1234,7 +1462,12 @@ export async function recoverStaleVpsJobs(
  * Hourly clean-up: old metrics, the IP quarantine, stale jobs, the anti-spoofing backfill and the
  * lifecycle policy (servers left suspended for billing, backups kept after backups were turned off).
  */
-export async function vpsJanitor(): Promise<{ reminded: number; deleted: number; backupsPurged: number }> {
+export async function vpsJanitor(): Promise<{
+  reminded: number;
+  deleted: number;
+  backupsPurged: number;
+  isosExpired: number;
+}> {
   const now = Date.now();
   await prisma.vpsInstanceMetric.deleteMany({
     where: { ts: { lt: new Date(now - 8 * 86_400_000) } },
@@ -1248,7 +1481,9 @@ export async function vpsJanitor(): Promise<{ reminded: number; deleted: number;
   await reconcileNetworkPolicy();
   const lifecycle = await enforceSuspendedServerLifecycle(new Date(now));
   const backupsPurged = await purgeBackupsTurnedOff(new Date(now));
-  return { ...lifecycle, backupsPurged };
+  // Customer ISOs are kept CUSTOMER_ISO_TTL_DAYS days.
+  const isosExpired = await expireCustomerIsos(new Date(now));
+  return { ...lifecycle, backupsPurged, isosExpired };
 }
 
 /**

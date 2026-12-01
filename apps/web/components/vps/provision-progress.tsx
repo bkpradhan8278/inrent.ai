@@ -6,12 +6,12 @@ import {
   formatClock,
   provisionProgress,
   provisionStageDetail,
-  PROVISION_STAGES,
   setupTimeoutMs,
   type VpsGuestOs,
 } from "@inrent/core";
 import type { SerializedProvision } from "@inrent/services/vps";
 import { cn } from "@/lib/utils";
+import { looksInstaller, shownStepCount, shownStepIndex, withoutFirstBoot } from "./provision-steps";
 
 /**
  * Step-by-step build progress for a Cloud VPS server (a new server or a reinstall): Queued,
@@ -54,9 +54,10 @@ function useClock(fallback: number): number {
   return tick ?? fallback;
 }
 
-function useProgress(p: SerializedProvision) {
-  const t = useClock(Date.parse(p.track.at[p.stage] ?? p.startedAt));
-  return provisionProgress(p, t);
+function useProgress(p: SerializedProvision, installer = false) {
+  const q = installer ? withoutFirstBoot(p) : p;
+  const t = useClock(Date.parse(q.track.at[q.stage] ?? q.startedAt));
+  return provisionProgress(q, t);
 }
 
 /** "Less than a minute left", "About 3 min left". */
@@ -73,18 +74,26 @@ export function ProvisionProgress({
   provision,
   os,
   justFinished = false,
+  installer = false,
   className,
 }: {
   provision: SerializedProvision;
   os: VpsGuestOs;
   justFinished?: boolean;
+  /**
+   * A blank server installed from an ISO: nothing of INRENT's runs inside it, so there is no
+   * first-boot step, and "ready" means its installer is running.
+   */
+  installer?: boolean;
   className?: string;
 }) {
-  const p = useProgress(provision);
+  const p = useProgress(provision, installer);
+  const shownSteps = installer ? p.steps.filter((s) => s.stage !== "FIRST_BOOT") : p.steps;
   const titleId = React.useId();
   const reinstall = provision.kind === "reinstall";
   const current = p.steps[p.index]!;
-  const total = PROVISION_STAGES.length;
+  const total = shownStepCount(installer);
+  const step = shownStepIndex(p.index, installer) + 1;
   const firstBoot = provision.stage === "FIRST_BOOT";
   // Whether the guest itself said its first-boot setup finished. Otherwise INRENT stopped waiting
   // (an image it cannot check, no guest agent, a timeout) and the server page's note says so.
@@ -92,11 +101,13 @@ export function ProvisionProgress({
   const confirmed = !outcome || outcome === "complete" || outcome === "errors";
 
   const title = p.done
-    ? reinstall
-      ? "Reinstall finished"
-      : confirmed
-        ? "Your server is ready"
-        : "Your server is running"
+    ? installer
+      ? "Your server started the installer"
+      : reinstall
+        ? "Reinstall finished"
+        : confirmed
+          ? "Your server is ready"
+          : "Your server is running"
     : p.failed
       ? reinstall
         ? "The reinstall failed"
@@ -121,7 +132,7 @@ export function ProvisionProgress({
 
   const valueText = p.done
     ? "Ready"
-    : `Step ${p.index + 1} of ${total}: ${current.label}${p.failed ? " (failed)" : ""}. ${status}.`;
+    : `Step ${step} of ${total}: ${current.label}${p.failed ? " (failed)" : ""}. ${status}.`;
 
   return (
     <section
@@ -175,12 +186,14 @@ export function ProvisionProgress({
         />
       </div>
 
-      {/* Mobile: the current step in words; the full list from the small breakpoint. */}
-      <p className="mt-2 text-[12.5px] text-fg-muted sm:hidden" aria-hidden>
-        Step {p.index + 1} of {total}: <span className="font-medium text-fg">{current.label}</span>
-      </p>
-      <ol className="mt-3 hidden grid-cols-6 gap-2 sm:grid" aria-label="Build steps">
-        {p.steps.map((step, i) => (
+      {/* Mobile: the current step in words while it builds; the full list from the small breakpoint. */}
+      {!p.done ? (
+        <p className="mt-2 text-[12.5px] text-fg-muted sm:hidden" aria-hidden>
+          Step {step} of {total}: <span className="font-medium text-fg">{current.label}</span>
+        </p>
+      ) : null}
+      <ol className={cn("mt-3 hidden gap-2 sm:grid", installer ? "grid-cols-5" : "grid-cols-6")} aria-label="Build steps">
+        {shownSteps.map((step, i) => (
           <li
             key={step.stage}
             aria-current={step.state === "current" || step.state === "failed" ? "step" : undefined}
@@ -228,6 +241,12 @@ export function ProvisionProgress({
                 The build stopped at <span className="font-medium text-fg">{current.label}</span>.
                 {reinstall ? " The server's old disk may already be erased." : " Billing never started for this server."}
               </>
+            ) : installer && (provision.stage === "PREPARING_DISK" || provision.stage === "CONFIGURING") ? (
+              provision.stage === "PREPARING_DISK" ? (
+                "Creating an empty disk and putting the ISO in the server's drive."
+              ) : (
+                "Setting the size, network card and firewall."
+              )
             ) : (
               provisionStageDetail(provision.stage, os, provision.kind)
             )}
@@ -245,7 +264,11 @@ export function ProvisionProgress({
         </div>
       ) : justFinished && confirmed ? (
         <p className="mt-3 text-[13px] text-fg-muted">
-          {os === "windows" ? "Connect with Remote Desktop below." : "You can log in now."}
+          {installer
+            ? "Run the installer in the Screen console."
+            : os === "windows"
+              ? "Connect with Remote Desktop below."
+              : "You can log in now."}
         </p>
       ) : null}
 
@@ -258,11 +281,22 @@ export function ProvisionProgress({
 }
 
 /** A small bar and the current step, for the server lists. */
-export function ProvisionProgressCompact({ provision, className }: { provision: SerializedProvision; className?: string }) {
-  const p = useProgress(provision);
+export function ProvisionProgressCompact({
+  provision,
+  installer,
+  className,
+}: {
+  provision: SerializedProvision;
+  /** A blank server installed from an ISO (no first-boot step). */
+  installer?: boolean;
+  className?: string;
+}) {
+  const blank = installer ?? looksInstaller(provision);
+  const p = useProgress(provision, blank);
   const current = p.steps[p.index]!;
-  const total = PROVISION_STAGES.length;
-  const text = `${p.index + 1}/${total} · ${current.label}`;
+  const total = shownStepCount(blank);
+  const step = shownStepIndex(p.index, blank) + 1;
+  const text = `${step}/${total} · ${current.label}`;
   return (
     <div className={cn("mt-1.5 w-full min-w-24 max-w-40", className)}>
       <div
@@ -271,7 +305,7 @@ export function ProvisionProgressCompact({ provision, className }: { provision: 
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={p.percent}
-        aria-valuetext={`Step ${p.index + 1} of ${total}: ${current.label}${p.failed ? " (failed)" : ""}`}
+        aria-valuetext={`Step ${step} of ${total}: ${current.label}${p.failed ? " (failed)" : ""}`}
         className="h-1 overflow-hidden rounded-full bg-surface-3"
         suppressHydrationWarning
       >

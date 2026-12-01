@@ -21,11 +21,12 @@ export type VpsImageLicenseMode = "NONE" | "EVALUATION" | "LICENSED";
 
 export type VpsGuestOs = "linux" | "windows";
 
-export function isWindowsImage(image: { family: string }): boolean {
-  return image.family.toLowerCase() === WINDOWS_FAMILY;
+/** Null/undefined: a blank server (no image, its OS installed from an ISO), treated as not Windows. */
+export function isWindowsImage(image: { family: string } | null | undefined): boolean {
+  return image?.family.toLowerCase() === WINDOWS_FAMILY;
 }
 
-export function guestOsOf(image: { family: string }): VpsGuestOs {
+export function guestOsOf(image: { family: string } | null | undefined): VpsGuestOs {
   return isWindowsImage(image) ? "windows" : "linux";
 }
 
@@ -80,9 +81,11 @@ export interface ImageShape {
  */
 export function planImageProblem(
   plan: PlanShape,
-  image: ImageShape,
+  image: ImageShape | null,
   opts: { customer?: boolean } = {},
 ): string | null {
+  // A blank server (installed from an ISO) has no image and so no minimums.
+  if (!image) return null;
   const minRam = image.minRamMb ?? 0;
   if (plan.diskGb < image.minDiskGb)
     return `${image.name} needs at least ${image.minDiskGb} GB of disk (this plan has ${plan.diskGb} GB).`;
@@ -104,7 +107,7 @@ function formatRam(mb: number): string {
  */
 export function windowsLicenseAddonCents(
   plan: PlanShape,
-  image: { family: string },
+  image: { family: string } | null,
   opts: { staffTest?: boolean } = {},
 ): number {
   if (!isWindowsImage(image) || opts.staffTest) return 0;

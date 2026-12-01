@@ -16,6 +16,7 @@ export * from "./vpsBackups";
 export * from "./vpsPlanLimits";
 export * from "./vpsWindows";
 export * from "./vpsProvision";
+export * from "./vpsIso";
 export * from "./gst";
 export * from "./openai";
 export * from "./phone";

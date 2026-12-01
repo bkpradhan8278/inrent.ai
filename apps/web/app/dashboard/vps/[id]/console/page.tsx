@@ -31,7 +31,10 @@ export default async function ConsolePage({
   };
   // Windows has no serial console: always the screen (with Ctrl+Alt+Del).
   if (isWindowsImage(row.image)) return <VncConsole key="screen" {...props} windows />;
-  // Text (serial) by default; ?view=screen opens the graphical console.
-  if (view === "screen") return <VncConsole key="screen" {...props} />;
+  // Text (serial) by default; ?view=screen opens the graphical console. A server booted from an
+  // ISO or in rescue mode, or one installed from an ISO, opens the screen unless ?view=text asks:
+  // installers and live systems rarely use the serial port.
+  const screenFirst = row.bootMode !== "DISK" || !row.imageId;
+  if (view === "screen" || (screenFirst && view !== "text")) return <VncConsole key="screen" {...props} />;
   return <SerialConsole key="text" {...props} ipv4={row.ips[0]?.address ?? null} />;
 }

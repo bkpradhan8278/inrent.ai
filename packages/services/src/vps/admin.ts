@@ -27,6 +27,7 @@ import {
   nodeCapacity,
   serializeInstance,
 } from "./instances";
+import { getCustomerIsoUrlsEnabled, listIsosAdmin } from "./iso";
 import { onVpsJobExhausted, reconcileNetworkPolicy } from "./jobs";
 import { getVpsBackupPolicy, vpsJobLane } from "./lanes";
 import { getSuspendedDeleteDays } from "./lifecycle";
@@ -100,9 +101,14 @@ export async function vpsAdminOverview(adminId: string) {
     ]);
   const backupPolicy = await getVpsBackupPolicy();
   const windows = await windowsAdminStatus();
+  const [isos, customerIsoUrls] = await Promise.all([listIsosAdmin(adminId), getCustomerIsoUrlsEnabled()]);
   const imageFamily = new Map(images.map((i) => [i.id, i]));
   return {
     simulatorAllowed: simulatorAllowed(),
+    /** The ISO library and customer ISOs, with each node's copy (iso.ts). */
+    isos,
+    /** Whether customers may add ISOs from their own URLs ("vps.customer_iso_urls"). */
+    customerIsoUrls,
     /**
      * Windows Server: whether LICENSED templates are open to customers ("vps.windows.customer_enabled")
      * and how many templates of each licence are mapped. Evaluation templates are staff-only.
@@ -304,7 +310,8 @@ async function adminJobList() {
     attempts: j.attempts,
     maxAttempts: j.maxAttempts,
     error: j.error,
-    server: j.instance?.name ?? null,
+    // ISO downloads and removals belong to no server.
+    server: j.instance?.name ?? (j.kind.startsWith("iso.") ? "ISO" : null),
     node: j.instance?.node?.name ?? null,
     createdAt: j.createdAt.toISOString(),
     runAt: j.runAt.toISOString(),
@@ -1180,7 +1187,8 @@ export async function cancelVpsJob(adminId: string, jobId: string): Promise<void
  */
 export async function adminCreateTestServer(
   adminId: string,
-  input: { name: string; region: string; image: string; plan: string },
+  /** `iso`: a blank test server installed from that library ISO (any library ISO, staff only). */
+  input: { name: string; region: string; image: string; plan: string; iso?: string },
 ) {
   await requireAdminPermission(adminId, "compute:write");
   const membership = await prisma.membership.findFirst({
@@ -1200,7 +1208,7 @@ export async function adminCreateTestServer(
     "vps.admin_test_server",
     "vps_instance",
     r.instance.id,
-    { region: input.region, plan: input.plan },
+    { region: input.region, plan: input.plan, ...(input.iso ? { iso: input.iso } : {}) },
     membership.organizationId,
   );
   return { id: r.instance.id, name: r.instance.name, rootPassword: r.rootPassword };

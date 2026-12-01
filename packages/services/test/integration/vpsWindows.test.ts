@@ -152,7 +152,7 @@ describe("Windows licence gate", () => {
     const { instance, rootPassword } = await createInstance(customer.id, org.id, order("windows-server-2022"));
     // The licence add-on is part of the price fixed at order time.
     expect(instance.priceMonthlyCents).toBe(87_900 + 120_000);
-    expect(meetsWindowsComplexity(rootPassword)).toBe(true);
+    expect(meetsWindowsComplexity(rootPassword!)).toBe(true);
     // Closing it again hides it at once.
     await setWindowsCustomerEnabled(admin.id, false);
     expect((await orderCatalog()).images.map((i) => i.slug)).not.toContain("windows-server-2022");
@@ -202,7 +202,7 @@ describe("Windows staff test servers", () => {
       specs.push(args[1] as VmSpec);
     });
     const r = await adminCreateTestServer(admin.id, order("windows-server-2022"));
-    expect(meetsWindowsComplexity(r.rootPassword)).toBe(true);
+    expect(meetsWindowsComplexity(r.rootPassword!)).toBe(true);
     expect(r.rootPassword).toHaveLength(20);
     const rules = await prisma.vpsFirewallRule.findMany({ where: { instanceId: r.id }, orderBy: { position: "asc" } });
     expect(rules.map((x) => `${x.protocol}:${x.portRange}`)).toEqual(["tcp:3389", "tcp:80", "tcp:443", "icmp:"]);
@@ -309,12 +309,12 @@ describe("Windows staff test servers", () => {
     const r = await adminCreateTestServer(admin.id, order("ubuntu-24-04", "starter", "lin-1"));
     await drain();
     const { rootPassword } = await reinstallInstance(admin.id, staffOrg.id, r.id, { image: "windows-server-2022" });
-    expect(meetsWindowsComplexity(rootPassword)).toBe(true);
+    expect(meetsWindowsComplexity(rootPassword!)).toBe(true);
     const ports = (await prisma.vpsFirewallRule.findMany({ where: { instanceId: r.id } })).map((x) => x.portRange);
     expect(ports).toEqual(expect.arrayContaining(["22", "3389"]));
     await drain();
     const inst = await prisma.vpsInstance.findUniqueOrThrow({ where: { id: r.id }, include: { image: true } });
-    expect(inst.image.slug).toBe("windows-server-2022");
+    expect(inst.image?.slug).toBe("windows-server-2022");
     expect(inst.guestSetupStartedAt).not.toBeNull();
     // SSH keys do not apply to Windows.
     await checkGuestSetup();

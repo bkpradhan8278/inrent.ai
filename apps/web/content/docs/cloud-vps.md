@@ -13,7 +13,7 @@ Cloud VPS servers are KVM virtual machines on hardware operated by INRENT. They 
 **Cloud VPS → Create server.** Choose:
 
 - **Region.** Where the server runs. A region that is full is shown but cannot be picked.
-- **Image.** The operating system to install.
+- **Image.** The operating system to install. Workspaces that have made a payment can also choose **Install from ISO** to install their own operating system on an empty disk: see [Boot from ISO and rescue mode](/docs/cloud-vps-iso).
 - **Size.** vCPUs, memory and disk, with the hourly and monthly price.
 - **Authentication.** SSH keys from your workspace (recommended). A root password is always generated as well.
 - **Hostname.** Letters a–z, digits and hyphens.
@@ -52,7 +52,7 @@ From the server page you can **start**, **shut down**, **restart** and **force o
 **Console** on the server page opens a terminal in the browser, with no SSH client needed. It works even when the network or SSH on the server is broken.
 
 - **Text** is the server's serial console. Log in as `root` with the root password.
-- **Screen** shows the server's display and takes keyboard and mouse input.
+- **Screen** shows the server's display and takes keyboard and mouse input. Use it for installers, live systems and [rescue mode](/docs/cloud-vps-iso#rescue-mode).
 
 Console sessions are short-lived and tied to your signed-in account.
 

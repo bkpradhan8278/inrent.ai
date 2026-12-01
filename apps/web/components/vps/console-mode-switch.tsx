@@ -11,7 +11,7 @@ export type ConsoleView = "text" | "screen";
 export function ConsoleModeSwitch({ id, view, textUnavailable }: { id: string; view: ConsoleView; textUnavailable?: string }) {
   const base = `/dashboard/vps/${id}/console`;
   const items = [
-    { key: "text", label: "Text", icon: TerminalSquare, href: base, title: "Serial console: a terminal, copy and paste work" },
+    { key: "text", label: "Text", icon: TerminalSquare, href: `${base}?view=text`, title: "Serial console: a terminal, copy and paste work" },
     { key: "screen", label: "Screen", icon: Monitor, href: `${base}?view=screen`, title: "Graphical console: the server's screen, keyboard and mouse" },
   ] as const;
   return (

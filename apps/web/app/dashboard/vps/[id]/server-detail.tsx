@@ -61,6 +61,7 @@ import { formatDateTime, formatRupees } from "@/lib/format";
 import { TimeAgo } from "@/components/ui/time-ago";
 import { hrefFor } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
+import { BootBanner, IsoTab, NetworkSettings } from "./iso-panels";
 import { BackupsPanel, FirewallPanel, RenameField, ResizePanel } from "./manage-panels";
 import { WindowsConnect } from "./windows-connect";
 import {
@@ -102,6 +103,7 @@ export function ServerDetail({
   resizeOptions,
   surchargePct,
   suspendedDeleteDays,
+  isoOptions,
 }: {
   initial: State;
   activity: Activity[];
@@ -115,6 +117,8 @@ export function ServerDetail({
   surchargePct: number;
   /** Days after which a server suspended for billing is deleted (0 = never). */
   suspendedDeleteDays: number;
+  /** ISOs this organization can boot, rescue mode, and whether it may use them (paid). */
+  isoOptions: React.ComponentProps<typeof IsoTab>["options"];
 }) {
   const router = useRouter();
   const { pending, run } = useAction();
@@ -131,6 +135,11 @@ export function ServerDetail({
   const s = state.server;
   const windows = s.image.os === "windows";
   const loginUser = s.image.defaultUser;
+  // Installed from an ISO by the customer: INRENT knows no login and set no password.
+  const blank = s.blank;
+  // Rescue or an ISO: the console to use is the screen, and the guest agent is not the server's own.
+  const offDisk = s.boot.mode !== "DISK";
+  const consoleHref = `/dashboard/vps/${s.id}/console${offDisk || blank ? "?view=screen" : ""}`;
   const settingUp = Boolean(s.setup);
   const building = showsProvision(s);
   // Reinstall: images that fit this server's size. A customer's server keeps its OS family (a
@@ -138,7 +147,11 @@ export function ServerDetail({
   const reinstallImages = images.filter(
     (i) => i.minDiskGb <= s.diskGb && i.minRamMb <= s.ramMb && (s.staffTest || i.os === s.image.os),
   );
-  const reinstallWindows = images.find((i) => i.slug === reinstall.image)?.os === "windows";
+  // A blank server's "custom" image is not in the list: start from the first image offered.
+  const reinstallImage = reinstallImages.some((i) => i.slug === reinstall.image)
+    ? reinstall.image
+    : (reinstallImages[0]?.slug ?? "");
+  const reinstallWindows = images.find((i) => i.slug === reinstallImage)?.os === "windows";
   const deletionAt = scheduledDeletionAt(s, suspendedDeleteDays);
   const busy =
     Boolean(s.pendingJob) ||
@@ -260,7 +273,7 @@ export function ServerDetail({
               className={cn(s.status !== "RUNNING" && "pointer-events-none opacity-50")}
             >
               <Link
-                href={`/dashboard/vps/${s.id}/console`}
+                href={consoleHref}
                 aria-disabled={s.status !== "RUNNING"}
                 tabIndex={s.status !== "RUNNING" ? -1 : undefined}
               >
@@ -356,7 +369,7 @@ export function ServerDetail({
         </div>
       ) : null}
       {building || showFinished ? (
-        <ProvisionProgress provision={s.provision!} os={s.image.os} justFinished={showFinished} className="mb-6" />
+        <ProvisionProgress provision={s.provision!} os={s.image.os} justFinished={showFinished} installer={blank} className="mb-6" />
       ) : s.status === "PROVISIONING" ? (
         // A build that started before steps were recorded.
         <div className="mb-6 flex items-center gap-2 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
@@ -381,6 +394,7 @@ export function ServerDetail({
           {s.setupNote}
         </div>
       ) : null}
+      <BootBanner server={s} canWrite={canWrite} busy={busy} />
       {windows && s.staffTest ? (
         <p role="status" className="mb-6 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
           If this server was built from the Windows Server evaluation template, it is for INRENT&apos;s internal testing only (Microsoft evaluation
@@ -389,12 +403,17 @@ export function ServerDetail({
       ) : null}
 
       <Tabs defaultValue="overview">
-        <TabsList className="mb-5">
+        {/* Five tabs do not fit a phone: the list scrolls sideways instead of squeezing them. */}
+        <TabsList className="mb-5 max-w-full overflow-x-auto [&>button]:shrink-0 [&>button]:whitespace-nowrap">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="networking">Networking</TabsTrigger>
           <TabsTrigger value="backups">Backups &amp; snapshots</TabsTrigger>
           <TabsTrigger value="resize">Resize</TabsTrigger>
+          <TabsTrigger value="iso">ISO &amp; rescue</TabsTrigger>
         </TabsList>
+        <TabsContent value="iso">
+          <IsoTab server={s} options={isoOptions} canWrite={canWrite} busy={busy} />
+        </TabsContent>
         <TabsContent value="networking">
           <div className="grid gap-6">
             <Section
@@ -545,21 +564,32 @@ export function ServerDetail({
               <Section
                 title="Connect"
                 description={
-                  windows
-                    ? `Log in with Remote Desktop as ${loginUser} with the password shown when the server was created. Lost it? Reset it in the danger zone.`
-                    : "Log in over SSH with your key or the root password. Lost the password? Reset it in the danger zone."
+                  blank
+                    ? "You installed this server's operating system yourself: log in with the user you set up in the installer. INRENT keeps no password for it."
+                    : windows
+                      ? `Log in with Remote Desktop as ${loginUser} with the password shown when the server was created. Lost it? Reset it in the danger zone.`
+                      : "Log in over SSH with your key or the root password. Lost the password? Reset it in the danger zone."
                 }
                 actions={
                   canWrite && s.status === "RUNNING" ? (
                     <Button asChild size="sm" variant="secondary">
-                      <Link href={`/dashboard/vps/${s.id}/console`}>
+                      <Link href={consoleHref}>
                         <Terminal /> Open console
                       </Link>
                     </Button>
                   ) : null
                 }
               >
-                {windows ? (
+                {blank ? (
+                  s.network ? (
+                    <div className="grid gap-2">
+                      <p className="text-[13px] text-fg-muted">The network settings for your system (INRENT networks have no DHCP):</p>
+                      <NetworkSettings network={s.network} />
+                    </div>
+                  ) : (
+                    <p className="text-sm text-fg-muted">The address appears once the server is created.</p>
+                  )
+                ) : windows ? (
                   <WindowsConnect name={s.name} address={s.ipv4} username={loginUser} settingUp={settingUp} />
                 ) : sshCmd ? (
                   <PlainCode code={sshCmd} />
@@ -690,23 +720,27 @@ export function ServerDetail({
               {canWrite ? (
                 <Section title="Danger zone" className="border-danger/25">
                   <div className="grid gap-3">
-                    <div>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={pending || busy || settingUp || s.status !== "RUNNING"}
-                        onClick={() => setConfirmReset(true)}
-                      >
-                        <KeyRound /> Reset {loginUser === "root" ? "root" : loginUser} password
-                      </Button>
-                      <p className="mt-1.5 text-[12px] text-fg-subtle">
-                        {settingUp
-                          ? "Available once Windows has finished its first-boot setup."
-                          : s.status === "RUNNING"
-                            ? `Sets a new ${loginUser} password inside the server. Files and settings stay as they are.`
-                            : `Power the server on to reset its ${loginUser} password.`}
-                      </p>
-                    </div>
+                    {blank ? null : (
+                      <div>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={pending || busy || settingUp || offDisk || s.status !== "RUNNING"}
+                          onClick={() => setConfirmReset(true)}
+                        >
+                          <KeyRound /> Reset {loginUser === "root" ? "root" : loginUser} password
+                        </Button>
+                        <p className="mt-1.5 text-[12px] text-fg-subtle">
+                          {offDisk
+                            ? "Available once the server boots from its own disk again."
+                            : settingUp
+                              ? "Available once Windows has finished its first-boot setup."
+                              : s.status === "RUNNING"
+                                ? `Sets a new ${loginUser} password inside the server. Files and settings stay as they are.`
+                                : `Power the server on to reset its ${loginUser} password.`}
+                        </p>
+                      </div>
+                    )}
                     <div>
                       <Button
                         variant="secondary"
@@ -720,6 +754,7 @@ export function ServerDetail({
                       </Button>
                       <p className="mt-1.5 text-[12px] text-fg-subtle">
                         Wipes the disk and installs a fresh image. The IP address stays.
+                        {blank ? " Use this to switch from your own installation to one of INRENT's images." : ""}
                       </p>
                     </div>
                     <div>
@@ -789,7 +824,7 @@ export function ServerDetail({
               <Label htmlFor="reinstall-image">Image</Label>
               <NativeSelect
                 id="reinstall-image"
-                value={reinstall.image}
+                value={reinstallImage}
                 onChange={(e) => setReinstall((r) => ({ ...r, image: e.target.value }))}
               >
                 {reinstallImages.map((i) => (
@@ -840,7 +875,7 @@ export function ServerDetail({
                 const r = await run(
                   () =>
                     reinstallServerAction(s.id, {
-                      image: reinstall.image,
+                      image: reinstallImage,
                       sshKeyIds: reinstallWindows ? [] : reinstall.keys,
                     }),
                   { success: "Reinstalling" },

@@ -3,8 +3,15 @@
 import { revalidatePath } from "next/cache";
 import { ServiceError } from "@inrent/services";
 import {
+  addLibraryIso,
   addVpsIpRange,
   adminCreateTestServer,
+  adminSetRescue,
+  deleteIsoAdmin,
+  retryIsoDownload,
+  setCustomerIsoUrlsEnabled,
+  updateLibraryIso,
+  type LibraryIsoInput,
   adminVpsInstanceAction,
   cancelVpsJob,
   createVpsNode,
@@ -161,8 +168,39 @@ export async function createTestServerAction(input: {
   region: string;
   image: string;
   plan: string;
+  /** A blank test server installed from this library ISO. */
+  iso?: string;
 }) {
   return run(true, (a) => adminCreateTestServer(a, input));
+}
+
+// ── ISO library and rescue mode ──────────────────────────────────────────────
+
+export async function addIsoAction(input: LibraryIsoInput) {
+  return run(true, (a) => addLibraryIso(a, input));
+}
+export async function updateIsoAction(id: string, input: { visible?: boolean; rescue?: boolean; name?: string }) {
+  return run(true, (a) => updateLibraryIso(a, id, input));
+}
+export async function retryIsoAction(id: string) {
+  return run(true, (a) => retryIsoDownload(a, id));
+}
+export async function deleteIsoAction(id: string) {
+  return run(true, async (a) => {
+    await deleteIsoAdmin(a, id);
+    return true;
+  });
+}
+/** Lets customers add ISOs from their own URLs. */
+export async function setCustomerIsoUrlsAction(enabled: boolean) {
+  return run(true, (a) => setCustomerIsoUrlsEnabled(a, enabled));
+}
+/** Boots a customer's server into rescue mode (or back): full access to its disk, so it needs a recent re-authentication. */
+export async function rescueServerAction(id: string, on: boolean) {
+  return run(true, async (a) => {
+    await requireRecentAuth();
+    return adminSetRescue(a, id, on);
+  });
 }
 /** Platform-wide ordering caps: servers before the first payment, servers per rolling 24 hours. */
 export async function setVpsCreateCapsAction(input: VpsCreateCaps) {
