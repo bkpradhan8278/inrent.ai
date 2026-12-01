@@ -580,9 +580,23 @@ export async function scheduleDailyBackups(
 
 // ── Resize ───────────────────────────────────────────────────────────────────
 
-/** Plans this server can move to: priced, active, same CPU type, and no smaller disk (disks only grow). */
+/**
+ * Why a server cannot be resized at all, or null. Staff test servers are free and are never moved
+ * onto a priced plan (resizeInstance refuses them), so the console shows this instead of plans.
+ */
+export function resizeUnavailableReason(row: { staffTest: boolean; priceMonthlyCents: number }): string | null {
+  if (row.staffTest || row.priceMonthlyCents === 0)
+    return "Staff test servers cannot be resized. Create a new test server with the size you need instead.";
+  return null;
+}
+
+/**
+ * Plans this server can move to: priced, active, same CPU type, and no smaller disk (disks only
+ * grow). None for a server that cannot be resized at all (resizeUnavailableReason).
+ */
 export async function resizeOptions(organizationId: string, id: string) {
   const row = await loadInstance(id, { organizationId });
+  if (resizeUnavailableReason(row)) return [];
   const plans = await prisma.vpsPlan.findMany({
     where: {
       active: true,
@@ -659,8 +673,8 @@ export async function resizeInstance(
     throw new ConflictError(
       "Shut the server down before resizing it. It stays off afterwards; power it on when you are ready.",
     );
-  if (row.priceMonthlyCents === 0)
-    throw new ForbiddenError("Staff test servers cannot be resized.");
+  const unavailable = resizeUnavailableReason(row);
+  if (unavailable) throw new ForbiddenError(unavailable);
   const plan = await prisma.vpsPlan.findFirst({ where: { slug: planSlug, active: true } });
   if (!plan || plan.priceMonthlyCents === null)
     throw new ValidationError("That plan is not available.");

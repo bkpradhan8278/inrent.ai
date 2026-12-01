@@ -101,6 +101,7 @@ export function ServerDetail({
   firewall,
   copies,
   resizeOptions,
+  resizeUnavailable,
   surchargePct,
   suspendedDeleteDays,
   isoOptions,
@@ -114,6 +115,8 @@ export function ServerDetail({
   firewall: React.ComponentProps<typeof FirewallPanel>["initial"];
   copies: React.ComponentProps<typeof BackupsPanel>["copies"];
   resizeOptions: React.ComponentProps<typeof ResizePanel>["options"];
+  /** Why this server cannot be resized at all (a staff test server), or null. */
+  resizeUnavailable: string | null;
   surchargePct: number;
   /** Days after which a server suspended for billing is deleted (0 = never). */
   suspendedDeleteDays: number;
@@ -469,6 +472,7 @@ export function ServerDetail({
               plan: s.plan?.name ?? null,
             }}
             options={resizeOptions}
+            unavailable={resizeUnavailable}
             stopped={s.status === "STOPPED"}
             canWrite={canWrite}
             busy={busy}

@@ -13,6 +13,7 @@ import {
   loadInstance,
   orderCatalog,
   resizeOptions,
+  resizeUnavailableReason,
   serializeInstance,
 } from "@inrent/services/vps";
 import { prisma } from "@inrent/db";
@@ -72,6 +73,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
       }}
       copies={copies.map((c) => ({ ...c, kind: c.kind as "SNAPSHOT" | "BACKUP" }))}
       resizeOptions={sizes}
+      resizeUnavailable={resizeUnavailableReason(row)}
       surchargePct={BACKUP_SURCHARGE_PCT}
       suspendedDeleteDays={deleteDays}
       isoOptions={isos}

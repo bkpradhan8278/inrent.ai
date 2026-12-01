@@ -585,6 +585,7 @@ export function ResizePanel({
   id,
   current,
   options,
+  unavailable = null,
   stopped,
   canWrite,
   busy,
@@ -598,6 +599,8 @@ export function ResizePanel({
     plan: string | null;
   };
   options: Option[];
+  /** Why the server cannot be resized at all (a staff test server): shown instead of plans. */
+  unavailable?: string | null;
   stopped: boolean;
   canWrite: boolean;
   busy: boolean;
@@ -610,7 +613,7 @@ export function ResizePanel({
       title="Resize"
       description="Move to another size. CPU and memory change; the disk grows and can never shrink. The new price applies once the resize has finished; if it fails, the server keeps its size and price."
     >
-      {!stopped ? (
+      {!stopped && !unavailable ? (
         <div className="mb-4 flex items-start gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-[13px] text-fg-muted">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber" /> Shut the server down first
           (Overview → Shut down). It stays off after resizing; power it on when ready.
@@ -620,7 +623,9 @@ export function ResizePanel({
         Now: <span className="text-fg">{current.plan ?? "Custom"}</span> · {current.vcpu} vCPU ·{" "}
         {formatRam(current.ramMb)} · {current.diskGb} GB · {formatCents(current.monthlyCents)}/mo
       </div>
-      {options.length === 0 ? (
+      {unavailable ? (
+        <EmptyState title="Resizing is not available" description={unavailable} />
+      ) : options.length === 0 ? (
         <EmptyState
           title="No other sizes available"
           description="There is no larger plan on sale for this server's CPU type right now."
@@ -682,7 +687,7 @@ export function ResizePanel({
           ))}
         </div>
       )}
-      {canWrite && options.length ? (
+      {canWrite && options.length && !unavailable ? (
         <div className="mt-4 flex items-center justify-end gap-3 border-t border-border pt-4">
           {chosen ? (
             <span className="text-[13px] text-fg-muted">

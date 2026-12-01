@@ -144,7 +144,7 @@ Production uses the same node, so the same VMIDs apply. On **admin.inrent.ai** (
 - **Console**: Windows has no text console (the template has no serial port); the console page opens the **Screen** console, with **Ctrl+Alt+Del** and **Paste text** for the password. The Text tab is greyed out with the reason, and the console gateway refuses a text-console ticket for Windows.
 - **Connect panel**: RDP address, user, a **Download .rdp file** button (no password inside), short steps for Windows (`mstsc`), macOS / iPhone / iPad / Android (Microsoft's Windows App or Remote Desktop app), and a note when the address is private (LAN-only).
 - **Reset password** works through the guest agent (`agent/set-user-password` for Administrator, i.e. `guest-set-user-password`).
-- **Resize**: the disk grows on the hypervisor; Cloudbase-Init's ExtendVolumes extends C: at the next boot (a resize happens with the server off, so at the next power-on). Staff test servers cannot be resized (like Linux ones).
+- **Resize**: the disk grows on the hypervisor; Cloudbase-Init's ExtendVolumes extends C: at the next boot (a resize happens with the server off, so at the next power-on). Staff test servers cannot be resized (like Linux ones): the server page's **Resize** tab says so instead of listing plans, and the API's `GET /v1/compute/servers/{id}/resize` lists none (`resizeUnavailableReason` in `manage.ts`).
 - **Simulator**: the dev lab maps `windows-server-2022` to the simulator node as an Evaluation template, so the same gating applies; its first boot "takes" one simulated minute and it has no screen.
 
 ### Building the template
