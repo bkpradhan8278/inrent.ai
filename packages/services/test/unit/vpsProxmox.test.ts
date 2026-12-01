@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { memPct, ProxmoxDriver, systemDiskPct } from "../../src/vps/virt/proxmox";
+import { guestMemPct, memPct, ProxmoxDriver, systemDiskPct } from "../../src/vps/virt/proxmox";
 import { DriverError, type NodeRecord, type VmSpec } from "../../src/vps/virt/types";
 
 /**
@@ -58,6 +58,13 @@ let activeTasks: { upid: string; type: string }[] = [];
 let backupStorage: Record<string, unknown> = { storage: "backups", type: "pbs" };
 /** Network byte counters the VM listing reports, per VMID. */
 const netCounters = new Map<number, { netin: number; netout: number }>();
+/**
+ * What a guest's balloon driver reports, per VMID (a VM with the balloon device whose driver has
+ * reported). Like Proxmox VE 9.2: status/current carries it, the node listing only with full=1.
+ * (Proxmox then also reports mem as total_mem - free_mem; the fake keeps mem at the host's 50% so
+ * a test sees which figure the driver used.)
+ */
+const balloonStats = new Map<number, { total_mem: number; free_mem: number }>();
 let server: http.Server;
 let base = "";
 
@@ -114,6 +121,9 @@ beforeAll(async () => {
             cpu: 0.42,
             mem: 2 * 1024 ** 3,
             maxmem: 4 * 1024 ** 3,
+            ...(call.query.get("full") === "1" && balloonStats.has(vmid)
+              ? { ballooninfo: balloonStats.get(vmid) }
+              : {}),
             disk: 0,
             maxdisk: 60 * 1024 ** 3,
             // Lifetime byte counters, as Proxmox reports them in the listing.
@@ -186,6 +196,7 @@ beforeAll(async () => {
             cpu: 0.42,
             mem: 2 * 1024 ** 3,
             maxmem: 4 * 1024 ** 3,
+            ...(balloonStats.has(id) ? { ballooninfo: balloonStats.get(id) } : {}),
             disk: 0,
             maxdisk: 60 * 1024 ** 3,
           });
@@ -291,6 +302,7 @@ beforeEach(() => {
   failTask = null;
   rejectPath = null;
   vms.clear();
+  balloonStats.clear();
   netCounters.clear();
   noAgent.clear();
   agentOff.clear();
@@ -392,7 +404,8 @@ describe("ProxmoxDriver", () => {
     const cfg = calls.find((c) => c.method === "POST" && c.path.endsWith("/config"))!.form;
     expect(cfg.get("cores")).toBe("2");
     expect(cfg.get("memory")).toBe("4096");
-    expect(cfg.get("balloon")).toBe("0");
+    // The balloon device for usage figures, never ballooning: its minimum is the whole memory.
+    expect(cfg.get("balloon")).toBe("4096");
     expect(cfg.get("cpuunits")).toBe("1024");
     // The clone's MAC is kept: a NIC without one gets a new MAC on every config write.
     expect(cfg.get("net0")).toBe("virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,firewall=1");
@@ -464,6 +477,16 @@ describe("ProxmoxDriver", () => {
     await d.startVm(ref);
     await d.stopVm(ref, true);
     expect(calls.some((c) => c.path.endsWith("/status/stop"))).toBe(true);
+  });
+
+  it("reads memory from the guest's balloon driver when it reports, else the host's view", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    // No balloon figures (a VM built before the device, or its driver not loaded yet): host view.
+    expect((await d.vmUsage(ref)).ramPct).toBe(50);
+    // Figures from a Windows Server 2022 guest on Proxmox VE 9.2 (Task Manager showed ~48% in use).
+    balloonStats.set(Number(ref), { total_mem: 2146893824, free_mem: 1125470208 });
+    expect((await d.vmUsage(ref)).ramPct).toBe(47.6);
   });
 
   it("replaces firewall rules in order and only then sets default-deny", async () => {
@@ -956,6 +979,17 @@ describe("ProxmoxDriver", () => {
     expect(config.cores).toBe("4");
   });
 
+  it("keeps the balloon minimum equal to memory on resize, also for a VM built without the device", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    // A server built before INRENT used the balloon device.
+    vms.get(Number(ref))!.config.balloon = "0";
+    await d.resizeVm(ref, { vcpu: 4, ramMb: 8192, diskGb: 60 });
+    expect(vms.get(Number(ref))!.config).toMatchObject({ memory: "8192", balloon: "8192" });
+    await d.resizeVm(ref, { vcpu: 2, ramMb: 2048, diskGb: 60 });
+    expect(vms.get(Number(ref))!.config).toMatchObject({ memory: "2048", balloon: "2048" });
+  });
+
   it("reads the usage of every VM on a node with one listing, rating traffic between passes", async () => {
     const d = new ProxmoxDriver(node());
     nextIds = [105, 106];
@@ -976,6 +1010,8 @@ describe("ProxmoxDriver", () => {
     expect(first.get(b.ref)?.state).toBe("stopped");
     expect(first.get("999")?.state).toBe("unknown");
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /nodes/pve1/qemu"]);
+    // full=1, or the listing has no balloon figures (its mem is then the host's view).
+    expect(calls[0]!.query.get("full")).toBe("1");
 
     await new Promise((r) => setTimeout(r, 50));
     netCounters.set(Number(a.ref), { netin: 1_000_000 + 125_000, netout: 2_000_000 + 250_000 });
@@ -990,6 +1026,9 @@ describe("ProxmoxDriver", () => {
     calls = [];
     await d.vmUsageAll(vmsAsked);
     expect(calls.map((c) => c.path)).toEqual(["/nodes/pve1/qemu"]);
+    // Once the guest's balloon driver reports, its own figure is used (Ubuntu 24.04 on PVE 9.2).
+    balloonStats.set(Number(a.ref), { total_mem: 2063544320, free_mem: 1669902336 });
+    expect((await d.vmUsageAll(vmsAsked)).get(a.ref)?.ramPct).toBe(19.1);
   });
 
   // ── Windows ───────────────────────────────────────────────────────────────
@@ -1018,7 +1057,8 @@ describe("ProxmoxDriver", () => {
     expect(cfg.has("serial0")).toBe(false);
     // The same NIC (MAC kept), firewall flag, memory and CPU handling as Linux.
     expect(cfg.get("net0")).toBe("virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,firewall=1");
-    expect(cfg.get("balloon")).toBe("0");
+    expect(cfg.get("memory")).toBe("4096");
+    expect(cfg.get("balloon")).toBe("4096");
     expect(cfg.get("cpuunits")).toBe("1024");
     expect(calls.find((c) => c.path.endsWith("/resize"))!.form.get("size")).toBe("60G");
   });
@@ -1130,6 +1170,23 @@ describe("ProxmoxDriver", () => {
 });
 
 describe("usage helpers", () => {
+  it("takes memory from the guest's balloon figures, falling back to the host's view", () => {
+    const maxmem = 2 * 1024 ** 3;
+    // Windows Server 2022 on PVE 9.2 with balloon = memory: the guest's figure, not QEMU's 102%.
+    expect(
+      guestMemPct({ mem: 1021423616, maxmem, ballooninfo: { total_mem: 2146893824, free_mem: 1125470208 } }),
+    ).toBeCloseTo(47.58, 2);
+    // Without the device (or before the driver reports): host memory, capped.
+    expect(guestMemPct({ mem: 2190336000, maxmem })).toBe(100);
+    expect(guestMemPct({ mem: 522993664, maxmem })).toBeCloseTo(24.35, 2);
+    // The device is there but the driver has not reported yet: only max_mem/actual, no totals.
+    expect(guestMemPct({ mem: maxmem / 2, maxmem, ballooninfo: {} })).toBe(50);
+    expect(guestMemPct({ mem: 1, maxmem, ballooninfo: { total_mem: 0, free_mem: 0 } })).toBeCloseTo(0, 5);
+    // Never outside 0–100.
+    expect(guestMemPct({ ballooninfo: { total_mem: 100, free_mem: 150 } })).toBe(0);
+    expect(guestMemPct({})).toBe(0);
+  });
+
   it("caps memory at 100% when QEMU's host memory exceeds the VM's size", () => {
     expect(memPct(2, 4)).toBe(50);
     expect(memPct(4.3, 4)).toBe(100);
