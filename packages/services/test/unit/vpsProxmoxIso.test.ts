@@ -287,7 +287,7 @@ describe("Proxmox blank servers and boot media", () => {
       ostype: "l26",
       cores: "2",
       memory: "2048",
-      balloon: "0",
+      balloon: "2048",
       cpu: "host",
       scsihw: "virtio-scsi-single",
       scsi0: "local-zfs:40,discard=on,ssd=1,iops_rd=4000,mbps_wr=200",

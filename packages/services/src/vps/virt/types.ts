@@ -137,6 +137,10 @@ export type GuestSetupState = "pending" | "complete" | "errors" | "no_agent" | "
 export interface VmUsage {
   state: "running" | "stopped" | "unknown";
   cpuPct: number;
+  /**
+   * Memory in use, 0–100. Proxmox: the guest's own figure from its balloon driver when the VM has
+   * the device (every VM built or resized since it was added), else the host's view, capped.
+   */
   ramPct: number;
   diskPct: number;
   netInKbps: number;
@@ -254,8 +258,9 @@ export interface VirtDriver {
   deleteVm(ref: string, instanceId: string): Promise<void>;
   /**
    * Changes CPU, memory and disk, and the plan's disk and network limits when `limits` is given.
-   * Disks only grow. CPU and memory apply at the next restart. Returns the size the VM has
-   * afterwards (a disk that was larger before stays larger).
+   * Disks only grow. CPU and memory apply at the next restart. Proxmox: the balloon device's
+   * minimum follows memory (no ballooning; it is there for usage figures). Returns the size the VM
+   * has afterwards (a disk that was larger before stays larger).
    */
   resizeVm(ref: string, size: VmSize, limits?: VmLimits): Promise<VmSize>;
   vmUsage(ref: string, size: VmSize): Promise<VmUsage>;

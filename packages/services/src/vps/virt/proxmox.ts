@@ -53,6 +53,26 @@ export function memPct(mem: number, maxmem: number): number {
   return maxmem > 0 ? Math.min(100, (mem / maxmem) * 100) : 0;
 }
 
+/** What the guest's balloon driver last reported, as Proxmox passes it on (bytes). */
+type BalloonInfo = { total_mem?: number; free_mem?: number };
+
+/**
+ * Memory in use as the guest sees it. INRENT gives every VM the balloon device without
+ * ballooning (balloon = memory), so the guest's driver reports its own total and free memory and
+ * Proxmox passes them on as `ballooninfo` (in status/current, and in the node listing with
+ * full=1). Windows' figure then matches Task Manager; on Linux the page cache counts as used (the
+ * driver reports MemFree, not MemAvailable), as on Proxmox's own graphs. A VM without the device
+ * (built before it, until its next stop/start) or whose driver has not reported yet has no such
+ * figures: fall back to the host's view, capped (memPct).
+ */
+export function guestMemPct(v: { mem?: number; maxmem?: number; ballooninfo?: BalloonInfo }): number {
+  const total = Number(v.ballooninfo?.total_mem ?? 0);
+  const free = v.ballooninfo?.free_mem;
+  if (total > 0 && typeof free === "number")
+    return Math.min(100, Math.max(0, ((total - free) / total) * 100));
+  return memPct(Number(v.mem ?? 0), Number(v.maxmem ?? 0));
+}
+
 /**
  * Proxmox VE driver (KVM/QEMU guests, cloud-init templates).
  *
@@ -414,7 +434,8 @@ export class ProxmoxDriver implements VirtDriver {
       ostype: spec.blank.windows ? "win11" : "l26",
       cores: spec.vcpu,
       memory: spec.ramMb,
-      balloon: 0,
+      // The balloon device without ballooning, as in configForm (real memory figures in the chart).
+      balloon: spec.ramMb,
       cpu: "host",
       cpuunits: spec.dedicated ? 4096 : 1024,
       onboot: 1,
@@ -530,7 +551,9 @@ export class ProxmoxDriver implements VirtDriver {
     return {
       cores: spec.vcpu,
       memory: spec.ramMb,
-      balloon: 0,
+      // The balloon device without ballooning: its minimum is the whole memory, so nothing is
+      // ever taken from the guest, but its driver reports the guest's real usage (guestMemPct).
+      balloon: spec.ramMb,
       // Dedicated plans get the highest scheduler weight; the scheduler never overcommits their cores.
       cpuunits: spec.dedicated ? 4096 : 1024,
       onboot: 1,
@@ -728,6 +751,9 @@ export class ProxmoxDriver implements VirtDriver {
       await this.request<string | null>("POST", `${vm}/config`, {
         cores: spec.vcpu,
         memory: spec.ramMb,
+        // Kept equal to memory (see configForm). A server built before the balloon device was
+        // used gets it here too; the device itself appears at the VM's next stop and start.
+        balloon: spec.ramMb,
         ...(before
           ? {
               ...(before.net0 && this.netLine(before.net0, limits) !== before.net0
@@ -756,6 +782,7 @@ export class ProxmoxDriver implements VirtDriver {
       cpu: number;
       mem: number;
       maxmem: number;
+      ballooninfo?: BalloonInfo;
       disk: number;
       maxdisk: number;
     }>("GET", `${this.n}/qemu/${ref}/status/current`);
@@ -779,7 +806,7 @@ export class ProxmoxDriver implements VirtDriver {
     return {
       state: "running",
       cpuPct: round(Math.min(100, cur.cpu * 100)),
-      ramPct: round(memPct(cur.mem, cur.maxmem)),
+      ramPct: round(guestMemPct(cur)),
       diskPct: round(diskPct),
       netInKbps: round(((last?.netin ?? 0) * 8) / 1000),
       netOutKbps: round(((last?.netout ?? 0) * 8) / 1000),
@@ -802,6 +829,8 @@ export class ProxmoxDriver implements VirtDriver {
     const out = new Map<string, VmUsage>();
     if (!vms.length) return out;
     // One call lists every VM on the node with its status, CPU, memory, disk and net counters.
+    // full=1 adds what each guest's balloon driver reports (ballooninfo); without it the listing's
+    // mem is the QEMU process's host memory even for a VM with the balloon device.
     const list = await this.request<
       Array<{
         vmid: number | string;
@@ -809,12 +838,13 @@ export class ProxmoxDriver implements VirtDriver {
         cpu?: number;
         mem?: number;
         maxmem?: number;
+        ballooninfo?: BalloonInfo;
         disk?: number;
         maxdisk?: number;
         netin?: number;
         netout?: number;
       }>
-    >("GET", `${this.n}/qemu`);
+    >("GET", `${this.n}/qemu?full=1`);
     const byId = new Map(list.map((v) => [String(v.vmid), v]));
     const now = Date.now();
     let diskReads = 0;
@@ -854,7 +884,7 @@ export class ProxmoxDriver implements VirtDriver {
       out.set(ref, {
         state: "running",
         cpuPct: round(Math.min(100, Number(v.cpu ?? 0) * 100)),
-        ramPct: round(memPct(Number(v.mem ?? 0), Number(v.maxmem ?? 0))),
+        ramPct: round(guestMemPct(v)),
         diskPct: round(diskPct),
         netInKbps: round(((netin - prev.netin) * 8) / 1000 / seconds),
         netOutKbps: round(((netout - prev.netout) * 8) / 1000 / seconds),
@@ -892,6 +922,31 @@ export class ProxmoxDriver implements VirtDriver {
       "Rollback",
     );
     if (start) await this.ensureRunning(ref);
+    // A rollback brings back the snapshot's configuration. If the VM is running now, Proxmox keeps
+    // this pending until its next stop and start (the device cannot be added to a running VM); a
+    // caller that starts the VM itself (start: false) gets it applied at that start.
+    await this.keepBalloon(ref);
+  }
+
+  /**
+   * Puts the balloon minimum back to the VM's memory after a restore brought back an older
+   * configuration (a backup or snapshot taken before INRENT used the device has `balloon: 0`).
+   * Only the RAM chart depends on it, so a failure is logged and never fails the restore.
+   */
+  private async keepBalloon(ref: string): Promise<void> {
+    try {
+      const cfg = await this.vmConfig(ref);
+      const memory = Number(cfg?.memory ?? 0);
+      if (!cfg || !memory || Number(cfg.balloon ?? 0) === memory) return;
+      await this.task(
+        await this.request<string | null>("POST", `${this.n}/qemu/${ref}/config`, {
+          balloon: memory,
+        }),
+        "Reconfiguring the VM",
+      );
+    } catch (err) {
+      console.warn(`Could not set the balloon minimum of Proxmox VM ${ref} to its memory:`, err);
+    }
   }
 
   /** Starts the VM if it is not running, retrying while Proxmox still holds a lock on it. */
@@ -980,6 +1035,9 @@ export class ProxmoxDriver implements VirtDriver {
       "Restore from backup",
       3_600_000,
     );
+    // The archive's configuration came back with it; the VM is off, so the device appears when
+    // the caller starts it.
+    await this.keepBalloon(ref);
   }
 
   async deleteBackup(_ref: string, backupRef: string): Promise<void> {
