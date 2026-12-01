@@ -318,7 +318,7 @@ Register each node with its own API URL (clustered or not). Placement picks the 
 
 The RAM chart shows memory in use as the guest sees it. Every VM gets the VirtIO balloon device **without ballooning**: `balloon` (the minimum) equals `memory`, so Proxmox never takes memory away from a guest; the device is there because its driver reports the guest's own total and free memory. Proxmox passes those on as `ballooninfo.total_mem` / `ballooninfo.free_mem` (and `freemem`) in `status/current`, and in the node listing only with `full=1`; INRENT shows `(total_mem − free_mem) / total_mem` (`guestMemPct` in `packages/services/src/vps/virt/proxmox.ts`). Without the device (`balloon: 0`), or before the guest's driver has reported, Proxmox's `mem` is the QEMU process's memory on the host, which counts every page the guest ever touched plus QEMU's own overhead; INRENT then falls back to that, capped at 100%. Windows touches all of its RAM at boot, so without the device a Windows server showed ~100% while Task Manager showed far less. On Linux the balloon figure counts the page cache as used (the driver reports MemFree, not MemAvailable), the same as Proxmox's own graphs.
 
-INRENT sets `balloon` = `memory` when it builds or reinstalls a server (`configForm`) and on every plan change (`resizeVm`). The Windows template has the VirtIO balloon driver and its BalloonService; the Linux cloud images have `virtio_balloon`.
+INRENT sets `balloon` = `memory` when it builds or reinstalls a server (`configForm`), on every plan change (`resizeVm`), and after a backup restore or snapshot rollback (`keepBalloon`): both bring back the archive's or snapshot's whole configuration, which is `balloon: 0` when it was taken before this change. After a restore the server is off and gets the device at the job's start; after a rollback it is running, so the setting waits as a pending change until its next stop and start (as below). A failure to write it is logged and never fails the restore. Any new code that writes `memory` must write `balloon` with the same value; `test/unit/vpsBalloonForms.test.ts` in `packages/services` checks the driver's source for it. The Windows template has the VirtIO balloon driver and its BalloonService; the Linux cloud images have `virtio_balloon`.
 
 **Measured on the dev node (Proxmox VE 9.2.2, 1 Dec 2026, 2048 MB VMs):**
 
@@ -340,6 +340,14 @@ pvesh get /nodes/$(hostname)/qemu/<vmid>/status/current --output-format json | g
 ```
 
 Never set `balloon` below `memory` (that would let Proxmox shrink the guest under host memory pressure), and do not touch `shares` (only relevant when ballooning).
+
+**Rolling back to a version without this.** Versions before the balloon change send only `cores` and `memory` on a plan change. Proxmox VE refuses a memory write below the VM's `balloon` (or its pending `balloon`) with "balloon value too large (must be smaller than assigned memory)", so under such a version every plan change that lowers RAM fails for a server built, reinstalled, resized or restored since. Prefer rolling forward. If you must deploy an older version, first run on the node, for each such server (`qm config <vmid> | grep balloon` shows a non-zero value):
+
+```bash
+qm set <vmid> --balloon 0   # on a stopped server it applies at once; on a running one it is pending
+```
+
+A pending `balloon 0` does not satisfy the check yet (Proxmox reads `pending || current`, and 0 falls through to the current value), but Proxmox applies it when the server is shut down or stopped, and INRENT only resizes a server that is off, so the next plan change works (checked on the dev node, PVE 9.2.2, 1 Dec 2026). The device then goes away and the RAM chart shows the host's view again (~100% on Windows). Reinstalls are not affected: the old version sends `balloon: 0` with `memory`.
 
 ## Abuse controls
 

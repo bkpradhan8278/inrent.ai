@@ -821,6 +821,30 @@ export class ProxmoxDriver implements VirtDriver {
       "Rollback",
     );
     await this.ensureRunning(ref);
+    // A rollback brings back the snapshot's configuration. The VM is running now, so Proxmox keeps
+    // this pending until its next stop and start (the device cannot be added to a running VM).
+    await this.keepBalloon(ref);
+  }
+
+  /**
+   * Puts the balloon minimum back to the VM's memory after a restore brought back an older
+   * configuration (a backup or snapshot taken before INRENT used the device has `balloon: 0`).
+   * Only the RAM chart depends on it, so a failure is logged and never fails the restore.
+   */
+  private async keepBalloon(ref: string): Promise<void> {
+    try {
+      const cfg = await this.vmConfig(ref);
+      const memory = Number(cfg?.memory ?? 0);
+      if (!cfg || !memory || Number(cfg.balloon ?? 0) === memory) return;
+      await this.task(
+        await this.request<string | null>("POST", `${this.n}/qemu/${ref}/config`, {
+          balloon: memory,
+        }),
+        "Reconfiguring the VM",
+      );
+    } catch (err) {
+      console.warn(`Could not set the balloon minimum of Proxmox VM ${ref} to its memory:`, err);
+    }
   }
 
   /** Starts the VM if it is not running, retrying while Proxmox still holds a lock on it. */
@@ -909,6 +933,9 @@ export class ProxmoxDriver implements VirtDriver {
       "Restore from backup",
       3_600_000,
     );
+    // The archive's configuration came back with it; the VM is off, so the device appears when
+    // the caller starts it.
+    await this.keepBalloon(ref);
   }
 
   async deleteBackup(_ref: string, backupRef: string): Promise<void> {

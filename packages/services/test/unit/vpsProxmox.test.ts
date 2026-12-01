@@ -56,6 +56,11 @@ let ruleCounts: number[] = [];
 let activeTasks: { upid: string; type: string }[] = [];
 /** The backup storage as GET /nodes/pve1/storage/backups/status describes it. */
 let backupStorage: Record<string, unknown> = { storage: "backups", type: "pbs" };
+/**
+ * Configuration keys a backup restore or snapshot rollback brings back, as Proxmox puts back the
+ * archive's or snapshot's whole configuration (null: the fake leaves the configuration alone).
+ */
+let restoredConfig: Record<string, string> | null = null;
 /** Network byte counters the VM listing reports, per VMID. */
 const netCounters = new Map<number, { netin: number; netout: number }>();
 /**
@@ -131,8 +136,11 @@ beforeAll(async () => {
             netout: netCounters.get(vmid)?.netout ?? 0,
           })),
         );
-      if (p === "/nodes/pve1/qemu" && call.method === "POST")
+      if (p === "/nodes/pve1/qemu" && call.method === "POST") {
+        const restored = vms.get(Number(call.form.get("vmid")));
+        if (restored && restoredConfig) Object.assign(restored.config, restoredConfig);
         return send(200, upid("qmrestore", call.form.get("vmid")!));
+      }
       if ((m = p.match(/^\/nodes\/pve1\/tasks\/(.+)\/status$/))) {
         const id = decodeURIComponent(m[1] ?? "");
         return send(200, {
@@ -209,8 +217,11 @@ beforeAll(async () => {
           });
         if (rest === "/snapshot" && call.method === "POST")
           return (vm.snapshots.push(call.form.get("snapname")!), send(200, upid("qmsnapshot", id)));
-        if ((m = rest.match(/^\/snapshot\/([^/]+)\/rollback$/)))
+        if ((m = rest.match(/^\/snapshot\/([^/]+)\/rollback$/))) {
+          if (restoredConfig) Object.assign(vm.config, restoredConfig);
+          if (call.form.get("start") === "1") vm.status = "running";
           return send(200, upid("qmrollback", id));
+        }
         if ((m = rest.match(/^\/snapshot\/([^/]+)$/)) && call.method === "DELETE")
           return (
             (vm.snapshots = vm.snapshots.filter((s) => s !== decodeURIComponent(m![1] ?? ""))),
@@ -314,6 +325,7 @@ beforeEach(() => {
   ruleCounts = [];
   activeTasks = [];
   backupStorage = { storage: "backups", type: "pbs" };
+  restoredConfig = null;
 });
 
 const node = (overrides: Partial<NodeRecord> = {}): NodeRecord => ({
@@ -679,6 +691,39 @@ describe("ProxmoxDriver", () => {
     const restore = calls.find((c) => c.method === "POST" && c.path === "/nodes/pve1/qemu")!;
     expect(restore.form.get("force")).toBe("1");
     expect(calls.some((c) => c.path.endsWith("/status/start"))).toBe(false);
+  });
+
+  it("puts the balloon minimum back to memory when a restore brings back an older configuration", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    // A backup taken before INRENT used the balloon device.
+    restoredConfig = { memory: "2048", balloon: "0" };
+    await d.restoreBackup(ref, "backups:backup/vzdump-qemu-105-2026_11_21.vma.zst");
+    expect(vms.get(Number(ref))!.config).toMatchObject({ memory: "2048", balloon: "2048" });
+    // Still off: the caller re-applies the firewall before starting it.
+    expect(vms.get(Number(ref))!.status).toBe("stopped");
+
+    // A snapshot rollback does the same (pending on the running VM until its next stop and start).
+    const snap = await d.createSnapshot(ref, "old");
+    restoredConfig = { memory: "4096", balloon: "0" };
+    await d.restoreSnapshot(ref, snap.ref);
+    expect(vms.get(Number(ref))!.config).toMatchObject({ memory: "4096", balloon: "4096" });
+
+    // A configuration that already has it is not written again.
+    restoredConfig = { memory: "4096", balloon: "4096" };
+    calls = [];
+    await d.restoreBackup(ref, "backups:backup/vzdump-qemu-105-2026_12_01.vma.zst");
+    expect(calls.some((c) => c.method === "POST" && c.path.endsWith("/config"))).toBe(false);
+  });
+
+  it("does not fail a restore when the balloon minimum cannot be written", async () => {
+    const d = new ProxmoxDriver(node());
+    const { ref } = await d.createVm(spec);
+    restoredConfig = { memory: "2048", balloon: "0" };
+    rejectPath = new RegExp(`/qemu/${ref}/config$`);
+    await expect(
+      d.restoreBackup(ref, "backups:backup/vzdump-qemu-105-2026_11_21.vma.zst"),
+    ).resolves.toBeUndefined();
   });
 
   it("takes, rolls back to and deletes snapshots with safe names", async () => {
