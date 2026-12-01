@@ -266,7 +266,7 @@ function IsoRow({
           <Badge variant="success" title="Attached beside every Windows ISO as a second cdrom">
             <HardDriveDownload /> Drivers ISO
           </Badge>
-        ) : canWrite && !removing && !i.rescue ? (
+        ) : canWrite && !windows && !removing && !i.rescue ? (
           <Button
             size="sm"
             variant="ghost"

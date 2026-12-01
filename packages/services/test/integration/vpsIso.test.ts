@@ -598,6 +598,10 @@ describe("Blank servers (install from ISO)", () => {
     ]);
     // The drivers ISO is attached beside the Windows ISO: it cannot be removed meanwhile.
     await expect(deleteIsoAdmin(admin.id, virtio.id)).rejects.toThrow(/drivers ISO goes with every Windows ISO/);
+    // Nor can it stop being the drivers ISO meanwhile (it could then be removed under the server),
+    // and a Windows ISO is never the drivers ISO.
+    await expect(updateLibraryIso(admin.id, virtio.id, { drivers: false })).rejects.toThrow(/drivers ISO cannot change yet/);
+    await expect(updateLibraryIso(admin.id, win.id, { drivers: true })).rejects.toThrow(/not a Windows ISO/);
 
     // Eject empties both cdrom drives; booting the Windows ISO again brings the drivers back.
     const media: BootMedia[] = [];

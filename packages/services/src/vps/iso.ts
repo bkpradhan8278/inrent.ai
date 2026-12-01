@@ -188,37 +188,46 @@ async function isoNodes(): Promise<string[]> {
 }
 
 /**
+ * Why ISOs cannot be removed now, or null: a server has one of `ids` attached (or is about to), or
+ * a download of `downloading` is still running (it would land after the delete). `drivers`: the
+ * message speaks of the drivers ISO, which sits beside the Windows ISOs `ids` names.
+ */
+async function isoInUse(ids: string[], downloading: string | null, opts: { drivers?: boolean } = {}): Promise<string | null> {
+  const attached = ids.length
+    ? await prisma.vpsInstance.findMany({ where: { isoId: { in: ids }, deletedAt: null }, select: { name: true }, take: 5 })
+    : [];
+  if (attached.length)
+    return `It is attached to ${attached.map((a) => a.name).join(", ")}${opts.drivers ? " (the drivers ISO goes with every Windows ISO)" : ""}. Eject it (or leave rescue mode) on ${attached.length === 1 ? "that server" : "those servers"} first.`;
+  const or = [
+    ...ids.flatMap((id) => [
+      { kind: "instance.boot_media", payload: { path: ["isoId"], equals: id } },
+      { kind: "instance.provision", payload: { path: ["isoId"], equals: id } },
+    ]),
+    ...(downloading ? [{ kind: "iso.download", payload: { path: ["isoId"], equals: downloading } }] : []),
+  ];
+  const pending = or.length ? await prisma.vpsJob.count({ where: { status: { in: ["QUEUED", "RUNNING"] }, OR: or } }) : 0;
+  if (pending)
+    return opts.drivers
+      ? "A server is being built or booted with a Windows ISO, which needs the drivers ISO. Try again when that has finished."
+      : "A server is booting it or it is still downloading. Try again when that has finished.";
+  return null;
+}
+
+/** The Windows ISOs' ids (the drivers ISO goes in a second cdrom beside each, not recorded on the server). */
+async function windowsIsoIds(): Promise<string[]> {
+  return (await prisma.vpsIso.findMany({ where: { family: "windows" }, select: { id: true } })).map((w) => w.id);
+}
+
+/**
  * Why an ISO cannot be removed now, or null: a server has it attached (or is about to), or a
- * download is still running (it would land after the delete).
+ * download is still running (it would land after the delete). The drivers ISO is also attached
+ * beside every Windows ISO (its own drive, not recorded on the server): removing its file would
+ * leave those servers unable to start.
  */
 async function deleteBlocker(isoId: string, opts: { drivers?: boolean } = {}): Promise<string | null> {
-  // The drivers ISO is attached beside every Windows ISO (its own drive, not recorded on the
-  // server): removing its file would leave those servers unable to start.
-  const winIds = opts.drivers
-    ? (await prisma.vpsIso.findMany({ where: { family: "windows" }, select: { id: true } })).map((w) => w.id)
-    : [];
-  const ids = [isoId, ...winIds];
-  const attached = await prisma.vpsInstance.findMany({
-    where: { isoId: { in: ids }, deletedAt: null },
-    select: { name: true },
-    take: 5,
-  });
-  if (attached.length)
-    return `It is attached to ${attached.map((a) => a.name).join(", ")}${winIds.length ? " (the drivers ISO goes with every Windows ISO)" : ""}. Eject it (or leave rescue mode) on ${attached.length === 1 ? "that server" : "those servers"} first.`;
-  const pending = await prisma.vpsJob.count({
-    where: {
-      status: { in: ["QUEUED", "RUNNING"] },
-      OR: [
-        ...ids.flatMap((id) => [
-          { kind: "instance.boot_media", payload: { path: ["isoId"], equals: id } },
-          { kind: "instance.provision", payload: { path: ["isoId"], equals: id } },
-        ]),
-        { kind: "iso.download", payload: { path: ["isoId"], equals: isoId } },
-      ],
-    },
-  });
-  if (pending) return "A server is booting it or it is still downloading. Try again when that has finished.";
-  return null;
+  const own = await isoInUse([isoId], isoId);
+  if (own || !opts.drivers) return own;
+  return isoInUse(await windowsIsoIds(), null, { drivers: true });
 }
 
 /**
@@ -373,6 +382,18 @@ export async function updateLibraryIso(
     throw new ValidationError("The rescue image must be a Linux or BSD live system, not Windows.");
   if ((input.rescue ?? iso.rescue) && (input.drivers ?? iso.drivers))
     throw new ValidationError("The rescue image and the VirtIO drivers ISO must be two different ISOs.");
+  if (input.drivers && iso.family === "windows")
+    throw new ValidationError("The VirtIO drivers ISO is virtio-win (family Other), not a Windows ISO.");
+  // Servers with a Windows ISO hold the current drivers ISO in their second cdrom, which nothing
+  // records: once it stopped being the drivers ISO it could be removed under them. So the drivers
+  // ISO changes only while no Windows ISO is attached or about to be.
+  const current = await prisma.vpsIso.findFirst({ where: { drivers: true, organizationId: null }, select: { id: true } });
+  const driversChange =
+    (input.drivers === false && iso.drivers) || (input.drivers === true && current !== null && current.id !== id);
+  if (driversChange) {
+    const blocker = await isoInUse(await windowsIsoIds(), null, { drivers: true });
+    if (blocker) throw new ConflictError(`The drivers ISO cannot change yet. ${blocker}`);
+  }
   const name = input.name === undefined ? undefined : validName(input.name);
   await prisma.$transaction(async (tx) => {
     // One rescue image: marking this one unmarks the previous.
