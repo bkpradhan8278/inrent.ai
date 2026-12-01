@@ -3,6 +3,7 @@
 Production runs as **Docker Compose on one VM**: VM 110 (`inrent-app`, Ubuntu 24.04) on the Proxmox node.
 Traffic reaches it only through Cloudflare Tunnel. Deploys go through `scripts/deploy-compose.sh`, run from a
 laptop or from the manual **Deploy (Compose)** GitHub Actions workflow. Both use SSH over the tailnet.
+Moving the server into a data centre (VM 110 keeps `192.168.1.220`): [colocation-runbook.md](colocation-runbook.md).
 
 The Kubernetes manifests and Terraform plan in `infrastructure/` are **experimental** and not used. See
 [the last section](#experimental-kubernetes-and-terraform).

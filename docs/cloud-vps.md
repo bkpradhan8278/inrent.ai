@@ -42,7 +42,8 @@ The web app never talks to a hypervisor. It records intent; the worker carries i
 - Enough RAM: memory runs out long before CPU. 256–512 GB ECC for a node you sell from.
 - Two NVMe/SSD drives in a **ZFS mirror** (never a single disk).
 - Out-of-band management (IPMI/iDRAC/iLO) reachable only from your admin network.
-- A **routed public IPv4 block** from your data centre or upstream (a /27 or larger) plus its gateway. A Cloudflare Tunnel is fine for the website but cannot give customer servers public addresses.
+- A **public IPv4 block** from your data centre or upstream (a /27 or larger) plus its gateway, usable directly on the node's uplink (on-link: each server talks to the DC's gateway itself, so the switch port must accept many MAC addresses). A block routed only to one host address needs a different bridge design. A Cloudflare Tunnel is fine for the website but cannot give customer servers public addresses.
+- Moving the existing node (and the inrent.ai VM on it) into a data centre: [colocation-runbook.md](colocation-runbook.md).
 
 ## 1. Install Proxmox VE
 
