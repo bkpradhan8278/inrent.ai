@@ -207,11 +207,15 @@ pveum user token add inrent@pve control --privsep 0
 
 `VM.GuestAgent.Unrestricted` lets INRENT set a password through the guest agent (Proxmox VE 9 has separate guest-agent privileges; on an existing role add it with `pveum role modify INRENTControl --append 1 --privs VM.GuestAgent.Unrestricted`). The token is printed once; the credential is `inrent@pve!control=<secret>`. Pin the self-signed certificate:
 
-ISOs (see [ISOs, blank servers and rescue mode](#isos-blank-servers-and-rescue-mode)) need two more privileges: `Datastore.AllocateTemplate` (download an ISO to the ISO storage and delete it) and `Sys.AccessNetwork` (Proxmox VE 8.1 and later: lets `download-url` and `query-url-metadata` reach the internet; the older alternative, `Sys.Modify` on `/`, is far broader and not needed). On an existing role:
+ISOs (see [ISOs, blank servers and rescue mode](#isos-blank-servers-and-rescue-mode)) need two more privileges: `Datastore.AllocateTemplate` (download an ISO to the ISO storage and delete it) and `Sys.AccessNetwork` (Proxmox VE 8.1 and later: lets `download-url` and `query-url-metadata` reach the internet; the older alternative, `Sys.Modify` on `/`, is far broader and not needed). Proxmox checks the first on `/storage/<iso storage>` and the second on `/nodes/<node>`, so grant them there in a role of their own rather than on `/`:
 
 ```bash
-pveum role modify INRENTControl --append 1 --privs "Datastore.AllocateTemplate Sys.AccessNetwork"
+pveum role add INRENTIso --privs "Datastore.AllocateTemplate Sys.AccessNetwork"
+pveum acl modify /storage/local --users inrent@pve --roles INRENTIso   # the node's ISO storage
+pveum acl modify /nodes/pve --users inrent@pve --roles INRENTIso       # each node's name
 ```
+
+Undo with `pveum acl delete <path> --users inrent@pve --roles INRENTIso` on both paths.
 
 Without them every ISO download fails with a 403 on the node (the job's error says so) and nothing else is affected.
 
