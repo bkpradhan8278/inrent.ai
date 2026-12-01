@@ -96,7 +96,8 @@ can always be found again (the script warns if you haven't).
    6. runs `docker compose run --rm --no-deps -T migrate`, which applies pending migrations and then the
       idempotent catalog seed (plans, flags, catalog rows; no demo data);
    7. runs `docker compose up -d --no-deps --no-build gateway worker console web`. Compose recreates only the
-      services whose image or configuration changed, and the log names them;
+      services whose image or configuration changed, and the log names them. Since every service image carries
+      the commit (`INRENT_RELEASE`), a deploy of a new commit restarts all four;
    8. waits up to **3 minutes** until, twice in a row and at least 20 seconds after the restart:
       `http://127.0.0.1:8080/ready`, `http://127.0.0.1:3000/api/health`, `http://127.0.0.1:8380/health` (console),
       `https://api.inrent.ai/ready` and `https://inrent.ai/api/health` all answer 200; every app container is

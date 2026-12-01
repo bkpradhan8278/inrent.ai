@@ -136,7 +136,7 @@ CIDS=""
 BASE_RESTARTS=""
 
 # `compose up` the long-running services of the release in $APP. Compose recreates only the ones
-# whose image or configuration changed.
+# whose image or configuration changed (every image carries INRENT_RELEASE, so a new commit changes all).
 restart_services() {
   before=$(container_ids)
   before_restarts=""
