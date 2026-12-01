@@ -553,7 +553,7 @@ describe("Blank servers (install from ISO)", () => {
     expect(held).toMatchObject({ status: "SUSPENDED", imageId: null, bootMode: "ISO", isoId: ubuntuId });
   });
 
-  it("opens RDP, not SSH, on a staff blank server installed from a Windows ISO", async () => {
+  it("installs a staff Windows blank server only with the VirtIO drivers ISO beside it, and opens RDP, not SSH", async () => {
     const { admin } = await setup();
     const win = await addLibraryIso(admin.id, {
       name: "Windows Server 2022 evaluation",
@@ -563,7 +563,32 @@ describe("Blank servers (install from ISO)", () => {
       visible: false,
     });
     await drain();
-    const t = await adminCreateTestServer(admin.id, { name: "win-byo", region: "in-test-1", image: "", plan: "starter", iso: win.id });
+    const create = (name: string) =>
+      adminCreateTestServer(admin.id, { name, region: "in-test-1", image: "", plan: "starter", iso: win.id });
+    // No drivers ISO yet: refused with what staff must do, and nothing is created.
+    await expect(create("win-byo")).rejects.toThrow(/VirtIO drivers ISO \(virtio-win\).*Admin → Cloud VPS → Images/);
+    expect(await prisma.vpsInstance.count()).toBe(0);
+    const virtio = await addLibraryIso(admin.id, {
+      name: "virtio-win 0.1.285",
+      url: "https://93.184.216.34/virtio-win-0.1.285.iso",
+      checksum: SHA,
+      family: "other",
+      visible: false,
+    });
+    await drain();
+    await expect(updateLibraryIso(admin.id, virtio.id, { drivers: true, rescue: true })).rejects.toThrow(/two different ISOs/);
+    await updateLibraryIso(admin.id, virtio.id, { drivers: true });
+
+    const specs: VmSpec[] = [];
+    vi.spyOn(SimulatorDriver.prototype, "createBlankVm").mockImplementation(async (spec) => {
+      specs.push(spec);
+      return { ref: "sim-win" };
+    });
+    const t = await create("win-byo");
+    await drain();
+    expect(specs[0]).toMatchObject({
+      blank: { windows: true, isoVolid: expect.stringMatching(/windows-server/), driversVolid: expect.stringMatching(/virtio-win/) },
+    });
     const rules = await prisma.vpsFirewallRule.findMany({ where: { instanceId: t.id }, orderBy: { position: "asc" } });
     expect(rules.map((r) => [r.protocol, r.portRange])).toEqual([
       ["tcp", "3389"],
@@ -571,6 +596,30 @@ describe("Blank servers (install from ISO)", () => {
       ["tcp", "443"],
       ["icmp", ""],
     ]);
+    // The drivers ISO is attached beside the Windows ISO: it cannot be removed meanwhile.
+    await expect(deleteIsoAdmin(admin.id, virtio.id)).rejects.toThrow(/drivers ISO goes with every Windows ISO/);
+
+    // Eject empties both cdrom drives; booting the Windows ISO again brings the drivers back.
+    const media: BootMedia[] = [];
+    vi.spyOn(SimulatorDriver.prototype, "setBootMedia").mockImplementation(async (_ref, _inst, m) => {
+      media.push(m);
+    });
+    const row = await prisma.vpsInstance.findUniqueOrThrow({ where: { id: t.id } });
+    await ejectIso(admin.id, row.organizationId, t.id);
+    await drain();
+    expect(media).toEqual([null]);
+    await bootFromIso(admin.id, row.organizationId, t.id, win.id);
+    await drain();
+    expect(media[1]).toEqual({
+      isoVolid: expect.stringMatching(/windows-server/),
+      first: "cdrom",
+      driversVolid: expect.stringMatching(/virtio-win/),
+    });
+    await ejectIso(admin.id, row.organizationId, t.id);
+    await drain();
+    // Nothing attached any more: the drivers ISO can go, and it stops being the drivers ISO.
+    await deleteIsoAdmin(admin.id, virtio.id);
+    await expect(create("win-byo-2")).rejects.toThrow(/VirtIO drivers ISO/);
   });
 });
 

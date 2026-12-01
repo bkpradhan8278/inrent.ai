@@ -179,7 +179,10 @@ export async function createTestServerAction(input: {
 export async function addIsoAction(input: LibraryIsoInput) {
   return run(true, (a) => addLibraryIso(a, input));
 }
-export async function updateIsoAction(id: string, input: { visible?: boolean; rescue?: boolean; name?: string }) {
+export async function updateIsoAction(
+  id: string,
+  input: { visible?: boolean; rescue?: boolean; drivers?: boolean; name?: string },
+) {
   return run(true, (a) => updateLibraryIso(a, id, input));
 }
 export async function retryIsoAction(id: string) {

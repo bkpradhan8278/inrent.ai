@@ -19,6 +19,7 @@ import {
   purgeBackupsTurnedOff,
 } from "./lifecycle";
 import { expireCustomerIsos, type BootMediaPayload } from "./iso";
+import { loadDriversIso } from "./isoAccess";
 import { IsoUrlError, resolveIsoUrl } from "./isoUrl";
 import { nameserversOf } from "./instances";
 import { getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
@@ -153,6 +154,23 @@ async function isoVolidOn(nodeId: string | null, isoId: string | null, what: str
   return copy.volid;
 }
 
+/**
+ * The VirtIO drivers ISO's volume on a node, for a Windows ISO (isoAccess.ts), or a non-retryable
+ * error: without it Windows' installer cannot see the disk, so the server is not built or booted.
+ */
+async function driversVolidOn(nodeId: string | null): Promise<string> {
+  const drivers = await loadDriversIso();
+  const volid = nodeId ? drivers?.ready.get(nodeId) : undefined;
+  if (!volid)
+    throw new DriverError(
+      drivers
+        ? `The VirtIO drivers ISO (${drivers.iso.name}) is not available on the machine this server runs on; a Windows installer cannot see the disk without it.`
+        : "No VirtIO drivers ISO is set up; a Windows installer cannot see the disk without it. Mark one in Admin -> Cloud VPS -> Images.",
+      false,
+    );
+  return volid;
+}
+
 async function buildSpec(inst: Loaded, rootPassword: string): Promise<VmSpec> {
   const [mapping, keys] = await Promise.all([
     inst.nodeId && inst.imageId
@@ -187,6 +205,8 @@ async function buildSpec(inst: Loaded, rootPassword: string): Promise<VmSpec> {
           blank: {
             isoVolid: await isoVolidOn(inst.nodeId, inst.isoId, inst.iso?.name ?? "The server's ISO"),
             windows: inst.iso?.family === "windows",
+            // Windows' installer loads the virtio disk and network drivers from a second cdrom.
+            ...(inst.iso?.family === "windows" ? { driversVolid: await driversVolidOn(inst.nodeId) } : {}),
           },
         }),
   };
@@ -922,10 +942,17 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     let media: BootMedia = null;
     let iso: { id: string; name: string } | null = null;
     if (p.mode !== "DISK") {
-      const row = p.isoId ? await prisma.vpsIso.findUnique({ where: { id: p.isoId }, select: { id: true, name: true } }) : null;
+      const row = p.isoId
+        ? await prisma.vpsIso.findUnique({ where: { id: p.isoId }, select: { id: true, name: true, family: true } })
+        : null;
       if (!row) throw new DriverError("The ISO no longer exists.", false);
       iso = row;
-      media = { isoVolid: await isoVolidOn(inst.nodeId, row.id, row.name), first: "cdrom" };
+      media = {
+        isoVolid: await isoVolidOn(inst.nodeId, row.id, row.name),
+        first: "cdrom",
+        // A Windows ISO gets the VirtIO drivers ISO beside it; any other ISO empties that drive.
+        ...(row.family === "windows" ? { driversVolid: await driversVolidOn(inst.nodeId) } : {}),
+      };
     }
     await driver.stopVm(inst.driverRef);
     await driver.setBootMedia(inst.driverRef, inst.id, media);

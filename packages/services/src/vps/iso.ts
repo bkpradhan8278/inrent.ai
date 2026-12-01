@@ -20,7 +20,7 @@ import { recordAudit } from "../audit";
 import { isPlatformAdminWith, requireAdminPermission, requireOrgPermission } from "../authz";
 import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
 import { ConflictError, loadInstance, type ActorMeta, type InstanceRow } from "./instances";
-import { isoFeaturesAllowed, requireIsoFeatures, usableIso } from "./isoAccess";
+import { isoFeaturesAllowed, loadDriversIso, requireIsoFeatures, usableIso, WINDOWS_DRIVERS_MISSING } from "./isoAccess";
 import { IsoUrlError, resolveIsoUrl } from "./isoUrl";
 import { VPS_JOB_PRIORITY } from "./lanes";
 import { driverFor } from "./virt";
@@ -32,7 +32,9 @@ import { driverFor } from "./virt";
  * - Library: staff add an ISO by https URL and checksum in Admin -> Cloud VPS -> Images. Every
  *   node downloads it to its ISO storage (Proxmox download-url, which verifies the checksum), as an
  *   "iso.download" VpsJob per node. "Visible to customers" offers it to paid organizations; one
- *   library ISO can be the rescue image.
+ *   library ISO can be the rescue image, and one the VirtIO drivers ISO (virtio-win), which goes in
+ *   a second cdrom drive beside any Windows ISO (blank server or boot from ISO) so the installer
+ *   sees the virtio disk. Windows ISOs (staff-only) are refused while no drivers ISO is ready.
  * - Customer ISOs: only while "vps.customer_iso_urls" is "true" (default off): https only, a size
  *   cap, CUSTOMER_ISOS_PER_ORG per organization, visible to that organization only, removed
  *   CUSTOMER_ISO_TTL_DAYS days after they were added (once no server has them attached).
@@ -189,20 +191,28 @@ async function isoNodes(): Promise<string[]> {
  * Why an ISO cannot be removed now, or null: a server has it attached (or is about to), or a
  * download is still running (it would land after the delete).
  */
-async function deleteBlocker(isoId: string): Promise<string | null> {
+async function deleteBlocker(isoId: string, opts: { drivers?: boolean } = {}): Promise<string | null> {
+  // The drivers ISO is attached beside every Windows ISO (its own drive, not recorded on the
+  // server): removing its file would leave those servers unable to start.
+  const winIds = opts.drivers
+    ? (await prisma.vpsIso.findMany({ where: { family: "windows" }, select: { id: true } })).map((w) => w.id)
+    : [];
+  const ids = [isoId, ...winIds];
   const attached = await prisma.vpsInstance.findMany({
-    where: { isoId, deletedAt: null },
+    where: { isoId: { in: ids }, deletedAt: null },
     select: { name: true },
     take: 5,
   });
   if (attached.length)
-    return `It is attached to ${attached.map((a) => a.name).join(", ")}. Eject it (or leave rescue mode) on ${attached.length === 1 ? "that server" : "those servers"} first.`;
+    return `It is attached to ${attached.map((a) => a.name).join(", ")}${winIds.length ? " (the drivers ISO goes with every Windows ISO)" : ""}. Eject it (or leave rescue mode) on ${attached.length === 1 ? "that server" : "those servers"} first.`;
   const pending = await prisma.vpsJob.count({
     where: {
       status: { in: ["QUEUED", "RUNNING"] },
       OR: [
-        { kind: "instance.boot_media", payload: { path: ["isoId"], equals: isoId } },
-        { kind: "instance.provision", payload: { path: ["isoId"], equals: isoId } },
+        ...ids.flatMap((id) => [
+          { kind: "instance.boot_media", payload: { path: ["isoId"], equals: id } },
+          { kind: "instance.provision", payload: { path: ["isoId"], equals: id } },
+        ]),
         { kind: "iso.download", payload: { path: ["isoId"], equals: isoId } },
       ],
     },
@@ -226,7 +236,7 @@ async function removeIso(isoId: string, organizationId: string | null): Promise<
     }
     await tx.vpsNodeIso.updateMany({ where: { isoId }, data: { status: "DELETING", error: null } });
     // The ISO stops being offered right away.
-    await tx.vpsIso.update({ where: { id: isoId }, data: { visible: false, rescue: false } });
+    await tx.vpsIso.update({ where: { id: isoId }, data: { visible: false, rescue: false, drivers: false } });
     await tx.vpsJob.createMany({
       data: withFile.map((c) => ({
         kind: "iso.delete",
@@ -273,6 +283,7 @@ export async function listIsosAdmin(adminId: string) {
     fileName: i.fileName,
     visible: i.visible,
     rescue: i.rescue,
+    drivers: i.drivers,
     organization: i.organization ? { id: i.organizationId!, name: i.organization.name } : null,
     expiresAt: i.expiresAt?.toISOString() ?? null,
     createdAt: i.createdAt.toISOString(),
@@ -341,11 +352,14 @@ export async function addLibraryIso(adminId: string, input: LibraryIsoInput) {
   return { id: iso.id, nodes: nodes.length };
 }
 
-/** Staff: offers a library ISO to customers, or makes it the rescue image (at most one). */
+/**
+ * Staff: offers a library ISO to customers, or makes it the rescue image or the VirtIO drivers ISO
+ * (at most one of each).
+ */
 export async function updateLibraryIso(
   adminId: string,
   id: string,
-  input: { visible?: boolean; rescue?: boolean; name?: string },
+  input: { visible?: boolean; rescue?: boolean; drivers?: boolean; name?: string },
 ) {
   await requireAdminPermission(adminId, "compute:write");
   const iso = await prisma.vpsIso.findUnique({ where: { id }, include: { nodes: true } });
@@ -357,13 +371,18 @@ export async function updateLibraryIso(
     );
   if (input.rescue && iso.family === "windows")
     throw new ValidationError("The rescue image must be a Linux or BSD live system, not Windows.");
+  if ((input.rescue ?? iso.rescue) && (input.drivers ?? iso.drivers))
+    throw new ValidationError("The rescue image and the VirtIO drivers ISO must be two different ISOs.");
   const name = input.name === undefined ? undefined : validName(input.name);
   await prisma.$transaction(async (tx) => {
     // One rescue image: marking this one unmarks the previous.
     if (input.rescue) await tx.vpsIso.updateMany({ where: { rescue: true, id: { not: id } }, data: { rescue: false } });
+    // One drivers ISO, likewise. (Servers that have the previous one attached keep it until ejected.)
+    if (input.drivers)
+      await tx.vpsIso.updateMany({ where: { drivers: true, id: { not: id } }, data: { drivers: false } });
     await tx.vpsIso.update({
       where: { id },
-      data: { visible: input.visible, rescue: input.rescue, name },
+      data: { visible: input.visible, rescue: input.rescue, drivers: input.drivers, name },
     });
     await recordAudit(
       {
@@ -374,8 +393,13 @@ export async function updateLibraryIso(
         targetId: id,
         metadata: {
           name: iso.name,
-          from: { visible: iso.visible, rescue: iso.rescue, name: iso.name },
-          to: { visible: input.visible ?? iso.visible, rescue: input.rescue ?? iso.rescue, name: name ?? iso.name },
+          from: { visible: iso.visible, rescue: iso.rescue, drivers: iso.drivers, name: iso.name },
+          to: {
+            visible: input.visible ?? iso.visible,
+            rescue: input.rescue ?? iso.rescue,
+            drivers: input.drivers ?? iso.drivers,
+            name: name ?? iso.name,
+          },
         },
       },
       tx,
@@ -427,7 +451,7 @@ export async function deleteIsoAdmin(adminId: string, id: string): Promise<void>
   await requireAdminPermission(adminId, "compute:write");
   const iso = await prisma.vpsIso.findUnique({ where: { id } });
   if (!iso) throw new NotFoundError("ISO");
-  const blocker = await deleteBlocker(id);
+  const blocker = await deleteBlocker(id, { drivers: iso.drivers });
   if (blocker) throw new ConflictError(`The ISO cannot be removed yet. ${blocker}`);
   await removeIso(id, iso.organizationId);
   await recordAudit({
@@ -790,6 +814,15 @@ export async function bootFromIso(
         ? `${iso.name} is not ready yet: it is still downloading, or its download failed.`
         : `${iso.name} is not available on the machine this server runs on.`,
     );
+  // A Windows ISO (staff only) boots with the VirtIO drivers ISO beside it, as on a blank server.
+  if (iso.family === "windows") {
+    const drivers = await loadDriversIso();
+    if (!drivers?.ready.size) throw new ConflictError(WINDOWS_DRIVERS_MISSING);
+    if (!drivers.ready.has(row.nodeId))
+      throw new ConflictError(
+        `The VirtIO drivers ISO (${drivers.iso.name}) is not ready on the machine this server runs on. Retry its download in Admin → Cloud VPS → Images.`,
+      );
+  }
   return queueBootMedia(
     row,
     { mode: "ISO", isoId: iso.id, by: "user" },

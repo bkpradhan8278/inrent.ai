@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ProxmoxDriver } from "../../src/vps/virt/proxmox";
 import { SimulatorDriver } from "../../src/vps/virt/simulator";
 import { DriverError, type NodeRecord, type VmSpec } from "../../src/vps/virt/types";
+import { blankInstallNodes, WINDOWS_DRIVERS_MISSING, type DriversIso } from "../../src/vps/isoAccess";
 
 /**
  * ISOs, blank servers and boot media in the Proxmox driver, against a small fake Proxmox VE API
@@ -373,10 +374,109 @@ describe("Proxmox blank servers and boot media", () => {
     expect(() => ProxmoxDriver.bootMediaForm("local:vm-1-cloudinit,media=cdrom", null)).toThrow(DriverError);
   });
 
-  it("gives a Windows ISO's blank VM the Windows OS type", () => {
-    const form = ProxmoxDriver.blankForm({ ...blankSpec, blank: { isoVolid: "local:iso/w.iso", windows: true } }, 140, "local-lvm", "virtio,bridge=vmbr0,firewall=1");
+  it("gives a Windows ISO's blank VM the Windows OS type and the VirtIO drivers ISO in ide1", () => {
+    const form = ProxmoxDriver.blankForm(
+      { ...blankSpec, blank: { isoVolid: "local:iso/w.iso", windows: true, driversVolid: "local:iso/virtio-win.iso" } },
+      140,
+      "local-lvm",
+      "virtio,bridge=vmbr0,firewall=1",
+    );
     expect(form.ostype).toBe("win11");
     expect(form.scsi0).toBe("local-lvm:40,discard=on,ssd=1,iops_rd=4000,mbps_wr=200");
+    expect(form.scsihw).toBe("virtio-scsi-single");
+    // The installer in ide0, the drivers it loads the virtio disk and NIC drivers from in ide1,
+    // which stays out of the boot order (virtio-win is not bootable).
+    expect(form.ide0).toBe("local:iso/w.iso,media=cdrom");
+    expect(form.ide1).toBe("local:iso/virtio-win.iso,media=cdrom");
+    expect(form.boot).toBe("order=scsi0;ide0");
+    // Still nothing of cloud-init.
+    expect(form.ide2).toBeUndefined();
+  });
+
+  it("refuses a Windows blank VM without the drivers ISO, on Proxmox and the simulator, creating nothing", async () => {
+    const win = { ...blankSpec, blank: { isoVolid: "local:iso/w.iso", windows: true } };
+    expect(() => ProxmoxDriver.blankForm(win, 140, "local-lvm", "virtio")).toThrow(/VirtIO drivers ISO/);
+    const err = await new ProxmoxDriver(node()).createBlankVm(win).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DriverError);
+    expect((err as DriverError).retryable).toBe(false);
+    expect(vms.size).toBe(0);
+    await expect(new SimulatorDriver(node()).createBlankVm(win)).rejects.toThrow(/VirtIO drivers ISO/);
+    // A Linux ISO needs none.
+    expect(ProxmoxDriver.blankForm(blankSpec, 141, "local-lvm", "virtio").ide1).toBeUndefined();
+  });
+
+  it("builds the boot-media form for the drivers drive", () => {
+    const win = { isoVolid: "local:iso/w.iso", first: "cdrom" as const, driversVolid: "local:iso/virtio-win.iso" };
+    // A Windows ISO: both drives, the drivers outside the boot order.
+    expect(ProxmoxDriver.bootMediaForm(undefined, win, undefined)).toEqual({
+      ide0: "local:iso/w.iso,media=cdrom",
+      ide1: "local:iso/virtio-win.iso,media=cdrom",
+      boot: "order=ide0;scsi0",
+    });
+    // Eject: both cdroms go.
+    expect(ProxmoxDriver.bootMediaForm("local:iso/w.iso,media=cdrom", null, "local:iso/virtio-win.iso,media=cdrom")).toEqual({
+      delete: "ide0,ide1",
+      boot: "order=scsi0",
+    });
+    // Another ISO that needs no drivers: the drivers drive is emptied.
+    expect(
+      ProxmoxDriver.bootMediaForm("local:iso/w.iso,media=cdrom", { isoVolid: "local:iso/rescue.iso", first: "cdrom" }, "local:iso/virtio-win.iso,media=cdrom"),
+    ).toEqual({ ide0: "local:iso/rescue.iso,media=cdrom", delete: "ide1", boot: "order=ide0;scsi0" });
+    // ide1 that is not INRENT's cdrom: refused when it must be filled, left alone otherwise.
+    expect(() => ProxmoxDriver.bootMediaForm(undefined, win, "local-zfs:vm-1-disk-2,size=8G")).toThrow(/ide1 is not a cdrom/);
+    expect(ProxmoxDriver.bootMediaForm(undefined, null, "local-zfs:vm-1-disk-2,size=8G")).toEqual({ boot: "order=scsi0" });
+    expect(ProxmoxDriver.bootMediaForm(undefined, null, "local-zfs:vm-1-cloudinit,media=cdrom")).toEqual({ boot: "order=scsi0" });
+  });
+
+  it("boots a Windows ISO with the drivers ISO beside it, and ejects both", async () => {
+    vms.set(150, { status: "stopped", config: { description: `inrent:${ID}`, boot: "order=scsi0", ide2: "local-zfs:vm-150-cloudinit,media=cdrom" } });
+    const d = new ProxmoxDriver(node());
+    const win = { isoVolid: "local:iso/w.iso", first: "cdrom" as const, driversVolid: "local:iso/virtio-win.iso" };
+    await d.setBootMedia("150", ID, win);
+    // The installer first, although Proxmox appends both new cdrom drives to the boot order.
+    expect(vms.get(150)!.config).toMatchObject({
+      ide0: "local:iso/w.iso,media=cdrom,size=1400768K",
+      ide1: "local:iso/virtio-win.iso,media=cdrom,size=1400768K",
+      boot: "order=ide0;scsi0",
+    });
+    const writes = calls.filter((c) => c.method === "POST").length;
+    await d.setBootMedia("150", ID, win);
+    expect(calls.filter((c) => c.method === "POST").length).toBe(writes);
+    await d.setBootMedia("150", ID, null);
+    expect(vms.get(150)!.config.ide0).toBeUndefined();
+    expect(vms.get(150)!.config.ide1).toBeUndefined();
+    expect(vms.get(150)!.config.boot).toBe("order=scsi0");
+    // The cloud-init drive is left alone throughout.
+    expect(vms.get(150)!.config.ide2).toBe("local-zfs:vm-150-cloudinit,media=cdrom");
+  });
+});
+
+describe("Blank servers from a Windows ISO need the VirtIO drivers ISO", () => {
+  const ready = new Map([
+    ["n1", "local:iso/w.iso"],
+    ["n2", "local:iso/w.iso"],
+  ]);
+  const win = { name: "Windows Server 2025", family: "windows" };
+  const drivers = (...nodes: string[]): DriversIso => ({
+    iso: { id: "d", name: "virtio-win 0.1.285" },
+    ready: new Map(nodes.map((n) => [n, "local:iso/virtio-win.iso"])),
+  });
+
+  it("refuses a Windows ISO with a clear staff message when no drivers ISO is ready", () => {
+    expect(blankInstallNodes(win, ready, null)).toEqual({ nodes: new Set(), problem: WINDOWS_DRIVERS_MISSING });
+    expect(blankInstallNodes(win, ready, drivers()).problem).toBe(WINDOWS_DRIVERS_MISSING);
+    expect(WINDOWS_DRIVERS_MISSING).toMatch(/VirtIO drivers ISO \(virtio-win\).*Admin → Cloud VPS → Images/);
+  });
+
+  it("builds it only where both ISOs are ready", () => {
+    expect(blankInstallNodes(win, ready, drivers("n2", "n3"))).toEqual({ nodes: new Set(["n2"]), problem: null });
+    expect(blankInstallNodes(win, ready, drivers("n3")).problem).toMatch(/not ready on the same machine/);
+    // No ready copy of the Windows ISO at all is the caller's "not ready yet".
+    expect(blankInstallNodes(win, new Map(), drivers("n3"))).toEqual({ nodes: new Set(), problem: null });
+  });
+
+  it("needs nothing extra for other ISOs", () => {
+    expect(blankInstallNodes({ name: "Ubuntu", family: "linux" }, ready, null)).toEqual({ nodes: new Set(["n1", "n2"]), problem: null });
   });
 });
 

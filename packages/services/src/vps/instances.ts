@@ -20,7 +20,7 @@ import { getBalance } from "../billing";
 import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
 import { emitServerEvent } from "./events";
-import { ISO_PAID_ONLY, isoFeaturesAllowed, usableIso } from "./isoAccess";
+import { blankInstallNodes, ISO_PAID_ONLY, isoFeaturesAllowed, loadDriversIso, usableIso } from "./isoAccess";
 import { busyVpsJobWhere } from "./lanes";
 import { assertCanCreateServer } from "./limits";
 import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
@@ -533,6 +533,16 @@ export async function createInstance(
   if (blank && !(await isoFeaturesAllowed(organizationId, { staff: staffTest })))
     throw new ForbiddenError(ISO_PAID_ONLY);
   const blankIso = blank ? await usableIso(input.iso!, { organizationId, staff: staffTest }) : null;
+  // Where it can be built: a Windows ISO also needs the VirtIO drivers ISO on the same node, and is
+  // refused without one (its installer would not see the disk).
+  const blankNodes = blankIso
+    ? blankInstallNodes(
+        blankIso.iso,
+        blankIso.ready,
+        blankIso.iso.family === "windows" ? await loadDriversIso() : null,
+      )
+    : null;
+  if (blankNodes?.problem) throw new ConflictError(blankNodes.problem);
   if (blank && input.sshKeyIds?.length)
     throw new ValidationError(
       "SSH keys are not added to a server you install from an ISO: set up your login in the installer.",
@@ -613,7 +623,7 @@ export async function createInstance(
           imageId: image.id,
           allowed: (license) => templateAllowed(image, license, { staffTest, windowsCustomerEnabled }),
         })
-      : await place(tx, { ...size, isoNodes: new Set(blankIso!.ready.keys()) }).catch((e: unknown) => {
+      : await place(tx, { ...size, isoNodes: blankNodes!.nodes }).catch((e: unknown) => {
           // No node in the region has the ISO ready (still downloading, or failed there).
           if (e instanceof UnavailableError && !blankIso!.ready.size)
             throw new UnavailableError(`${blankIso!.iso.name} is not ready yet. Try again in a few minutes.`);

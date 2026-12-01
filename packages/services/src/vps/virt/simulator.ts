@@ -98,8 +98,11 @@ export class SimulatorDriver implements VirtDriver {
   }
 
   async createBlankVm(spec: VmSpec): Promise<{ ref: string }> {
-    // Same refusal as the Proxmox driver for a spec that is not a blank server.
+    // Same refusals as the Proxmox driver: not a blank server, or a Windows ISO without the
+    // VirtIO drivers ISO.
     if (!spec.blank) throw new DriverError("Not a blank server.", false);
+    if (spec.blank.windows && !spec.blank.driversVolid)
+      throw new DriverError("A Windows ISO needs the VirtIO drivers ISO (virtio-win) beside it.", false);
     await delay(1500 / speed());
     return { ref: `sim-${spec.instanceId.slice(0, 8)}` };
   }

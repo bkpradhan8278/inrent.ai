@@ -53,3 +53,51 @@ export async function usableIso(
   if (iso.family === "windows" && !opts.staff) throw unknown;
   return { iso, ready: new Map(iso.nodes.map((n) => [n.nodeId, n.volid!])) };
 }
+
+// ── VirtIO drivers ISO (Windows ISOs) ────────────────────────────────────────
+
+/**
+ * Why a Windows ISO cannot be used: INRENT's servers have a virtio-scsi disk and a virtio network
+ * card, which Windows' installer only sees with the VirtIO drivers (virtio-win) loaded from a
+ * second cdrom drive. Windows ISOs are staff-only, so this speaks to staff.
+ */
+export const WINDOWS_DRIVERS_MISSING =
+  "Windows cannot be installed from an ISO yet: its installer needs the VirtIO drivers ISO (virtio-win) to see the server's disk and network card. Add virtio-win to the ISO library in Admin → Cloud VPS → Images, mark it as the drivers ISO, and try again once it is ready.";
+
+export interface DriversIso {
+  iso: { id: string; name: string };
+  /** Nodes holding a ready copy → its volume id there. */
+  ready: Map<string, string>;
+}
+
+/** The library ISO staff marked as the VirtIO drivers ISO, with its ready copies, or null. */
+export async function loadDriversIso(db: TransactionClient = prisma): Promise<DriversIso | null> {
+  const iso = await db.vpsIso.findFirst({
+    where: { drivers: true, organizationId: null },
+    select: { id: true, name: true, nodes: { where: { status: "READY", volid: { not: null } } } },
+  });
+  return iso ? { iso: { id: iso.id, name: iso.name }, ready: new Map(iso.nodes.map((n) => [n.nodeId, n.volid!])) } : null;
+}
+
+/**
+ * The nodes a blank server from this ISO can be built on, or why it cannot be built. Any ISO: the
+ * nodes with a ready copy. A Windows ISO: only those that also hold the drivers ISO, and refused
+ * outright (`problem`) without a ready drivers ISO, instead of creating a server whose installer
+ * finds no disk. Pure, so the rule can be unit-tested.
+ */
+export function blankInstallNodes(
+  iso: { name: string; family: string },
+  ready: Map<string, string>,
+  drivers: DriversIso | null,
+): { nodes: Set<string>; problem: string | null } {
+  if (iso.family !== "windows") return { nodes: new Set(ready.keys()), problem: null };
+  if (!drivers || !drivers.ready.size) return { nodes: new Set(), problem: WINDOWS_DRIVERS_MISSING };
+  const nodes = new Set([...ready.keys()].filter((n) => drivers.ready.has(n)));
+  // No ready copy of the ISO at all is the caller's "not ready yet".
+  if (ready.size && !nodes.size)
+    return {
+      nodes,
+      problem: `${iso.name} and the VirtIO drivers ISO (${drivers.iso.name}) are not ready on the same machine yet. Retry the drivers ISO's download in Admin → Cloud VPS → Images, or try again once it has finished.`,
+    };
+  return { nodes, problem: null };
+}

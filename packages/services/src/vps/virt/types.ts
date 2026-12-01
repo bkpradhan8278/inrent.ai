@@ -87,8 +87,12 @@ export interface VmSpec {
    * and puts this ISO (a volume from downloadIso) in the cdrom drive, booting the disk first so the
    * VM falls through to the installer while the disk is empty and boots the installed system once
    * there is one. The customer sets the password and the network in the installer.
+   *
+   * `driversVolid`: the VirtIO drivers ISO (virtio-win), put in a second cdrom drive. Required for
+   * a Windows ISO (`windows`): Windows' installer has no driver for the virtio-scsi disk or the
+   * virtio network card, and loads them from that drive ("Load driver").
    */
-  blank?: { isoVolid: string; windows?: boolean };
+  blank?: { isoVolid: string; windows?: boolean; driversVolid?: string };
 }
 
 /** An ISO to download onto a node's ISO storage (Proxmox: storage "local", content iso). */
@@ -119,9 +123,11 @@ export interface IsoFile {
 /**
  * What a VM's cdrom drive holds and what it boots first: `null` ejects the ISO and boots the disk.
  * "cdrom" boots the ISO before the disk (boot from ISO, rescue); "disk" boots the disk and falls
- * through to the ISO when the disk has no boot loader (a blank server).
+ * through to the ISO when the disk has no boot loader (a blank server). `driversVolid` puts the
+ * VirtIO drivers ISO in the second cdrom drive (a Windows ISO); without it, and on `null`, that
+ * drive is emptied too.
  */
-export type BootMedia = { isoVolid: string; first: "cdrom" | "disk" } | null;
+export type BootMedia = { isoVolid: string; first: "cdrom" | "disk"; driversVolid?: string } | null;
 
 /** Per-VM disk and network limits, from the server's plan. */
 export type VmLimits = VpsPlanLimits;

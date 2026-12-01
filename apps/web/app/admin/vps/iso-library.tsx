@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Disc3, LifeBuoy, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Disc3, HardDriveDownload, LifeBuoy, Plus, RefreshCw, Trash2 } from "lucide-react";
 import * as React from "react";
 import {
   CUSTOMER_ISO_MAX_BYTES,
@@ -30,7 +30,8 @@ const STATUS_TEXT = { READY: "ready", DOWNLOADING: "downloading", FAILED: "faile
 
 /**
  * Images tab: the ISO library (installers and live systems servers can boot), the rescue image,
- * customer ISOs, and the switch that lets customers add their own ISO URLs.
+ * the VirtIO drivers ISO for Windows installers, customer ISOs, and the switch that lets customers
+ * add their own ISO URLs.
  */
 export function IsoLibrary({ isos, customerIsoUrls, canWrite }: { isos: Iso[]; customerIsoUrls: boolean; canWrite: boolean }) {
   const { pending, run } = useAction();
@@ -39,6 +40,8 @@ export function IsoLibrary({ isos, customerIsoUrls, canWrite }: { isos: Iso[]; c
   const library = isos.filter((i) => !i.organization);
   const customer = isos.filter((i) => i.organization);
   const rescue = library.find((i) => i.rescue);
+  const drivers = library.find((i) => i.drivers);
+  const windowsIsos = library.some((i) => i.family === "windows");
 
   return (
     <div className="mt-6 grid gap-4" data-testid="iso-library">
@@ -50,7 +53,8 @@ export function IsoLibrary({ isos, customerIsoUrls, canWrite }: { isos: Iso[]; c
           <p className="mt-1 text-[12.5px] text-fg-muted">
             Installers and live systems servers can boot from. Each ISO is downloaded to every node&apos;s ISO storage and checked against its
             checksum. Paid organizations can boot an ISO that is visible to customers, or create a blank server from it; staff test servers can
-            use any. One ISO is the rescue image. Windows ISOs are never offered to customers.
+            use any. One ISO is the rescue image. Windows ISOs are never offered to customers; they need the VirtIO drivers ISO
+            (virtio-win), which is attached beside them as a second cdrom so the installer can see the server&apos;s disk.
           </p>
         </div>
         {canWrite ? (
@@ -65,6 +69,13 @@ export function IsoLibrary({ isos, customerIsoUrls, canWrite }: { isos: Iso[]; c
           No rescue image is set: customers cannot use rescue mode. Add a live system (for example SystemRescue) and mark it as the rescue image.
         </p>
       ) : null}
+      {windowsIsos && !drivers ? (
+        <p role="note" className="flex items-start gap-2 rounded-md border border-amber/30 bg-amber-soft px-3 py-2 text-[12.5px] text-amber">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          No VirtIO drivers ISO is set: Windows ISOs cannot be installed or booted (the installer would not see the disk). Add the stable
+          virtio-win ISO from the Fedora virtio-win project and mark it as the drivers ISO.
+        </p>
+      ) : null}
       {library.length === 0 ? (
         <EmptyState icon={Disc3} title="No ISOs yet" />
       ) : (
@@ -76,6 +87,7 @@ export function IsoLibrary({ isos, customerIsoUrls, canWrite }: { isos: Iso[]; c
                 <TH>Nodes</TH>
                 <TH>Visible to customers</TH>
                 <TH>Rescue image</TH>
+                <TH>Drivers ISO</TH>
                 {canWrite ? <TH /> : null}
               </TR>
             </THead>
@@ -241,9 +253,28 @@ function IsoRow({
           <Badge variant="success">
             <LifeBuoy /> Rescue image
           </Badge>
-        ) : canWrite && !windows && !removing ? (
+        ) : canWrite && !windows && !removing && !i.drivers ? (
           <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(() => updateIsoAction(i.id, { rescue: true }), { success: `${i.name} is the rescue image` })}>
             Make rescue image
+          </Button>
+        ) : (
+          <span className="text-[12.5px] text-fg-subtle">—</span>
+        )}
+      </TD>
+      <TD>
+        {i.drivers ? (
+          <Badge variant="success" title="Attached beside every Windows ISO as a second cdrom">
+            <HardDriveDownload /> Drivers ISO
+          </Badge>
+        ) : canWrite && !removing && !i.rescue ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={pending}
+            title="The VirtIO drivers ISO (virtio-win), attached beside Windows ISOs"
+            onClick={() => run(() => updateIsoAction(i.id, { drivers: true }), { success: `${i.name} is the drivers ISO` })}
+          >
+            Make drivers ISO
           </Button>
         ) : (
           <span className="text-[12.5px] text-fg-subtle">—</span>

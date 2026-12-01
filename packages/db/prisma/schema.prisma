@@ -1562,6 +1562,9 @@ model VpsIso {
   fileName          String        @unique
   visible           Boolean       @default(false)
   rescue            Boolean       @default(false)
+  /// The VirtIO drivers ISO (virtio-win), at most one library ISO: attached as a second cdrom beside
+  /// a Windows ISO so the Windows installer can see the virtio disk and network card.
+  drivers           Boolean       @default(false)
   organizationId    String?       @db.Uuid
   organization      Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   expiresAt         DateTime?

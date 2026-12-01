@@ -417,15 +417,36 @@ export class ProxmoxDriver implements VirtDriver {
   static readonly ISO_DRIVE = "ide0";
 
   /**
+   * The second cdrom drive: the VirtIO drivers ISO (virtio-win) beside a Windows ISO, where the
+   * Windows installer loads the virtio-scsi and network drivers from (the same drive INRENT's
+   * Windows template builder uses for it). Free on every INRENT template and on blank servers.
+   */
+  static readonly DRIVERS_DRIVE = "ide1";
+
+  /** Whether a drive line is a cdrom INRENT may change (never a cloud-init drive or a disk). */
+  private static isInrentCdrom(line: string): boolean {
+    return /(^|,)media=cdrom(,|$)/.test(line) && !/cloudinit/.test(line);
+  }
+
+  /**
    * The creation form of a blank server's VM (static so it can be tested): the same hardware as
    * INRENT's templates (host CPU, virtio-scsi-single, virtio NIC with the firewall flag, serial0
    * for the Text console, guest agent device), an empty disk of the plan's size with its limits,
    * and the ISO in the cdrom drive. The disk boots first: while it is empty the BIOS falls through
    * to the installer, and once an OS is installed the server boots it, whether or not the ISO was
    * ejected. No cloud-init drive: the customer sets the password and network in the installer.
+   *
+   * A Windows ISO also gets the VirtIO drivers ISO in the second cdrom drive (not in the boot
+   * order): Windows' installer cannot see the virtio-scsi disk without it. Refused without one,
+   * rather than creating a server whose installer finds no disk.
    */
   static blankForm(spec: VmSpec, vmid: number, storage: string, net0: string): Form {
     if (!spec.blank) throw new DriverError("Not a blank server.", false);
+    if (spec.blank.windows && !spec.blank.driversVolid)
+      throw new DriverError(
+        "A Windows ISO needs the VirtIO drivers ISO (virtio-win) beside it: Windows' installer cannot see the server's disk without it. Mark one in Admin -> Cloud VPS -> Images.",
+        false,
+      );
     const drive = ProxmoxDriver.ISO_DRIVE;
     return {
       vmid,
@@ -450,6 +471,9 @@ export class ProxmoxDriver implements VirtDriver {
       }),
       net0,
       [drive]: `${spec.blank.isoVolid},media=cdrom`,
+      ...(spec.blank.driversVolid
+        ? { [ProxmoxDriver.DRIVERS_DRIVE]: `${spec.blank.driversVolid},media=cdrom` }
+        : {}),
       boot: `order=scsi0;${drive}`,
       serial0: "socket",
       agent: "enabled=1",
@@ -458,18 +482,30 @@ export class ProxmoxDriver implements VirtDriver {
 
   /**
    * The configuration write that puts an ISO in the cdrom drive (or ejects it) and sets the boot
-   * order (static so it can be tested). `current` is the drive's line now, if any.
+   * order (static so it can be tested). `current` is the drive's line now, if any; `drivers` the
+   * second cdrom drive's (the VirtIO drivers ISO). The drivers drive is filled when `media` names a
+   * drivers ISO and emptied otherwise (eject, or an ISO that needs none); a drive there that is not
+   * a cdrom INRENT may change is refused when it must be filled and otherwise left alone.
    */
-  static bootMediaForm(current: string | undefined, media: BootMedia): Form {
+  static bootMediaForm(current: string | undefined, media: BootMedia, drivers?: string): Form {
     const drive = ProxmoxDriver.ISO_DRIVE;
-    if (current && (!/(^|,)media=cdrom(,|$)/.test(current) || /cloudinit/.test(current)))
-      throw new DriverError(
-        `The VM's ${drive} is not a cdrom drive INRENT can use (${current.split(",")[0]}); nothing was changed.`,
+    const second = ProxmoxDriver.DRIVERS_DRIVE;
+    const refuse = (d: string, line: string) =>
+      new DriverError(
+        `The VM's ${d} is not a cdrom drive INRENT can use (${line.split(",")[0]}); nothing was changed.`,
         false,
       );
-    if (!media) return { ...(current ? { delete: drive } : {}), boot: "order=scsi0" };
+    if (current && !ProxmoxDriver.isInrentCdrom(current)) throw refuse(drive, current);
+    if (media?.driversVolid && drivers && !ProxmoxDriver.isInrentCdrom(drivers)) throw refuse(second, drivers);
+    const remove = [
+      ...(!media && current ? [drive] : []),
+      ...(!media?.driversVolid && drivers && ProxmoxDriver.isInrentCdrom(drivers) ? [second] : []),
+    ];
+    if (!media) return { ...(remove.length ? { delete: remove.join(",") } : {}), boot: "order=scsi0" };
     return {
       [drive]: `${media.isoVolid},media=cdrom`,
+      ...(media.driversVolid ? { [second]: `${media.driversVolid},media=cdrom` } : {}),
+      ...(remove.length ? { delete: remove.join(",") } : {}),
       boot: media.first === "cdrom" ? `order=${drive};scsi0` : `order=scsi0;${drive}`,
     };
   }
@@ -1287,12 +1323,20 @@ export class ProxmoxDriver implements VirtDriver {
     if (!cfg) throw new DriverError(`VM ${ref} no longer exists.`, false);
     if (!String(cfg.description ?? "").includes(ProxmoxDriver.tag(instanceId)))
       throw new DriverError(`VM ${ref} belongs to another server; nothing was changed.`, false);
-    const current = cfg[ProxmoxDriver.ISO_DRIVE];
-    const { boot, ...drive } = ProxmoxDriver.bootMediaForm(current, media);
-    // Proxmox reports the drive with its size added ("…,media=cdrom,size=1400768K"): compare the volume.
-    const volume = current?.split(",")[0];
-    const driveChanged = media ? volume !== media.isoVolid : current !== undefined;
-    // Two writes, the drive first: Proxmox appends a cdrom drive it adds to the boot order as it
+    const { boot, delete: remove, ...set } = ProxmoxDriver.bootMediaForm(
+      cfg[ProxmoxDriver.ISO_DRIVE],
+      media,
+      cfg[ProxmoxDriver.DRIVERS_DRIVE],
+    );
+    // Only the drives that change. Proxmox reports a drive with its size added
+    // ("…,media=cdrom,size=1400768K"): compare the volume.
+    const volume = (line: unknown) => (typeof line === "string" ? line.split(",")[0] : undefined);
+    const drive: Form = Object.fromEntries(
+      Object.entries(set).filter(([d, line]) => volume(line) !== volume(cfg[d])),
+    );
+    if (remove) drive.delete = remove;
+    const driveChanged = Object.keys(drive).length > 0;
+    // Two writes, the drives first: Proxmox appends a cdrom drive it adds to the boot order as it
     // was before the write, overriding a `boot` sent in the same request (the server would boot
     // its disk instead of the rescue system).
     if (driveChanged)
