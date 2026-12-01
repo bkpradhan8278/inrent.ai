@@ -69,7 +69,9 @@ describe("Cloud VPS backup window", () => {
     const early = new Date("2026-11-28T19:00:00Z");
     const prev = latestBackupSlot(id, w, early);
     expect(istMinute(prev)).toBe(minute);
-    expect(early.getTime() - prev.getTime()).toBeGreaterThan(20 * 3_600_000);
+    // Yesterday's slot lies between 01:00 and 04:59 IST, so 19.5 to 23.5 hours before 00:30 IST.
+    expect(early.getTime() - prev.getTime()).toBeGreaterThanOrEqual(19.5 * 3_600_000);
+    expect(early.getTime() - prev.getTime()).toBeLessThanOrEqual(23.5 * 3_600_000);
     expect(prev.getTime()).toBeLessThanOrEqual(early.getTime());
   });
 

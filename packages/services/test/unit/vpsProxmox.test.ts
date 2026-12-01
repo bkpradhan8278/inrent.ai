@@ -1088,6 +1088,8 @@ describe("ProxmoxDriver", () => {
     expect(calls.map((c) => c.path)).toEqual(["/nodes/pve1/qemu"]);
     // Once the guest's balloon driver reports, its own figure is used (Ubuntu 24.04 on PVE 9.2).
     balloonStats.set(Number(a.ref), { total_mem: 2063544320, free_mem: 1669902336 });
+    // A pass in the same millisecond as the previous one has no rate and leaves the VM out.
+    await new Promise((r) => setTimeout(r, 20));
     expect((await d.vmUsageAll(vmsAsked)).get(a.ref)?.ramPct).toBe(19.1);
   });
 
