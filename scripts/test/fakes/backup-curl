@@ -1,0 +1,11 @@
+#!/bin/sh
+# Fake curl for scripts/test/db-backup.test.sh: records the URL it was given on stdin (-K -) in
+# $FAKE_STATE/pings, and fails when FAKE_PING_FAIL=1.
+set -u
+S=${FAKE_STATE:?FAKE_STATE is not set}
+for a in "$@"; do
+  case "$a" in http*) echo "fake curl: URL on the command line: $a" >&2; exit 2 ;; esac
+done
+sed -n 's/^url = "\(.*\)"$/\1/p' >> "$S/pings"
+[ "${FAKE_PING_FAIL:-0}" = 1 ] && exit 22
+exit 0

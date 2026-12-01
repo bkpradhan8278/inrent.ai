@@ -1,16 +1,12 @@
 # Database backups (server)
 
-`inrent-backup.sh` is installed on the application VM as `/usr/local/bin/inrent-backup` and runs
-from `/etc/cron.d/inrent-backup` every night at 02:30:
+`inrent-backup.sh` is installed on the application VM as `/usr/local/bin/inrent-backup`, the command a deploy runs
+before it changes anything (`scripts/lib/compose-remote.sh` aborts the deploy when it fails). It only runs
+`/opt/inrent/bin/backup-db.sh --pre-deploy`: dump, verify, local retention, no off-site upload.
 
-```
-30 2 * * * root /usr/local/bin/inrent-backup >> /var/log/inrent-backup.log 2>&1
-```
+The backup itself (`scripts/backup-db.sh`), the nightly systemd timer, the weekly restore drill, the off-site copy
+to Cloudflare R2 and the installer (`scripts/install-db-backup.sh`) are described in
+[docs/deployment.md, Database backups](../../docs/deployment.md#database-backups).
 
-It writes `/opt/inrent/backups/inrent-YYYYMMDD-HHMM.dump` (pg_dump custom format), keeps 14 days,
-and exits non-zero without leaving a file when the dump fails or is empty, so a deploy stops instead of
-continuing without a backup. `scripts/deploy-compose.sh` runs it before every deploy (see
-[docs/deployment.md](../../docs/deployment.md)). Copy the dumps off the host too:
-the VM, its database and the backups otherwise share one disk.
-
-Restore: `docker exec -i inrent-prod-postgres-1 pg_restore -U inrent -d inrent --clean --if-exists < file.dump`
+Before the timer existed, this file was the whole backup and ran from `/etc/cron.d/inrent-backup`. The installer
+retires that cron entry (it keeps a copy as `/opt/inrent/deploy/cron.d-inrent-backup.retired`).

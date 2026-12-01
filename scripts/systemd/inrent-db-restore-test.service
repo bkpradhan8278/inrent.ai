@@ -1,0 +1,20 @@
+# Weekly restore drill: scripts/restore-db-test.sh restores the newest dump into a throwaway database,
+# checks it, and drops it. Started by inrent-db-restore-test.timer; also safe to start by hand.
+[Unit]
+Description=INRENT database restore drill (newest dump into a throwaway database)
+Documentation=file:/opt/inrent/app/docs/deployment.md
+After=docker.service
+ConditionPathExists=/opt/inrent/bin/restore-db-test.sh
+
+[Service]
+Type=oneshot
+ExecStart=/opt/inrent/bin/restore-db-test.sh
+SyslogIdentifier=inrent-db-restore-test
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=3h
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=full

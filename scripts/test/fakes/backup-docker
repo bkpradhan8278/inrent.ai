@@ -1,0 +1,123 @@
+#!/bin/sh
+# Fake docker CLI for scripts/test/db-backup.test.sh: a postgres container ("pgfake") that answers
+# pg_dump, pg_restore and psql, and `docker run` of the rclone image backed by a directory bucket in
+# $FAKE_STATE/bucket. Logs every call to $FAKE_STATE/calls.log. Knobs:
+#   FAKE_NO_PG=1            no postgres container is running
+#   FAKE_DUMP_FAIL=1        pg_dump fails after writing a partial dump
+#   FAKE_NO_USER_TABLE=1    the dump's table of contents has no data for table "user"
+#   FAKE_READ_FAIL=1        pg_restore cannot read the whole archive
+#   FAKE_RESTORE_FAIL=1     pg_restore into the restore-test database fails
+#   FAKE_UPLOAD_FAIL=1      rclone copyto fails
+#   FAKE_SHORT_UPLOAD=1     the uploaded object reads back one byte short
+set -u
+S=${FAKE_STATE:?FAKE_STATE is not set}
+mkdir -p "$S/bucket"
+printf 'docker %s\n' "$*" >> "$S/calls.log"
+
+case "${1:-}" in
+  ps)
+    [ "${FAKE_NO_PG:-0}" = 1 ] || echo pgfake
+    exit 0
+    ;;
+  info) echo "$S/docker-root"; exit 0 ;;
+  exec)
+    shift
+    [ "${1:-}" = -i ] && shift
+    shift # container
+    tool=$1
+    shift
+    case "$tool" in
+      pg_dump)
+        printf 'PGDMP fake custom-format dump %s\n' "$(date +%s)"
+        [ "${FAKE_DUMP_FAIL:-0}" = 1 ] && exit 1
+        exit 0
+        ;;
+      pg_restore)
+        input=$(cat)
+        case "$input" in PGDMP*) ;; *) echo "pg_restore: error: input file does not appear to be a valid archive" >&2; exit 1 ;; esac
+        case " $* " in
+          *" --list "*)
+            echo ";"
+            echo "; Archive created at fake"
+            echo "1; 0 0 TABLE public Organization inrent"
+            echo "2; 0 0 TABLE DATA public Organization inrent"
+            [ "${FAKE_NO_USER_TABLE:-0}" = 1 ] || echo "3; 0 0 TABLE DATA public user inrent"
+            ;;
+          *" -d inrent_restore_test "*)
+            echo "restore $*" >> "$S/restores.log"
+            [ "${FAKE_RESTORE_FAIL:-0}" = 1 ] && exit 1
+            ;;
+          *) [ "${FAKE_READ_FAIL:-0}" = 1 ] && exit 1 ;;
+        esac
+        exit 0
+        ;;
+      psql)
+        sql=""
+        db=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -c) sql=$2; shift 2 ;;
+            -d) db=$2; shift 2 ;;
+            -U | -v) shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        printf '%s | %s\n' "$db" "$sql" >> "$S/psql.log"
+        case "$sql" in
+          *pg_database_size*) echo 1048576 ;;
+          'CREATE DATABASE inrent_restore_test') touch "$S/testdb" ;;
+          'DROP DATABASE'*) rm -f "$S/testdb" ;;
+          *'count(*)'*)
+            if [ "$db" = inrent_restore_test ]; then echo "${FAKE_RESTORED_COUNTS:-3 2 1}"; else echo "4 2 1"; fi
+            ;;
+        esac
+        exit 0
+        ;;
+    esac
+    echo "fake docker: unexpected exec $tool" >&2
+    exit 1
+    ;;
+  run)
+    shift
+    mount=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --rm) shift ;;
+        -v) mount=${2%%:/data:ro}; shift 2 ;;
+        -e) shift 2 ;;
+        rclone/*) shift; break ;;
+        *) echo "fake docker: unexpected run option $1" >&2; exit 1 ;;
+      esac
+    done
+    # Secrets must reach the container through the environment, never the command line.
+    [ -n "${RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY:-}" ] || { echo "fake docker: secret not in the environment" >&2; exit 1; }
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --config | --retries | --low-level-retries | --log-level) shift 2 ;;
+        *) break ;;
+      esac
+    done
+    cmd=$1
+    shift
+    case "$cmd" in
+      copyto)
+        [ "${FAKE_UPLOAD_FAIL:-0}" = 1 ] && exit 1
+        src=$mount/${1#/data/}
+        cp "$src" "$S/bucket/$(basename "$2")"
+        [ "${FAKE_SHORT_UPLOAD:-0}" = 1 ] && printf 'x' > "$S/bucket/$(basename "$2")"
+        ;;
+      lsf)
+        if [ "$1" = --format ]; then
+          wc -c < "$S/bucket/$(basename "$3")" | tr -d ' '
+        else
+          ls "$S/bucket"
+        fi
+        ;;
+      delete) echo "delete $*" >> "$S/offsite-deletes.log" ;;
+      *) echo "fake docker: unexpected rclone $cmd" >&2; exit 1 ;;
+    esac
+    exit 0
+    ;;
+esac
+echo "fake docker: unexpected command $*" >&2
+exit 1
