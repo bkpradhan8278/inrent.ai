@@ -1204,8 +1204,16 @@ export class ProxmoxDriver implements VirtDriver {
     }
     if (!file) {
       // The ISO storage is usually the hypervisor's root filesystem: never let a download fill it.
+      // A file reported over the cap is refused before a byte is written. Room is checked for the
+      // worst case (the cap) rather than the reported size, which the file's server may understate.
+      const reported = iso.expectedBytes ?? (await this.isoUrlSize(iso.url));
+      if (iso.maxBytes && reported && reported > iso.maxBytes)
+        throw new DriverError(
+          `The ISO is ${Math.round(reported / 1024 ** 2)} MB, more than the ${Math.round(iso.maxBytes / 1024 ** 2)} MB allowed; it was not downloaded.`,
+          false,
+        );
       const free = await this.isoStorageFree();
-      const expected = iso.expectedBytes ?? (await this.isoUrlSize(iso.url)) ?? iso.maxBytes ?? 0;
+      const expected = Math.max(reported ?? 0, iso.maxBytes ?? 0);
       const problem = free ? isoStorageProblem(free, expected) : null;
       if (problem) throw new DriverError(problem, false);
       try {

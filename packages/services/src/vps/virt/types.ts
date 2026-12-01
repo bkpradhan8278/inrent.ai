@@ -102,8 +102,9 @@ export interface IsoDownload {
   /** Refuse (and remove) a file larger than this many bytes. */
   maxBytes?: number;
   /**
-   * How large the file is expected to be (the size its server reported), checked against the free
-   * space on the ISO storage before downloading; maxBytes is assumed when it is not known.
+   * How large the file is expected to be (the size its server reported; the driver asks the
+   * hypervisor when it is not given). Over maxBytes, the download is refused before it starts. The
+   * free space on the ISO storage must hold the larger of it and maxBytes, plus the reserve.
    */
   expectedBytes?: number | null;
 }

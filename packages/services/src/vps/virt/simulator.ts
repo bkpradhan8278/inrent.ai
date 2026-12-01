@@ -225,8 +225,14 @@ export class SimulatorDriver implements VirtDriver {
     // Same checks as the Proxmox driver; nothing is downloaded.
     if (!/^[A-Za-z0-9._-]+\.iso$/.test(iso.fileName))
       throw new DriverError(`"${iso.fileName}" is not a valid ISO file name.`, false);
+    const reported = iso.expectedBytes ?? (await this.isoUrlSize(iso.url));
+    if (iso.maxBytes && reported && reported > iso.maxBytes)
+      throw new DriverError(
+        `The ISO is ${Math.round(reported / 1024 ** 2)} MB, more than the ${Math.round(iso.maxBytes / 1024 ** 2)} MB allowed; it was not downloaded.`,
+        false,
+      );
     const free = await this.isoStorageFree();
-    const problem = free ? isoStorageProblem(free, iso.expectedBytes ?? iso.maxBytes ?? 0) : null;
+    const problem = free ? isoStorageProblem(free, Math.max(reported ?? 0, iso.maxBytes ?? 0)) : null;
     if (problem) throw new DriverError(problem, false);
     await delay(3000 / speed());
     const size = SimulatorDriver.isoSize(iso.url);

@@ -22,11 +22,11 @@ import {
   updateLibraryIso,
 } from "../../src/vps/iso";
 import { claimVpsJob, runVpsJob, vpsHandlers, type VpsJobRow } from "../../src/vps/jobs";
-import { createSnapshot, resetRootPassword, restoreSnapshot } from "../../src/vps/manage";
+import { backupNow, createSnapshot, resetRootPassword, restoreSnapshot, setBackups } from "../../src/vps/manage";
 import { checkGuestSetup } from "../../src/vps/provision";
 import { IsoUrlError, resolveIsoUrl } from "../../src/vps/isoUrl";
 import type * as IsoUrlModule from "../../src/vps/isoUrl";
-import { SimulatorDriver, type BootMedia, type VmSpec } from "../../src/vps/virt";
+import { DriverError, SimulatorDriver, type BootMedia, type VmSpec } from "../../src/vps/virt";
 
 /**
  * ISOs on Cloud VPS against a real database, on the simulator driver: the library (download jobs,
@@ -139,6 +139,9 @@ async function library(adminId: string) {
 async function running(customerId: string, orgId: string, name = "web-1") {
   const { instance } = await createInstance(customerId, orgId, { name, region: "in-test-1", image: "ubuntu-24-04", plan: "starter" });
   await drain();
+  // Through its first boot (boot media changes wait for it).
+  await checkGuestSetup();
+  expect((await prisma.vpsInstance.findUniqueOrThrow({ where: { id: instance.id } })).guestSetupStartedAt).toBeNull();
   return instance.id;
 }
 
@@ -368,19 +371,73 @@ describe("Boot from ISO and rescue mode", () => {
       media.push(m);
     });
     const rollback = vi.spyOn(SimulatorDriver.prototype, "restoreSnapshot");
+    const resize = vi.spyOn(SimulatorDriver.prototype, "resizeVm");
     const start = vi.spyOn(SimulatorDriver.prototype, "startVm");
+    // The server was resized since the snapshot: the rollback brings back the old configuration.
+    await prisma.vpsInstance.update({ where: { id }, data: { vcpu: 4, ramMb: 8192, diskGb: 80 } });
     const snap = await prisma.vpsSnapshot.findFirstOrThrow({ where: { instanceId: id, kind: "SNAPSHOT" } });
     await restoreSnapshot(customer.id, org.id, id, snap.id);
     await drain();
     expect(rollback).toHaveBeenCalledWith(expect.any(String), snap.driverRef, { start: false });
     expect(media).toEqual([null]);
     expect(start).toHaveBeenCalledTimes(1);
+    // Today's size goes back on while the VM is off: after the rollback, before the start.
+    expect(resize).toHaveBeenCalledTimes(1);
+    expect(resize.mock.calls[0]![1]).toEqual({ vcpu: 4, ramMb: 8192, diskGb: 80 });
+    expect(resize.mock.invocationCallOrder[0]!).toBeGreaterThan(rollback.mock.invocationCallOrder[0]!);
+    expect(resize.mock.invocationCallOrder[0]!).toBeLessThan(start.mock.invocationCallOrder[0]!);
     const after = await prisma.vpsInstance.findUniqueOrThrow({ where: { id } });
     expect({ bootMode: after.bootMode, isoId: after.isoId, status: after.status }).toEqual({
       bootMode: "DISK",
       isoId: null,
       status: "RUNNING",
     });
+  });
+
+  it("puts back today's size after a backup restore, before the server starts", async () => {
+    const { customer, org } = await setup();
+    await paid(org.id);
+    const id = await running(customer.id, org.id);
+    await setBackups(customer.id, org.id, id, true);
+    await backupNow(customer.id, org.id, id);
+    await drain();
+    const backup = await prisma.vpsSnapshot.findFirstOrThrow({ where: { instanceId: id, kind: "BACKUP", status: "READY" } });
+    await prisma.vpsInstance.update({ where: { id }, data: { vcpu: 4, ramMb: 8192, diskGb: 80 } });
+    const restore = vi.spyOn(SimulatorDriver.prototype, "restoreBackup");
+    const resize = vi.spyOn(SimulatorDriver.prototype, "resizeVm");
+    const start = vi.spyOn(SimulatorDriver.prototype, "startVm");
+    await restoreSnapshot(customer.id, org.id, id, backup.id);
+    await drain();
+    expect(resize).toHaveBeenCalledTimes(1);
+    expect(resize.mock.calls[0]![1]).toEqual({ vcpu: 4, ramMb: 8192, diskGb: 80 });
+    expect(resize.mock.invocationCallOrder[0]!).toBeGreaterThan(restore.mock.invocationCallOrder[0]!);
+    expect(resize.mock.invocationCallOrder[0]!).toBeLessThan(start.mock.invocationCallOrder[0]!);
+    expect((await prisma.vpsInstance.findUniqueOrThrow({ where: { id } })).status).toBe("RUNNING");
+  });
+
+  it("waits for the first boot to finish before booting an ISO or rescue", async () => {
+    const { admin, customer, org } = await setup();
+    const { ubuntuId } = await library(admin.id);
+    await paid(org.id);
+    const { instance } = await createInstance(customer.id, org.id, { name: "web-1", region: "in-test-1", image: "ubuntu-24-04", plan: "starter" });
+    await drain();
+    const id = instance.id;
+    expect((await prisma.vpsInstance.findUniqueOrThrow({ where: { id } })).guestSetupStartedAt).not.toBeNull();
+    await expect(bootFromIso(customer.id, org.id, id, ubuntuId)).rejects.toThrow(/first-boot setup/);
+    await expect(enterRescue(customer.id, org.id, id)).rejects.toThrow(/first-boot setup/);
+    await expect(adminSetRescue(admin.id, id, true)).rejects.toThrow(/first-boot setup/);
+    expect(await prisma.vpsJob.count({ where: { kind: "instance.boot_media" } })).toBe(0);
+    // A row that is not booting its disk anyway: the watch does not ask that system's agent.
+    await prisma.vpsInstance.update({ where: { id }, data: { bootMode: "RESCUE" } });
+    const ask = vi.spyOn(SimulatorDriver.prototype, "guestSetupState");
+    expect(await checkGuestSetup()).toEqual({ ready: 0, timedOut: 0 });
+    expect(ask).not.toHaveBeenCalled();
+    await prisma.vpsInstance.update({ where: { id }, data: { bootMode: "DISK" } });
+    expect(await checkGuestSetup(new Date(Date.now() + 60_000))).toEqual({ ready: 1, timedOut: 0 });
+    // Ready now: rescue mode is possible.
+    await enterRescue(customer.id, org.id, id);
+    await drain();
+    expect((await prisma.vpsInstance.findUniqueOrThrow({ where: { id } })).bootMode).toBe("RESCUE");
   });
 });
 
@@ -466,6 +523,55 @@ describe("Blank servers (install from ISO)", () => {
     );
     expect(await prisma.vpsInstance.count()).toBe(0);
   });
+
+  it("keeps a blank server blank when its reinstall stops before the old VM is deleted", async () => {
+    const { admin, customer, org } = await setup();
+    const { ubuntuId } = await library(admin.id);
+    await paid(org.id);
+    const blank = async (name: string) => {
+      const r = await createInstance(customer.id, org.id, { name, region: "in-test-1", image: "", plan: "starter", iso: ubuntuId });
+      await drain();
+      return r.instance.id;
+    };
+    const a = await blank("byo-a");
+    const b = await blank("byo-b");
+    // a: the job fails for good before the wipe.
+    const del = vi.spyOn(SimulatorDriver.prototype, "deleteVm").mockRejectedValue(new DriverError("The VM is locked.", false));
+    await reinstallInstance(customer.id, org.id, a, { image: "ubuntu-24-04" });
+    expect((await prisma.vpsInstance.findUniqueOrThrow({ where: { id: a } })).imageId).not.toBeNull();
+    await drain();
+    expect(del).toHaveBeenCalled();
+    const failed = await prisma.vpsInstance.findUniqueOrThrow({ where: { id: a } });
+    expect(failed).toMatchObject({ status: "ERROR", imageId: null, bootMode: "ISO", isoId: ubuntuId });
+    expect(serializeInstance(await loadInstance(a, { organizationId: org.id })).blank).toBe(true);
+    vi.restoreAllMocks();
+    // b: the organization is suspended before the job runs, so the reinstall is dropped.
+    await reinstallInstance(customer.id, org.id, b, { image: "ubuntu-24-04" });
+    await prisma.organization.update({ where: { id: org.id }, data: { suspendedAt: new Date() } });
+    await drain();
+    const held = await prisma.vpsInstance.findUniqueOrThrow({ where: { id: b } });
+    expect(held).toMatchObject({ status: "SUSPENDED", imageId: null, bootMode: "ISO", isoId: ubuntuId });
+  });
+
+  it("opens RDP, not SSH, on a staff blank server installed from a Windows ISO", async () => {
+    const { admin } = await setup();
+    const win = await addLibraryIso(admin.id, {
+      name: "Windows Server 2022 evaluation",
+      url: "https://93.184.216.34/windows-server-2022.iso",
+      checksum: SHA,
+      family: "windows",
+      visible: false,
+    });
+    await drain();
+    const t = await adminCreateTestServer(admin.id, { name: "win-byo", region: "in-test-1", image: "", plan: "starter", iso: win.id });
+    const rules = await prisma.vpsFirewallRule.findMany({ where: { instanceId: t.id }, orderBy: { position: "asc" } });
+    expect(rules.map((r) => [r.protocol, r.portRange])).toEqual([
+      ["tcp", "3389"],
+      ["tcp", "80"],
+      ["tcp", "443"],
+      ["icmp", ""],
+    ]);
+  });
 });
 
 describe("Customer ISO links", () => {
@@ -548,5 +654,22 @@ describe("Worker", () => {
     for (const k of ["iso.download", "iso.delete", "instance.boot_media"]) expect(typeof vpsHandlers[k]).toBe("function");
     const row: VpsJobRow = { id: "x", kind: "iso.download", instanceId: null, organizationId: null, payload: {}, attempts: 1, maxAttempts: 3 };
     expect(row.instanceId).toBeNull();
+  });
+
+  it("refuses a download whose address now reports more than the cap, without downloading it", async () => {
+    const { admin, customer, org, node } = await setup();
+    await setCustomerIsoUrlsEnabled(admin.id, true);
+    await paid(org.id);
+    const iso = await addCustomerIso(customer.id, org.id, { name: "Arch", url: "https://93.184.216.34/archlinux.iso", checksum: SHA });
+    vi.mocked(resolveIsoUrl).mockImplementation(async (url: string) => ({ url, sizeBytes: 60 * 1024 ** 3 }));
+    const download = vi.spyOn(SimulatorDriver.prototype, "downloadIso");
+    await drain();
+    vi.mocked(resolveIsoUrl).mockImplementation(async (url: string) => ({ url, sizeBytes: null }));
+    expect(download).not.toHaveBeenCalled();
+    const copy = await prisma.vpsNodeIso.findUniqueOrThrow({ where: { nodeId_isoId: { nodeId: node.id, isoId: iso.id } } });
+    expect(copy.status).toBe("FAILED");
+    expect(copy.error).toMatch(/now 60 GB, more than the 8 GB allowed/);
+    // Not retried: the same address would be refused again.
+    expect(await prisma.vpsJob.findFirstOrThrow({ where: { kind: "iso.download" } })).toMatchObject({ status: "FAILED", attempts: 1 });
   });
 });

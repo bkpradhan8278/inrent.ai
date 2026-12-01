@@ -160,7 +160,9 @@ export function IsoTab({
   const isoOffered = options.isos.some((i) => i.status === "READY") || options.customerUrls;
   const paidOnly = <PaidOnly iso={isoOffered} rescue={options.rescueAvailable} />;
   const chosen = bootable.find((i) => i.id === isoId);
-  const off = !canWrite || locked || !usable || busy || pending;
+  // The restart would interrupt the first-boot setup (the server refuses it until the build is ready).
+  const settingUp = Boolean(s.setup);
+  const off = !canWrite || locked || !usable || busy || pending || settingUp;
 
   return (
     <div className="grid gap-6">
@@ -201,6 +203,8 @@ export function IsoTab({
             </Button>
             {s.boot.mode !== "DISK" ? (
               <FieldHint>{s.boot.mode === "RESCUE" ? "Exit rescue mode first." : "An ISO is already attached: eject it first."}</FieldHint>
+            ) : settingUp ? (
+              <FieldHint>Available once the server has finished its first-boot setup.</FieldHint>
             ) : null}
           </div>
         </div>
@@ -229,6 +233,8 @@ export function IsoTab({
               <FieldHint>Rescue mode is not available on the machine this server runs on right now.</FieldHint>
             ) : s.boot.mode === "RESCUE" ? (
               <FieldHint>The server is in rescue mode now.</FieldHint>
+            ) : settingUp ? (
+              <FieldHint>Available once the server has finished its first-boot setup.</FieldHint>
             ) : null}
           </div>
         </div>

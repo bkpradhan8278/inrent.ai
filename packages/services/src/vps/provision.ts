@@ -357,7 +357,11 @@ export async function checkGuestSetup(now = new Date()): Promise<{ ready: number
       if (!expired && last !== undefined && now.getTime() - last < setupCheckIntervalMs(age)) continue;
       let state: GuestSetupState | null = null;
       try {
-        state = await driverFor(inst.node).guestSetupState(inst.driverRef, started, os);
+        // Booted from an ISO or in rescue mode (iso.ts refuses both during the first boot; this
+        // covers a row that got there anyway): the agent that would answer is not the server's own
+        // system, so only the OS's timeout ends the watch.
+        if (inst.bootMode === "DISK")
+          state = await driverFor(inst.node).guestSetupState(inst.driverRef, started, os);
       } catch {
         state = null; // The hypervisor did not answer: ask again next time.
       }

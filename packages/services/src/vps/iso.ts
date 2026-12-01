@@ -725,6 +725,10 @@ function assertBootable(row: InstanceRow) {
     throw new ConflictError("This server is suspended. It cannot boot from an ISO until it runs again.");
   if (!["RUNNING", "STOPPED"].includes(row.status) || !row.driverRef)
     throw new ConflictError(`This is not possible while the server is ${row.status.toLowerCase()}.`);
+  // The restart would interrupt cloud-init (or Windows' first-boot setup, which can leave it
+  // unbootable), and the first-boot watch would then be asking the ISO's system.
+  if (row.guestSetupStartedAt)
+    throw new ConflictError("The server is still finishing its first-boot setup. Try again once it shows as ready.");
 }
 
 async function queueBootMedia(

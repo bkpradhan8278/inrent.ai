@@ -244,12 +244,35 @@ describe("Proxmox ISOs", () => {
     expect((err as DriverError).retryable).toBe(false);
     expect((err as DriverError).message).toMatch(/must keep free/);
     expect(calls.some((c) => c.path.endsWith("/download-url"))).toBe(false);
-    // Without a known size, the size the hypervisor reports is used (1.5 GB here: it fits).
+    // A small reported size (1.5 GB here) does not shrink what must fit: the file's server may
+    // understate it, so room for the cap is required.
     storageStatus = { avail: 47 * 1024 ** 3, total: 300 * 1024 ** 3 };
+    await expect(d.downloadIso({ url: "https://example.org/a.iso", fileName: FILE, maxBytes: 8 * 1024 ** 3 })).rejects.toThrow(
+      /up to 8 GB/,
+    );
+    storageStatus = { avail: 53 * 1024 ** 3, total: 300 * 1024 ** 3 };
     await expect(d.downloadIso({ url: "https://example.org/a.iso", fileName: FILE, maxBytes: 8 * 1024 ** 3 })).resolves.toMatchObject({
       volid: `local:iso/${FILE}`,
     });
     expect(await d.isoStorageFree()).toEqual(storageStatus);
+  });
+
+  it("refuses a reported size over the cap before downloading anything", async () => {
+    const d = new ProxmoxDriver(node());
+    // The size the job was given (the customer's address, followed again just now)...
+    const err = await d
+      .downloadIso({ url: "https://example.org/a.iso", fileName: FILE, maxBytes: 8 * 1024 ** 3, expectedBytes: 9 * 1024 ** 3 })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DriverError);
+    expect((err as DriverError).retryable).toBe(false);
+    expect((err as DriverError).message).toMatch(/more than the 8192 MB allowed; it was not downloaded/);
+    // ...or, without one, the size the hypervisor reports.
+    metadataSize = 9 * 1024 ** 3;
+    await expect(d.downloadIso({ url: "https://example.org/a.iso", fileName: FILE, maxBytes: 8 * 1024 ** 3 })).rejects.toThrow(
+      /not downloaded/,
+    );
+    expect(calls.some((c) => c.path.endsWith("/download-url"))).toBe(false);
+    expect(isoFiles.size).toBe(0);
   });
 
   it("refuses a file name Proxmox would not accept, without calling it", async () => {

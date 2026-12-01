@@ -653,7 +653,11 @@ export async function createInstance(
         staffTest,
         sshKeys: { create: keys.map((k) => ({ sshKeyId: k.id })) },
         firewall: {
-          create: defaultFirewallRules(os).map(([protocol, portRange, note], position) => ({
+          // A blank server gets the remote access port of the OS its installer is for (RDP for a
+          // Windows ISO, which only staff can use).
+          create: defaultFirewallRules(
+            image ? os : blankIso?.iso.family === "windows" ? "windows" : "linux",
+          ).map(([protocol, portRange, note], position) => ({
             protocol,
             portRange,
             note,
@@ -831,11 +835,12 @@ export async function reinstallInstance(
   if (keys.length !== keyIds.length)
     throw new ValidationError("One of the selected SSH keys does not belong to this organization.");
   const rootPassword = passwordFor(image);
-  // Moving between Linux and Windows: make sure the new OS's remote access port is open (the
-  // customer's other rules stay as they are).
+  // Moving between Linux and Windows, or from a blank server (whose rules followed its installer's
+  // OS): make sure the new OS's remote access port is open (the customer's other rules stay as
+  // they are).
   const [accessProto, accessPort, accessNote] = remoteAccessRule(toOs);
   const needsAccessRule =
-    fromOs !== toOs &&
+    (fromOs !== toOs || !row.image) &&
     !(await prisma.vpsFirewallRule.findFirst({
       where: { instanceId: row.id, direction: "in", protocol: accessProto, portRange: accessPort },
       select: { id: true },
@@ -883,7 +888,9 @@ export async function reinstallInstance(
         kind: "instance.reinstall",
         instanceId: row.id,
         organizationId,
-        payload: { rootPasswordEnc: encrypt(rootPassword, aad.vpsRootPassword(row.id)) },
+        // fromImageId: what the disk still holds if the reinstall stops before the old VM is
+        // deleted (jobs.ts puts it back; null is a blank server's own installation).
+        payload: { rootPasswordEnc: encrypt(rootPassword, aad.vpsRootPassword(row.id)), fromImageId: row.imageId },
       },
     });
     await recordAudit(

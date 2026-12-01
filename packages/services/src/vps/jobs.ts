@@ -1,5 +1,6 @@
 import {
   CUSTOMER_ISO_MAX_BYTES,
+  formatIsoSize,
   guestOsOf,
   LIBRARY_ISO_MAX_BYTES,
   planLimitsOf,
@@ -296,6 +297,35 @@ function takePassword(job: VpsJobRow): string {
   return decrypt(enc, aad.vpsRootPassword(job.instanceId));
 }
 
+/**
+ * After a snapshot rollback or a backup restore, while the VM is still off: puts back the size the
+ * server has now. The restored configuration is the copy's, so a copy taken before a resize would
+ * otherwise bring back the old CPU, memory and limits while the plan and price (and the node's
+ * capacity, counted from the server row) stay at the new size. resizeVm also writes the balloon,
+ * the plan's network and disk limits, and grows a disk the copy brought back smaller.
+ */
+async function restoreSize(driver: VirtDriver, inst: Loaded) {
+  if (!inst.driverRef) return;
+  await driver.resizeVm(
+    inst.driverRef,
+    { vcpu: inst.vcpu, ramMb: inst.ramMb, diskGb: inst.diskGb },
+    planLimitsOf(inst.plan),
+  );
+}
+
+/**
+ * A reinstall that stops before the old VM was deleted leaves the server's own system on its disk:
+ * the server row names the image it was asked for (written when the reinstall was requested), so
+ * put back the one the disk holds. Jobs queued before fromImageId was recorded are left as they are.
+ */
+async function restoreImage(job: VpsJobRow, instanceId: string) {
+  if (job.kind !== "instance.reinstall" || job.payload.wiped || !("fromImageId" in job.payload)) return;
+  const from = typeof job.payload.fromImageId === "string" ? job.payload.fromImageId : null;
+  // An image removed from the catalog since: nothing better to name, keep the row as it is.
+  if (from && !(await prisma.vpsImage.findUnique({ where: { id: from }, select: { id: true } }))) return;
+  await prisma.vpsInstance.update({ where: { id: instanceId }, data: { imageId: from } });
+}
+
 async function scrub(job: VpsJobRow) {
   if (!("rootPasswordEnc" in job.payload)) return;
   const rest = { ...job.payload };
@@ -449,6 +479,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     const held = inst.status === "SUSPENDED" || Boolean(inst.organization.suspendedAt);
     if (held && !job.payload.wiped) {
       // Suspended before the wipe: keep the disk as it is and drop the reinstall.
+      await restoreImage(job, inst.id);
       if (inst.status === "REINSTALLING") {
         await stopIfAny(driver, inst.driverRef);
         const moved = await setStatus(
@@ -818,9 +849,10 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     if (!snap?.driverRef || !inst.driverRef) throw new DriverError("Snapshot not found.", false);
     // A rollback brings back the snapshot's whole configuration, boot media included: it may name
     // an ISO that was attached when it was taken (and may be gone since), or drop today's rescue
-    // image. Roll back without starting, eject, record that, then start. Every step can repeat, so
-    // a retry after a failure part-way converges.
+    // image, and its CPU and memory. Roll back without starting, put back today's size, eject,
+    // record that, then start. Every step can repeat, so a retry after a failure part-way converges.
     await driver.restoreSnapshot(inst.driverRef, snap.driverRef, { start: false });
+    await restoreSize(driver, inst);
     await driver.setBootMedia(inst.driverRef, inst.id, null);
     await prisma.vpsInstance.update({ where: { id: inst.id }, data: { bootMode: "DISK", isoId: null } });
     await driver.startVm(inst.driverRef);
@@ -837,6 +869,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     });
     if (!snap?.driverRef || !inst.driverRef) throw new DriverError("Backup not found.", false);
     await driver.restoreBackup(inst.driverRef, snap.driverRef);
+    await restoreSize(driver, inst);
     // The archive's configuration may name an ISO that was attached when it was taken (and may be
     // gone since): a restored server boots its restored disk.
     await driver.setBootMedia(inst.driverRef, inst.id, null);
@@ -951,12 +984,21 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       }
       if (!copy.iso.checksum) throw new DriverError("A customer ISO needs a checksum.", false);
     }
+    // The cap again, on the size reported now: the address may serve a larger file than when the
+    // ISO was added, and the hypervisor would write all of it before the size check after the
+    // download (the driver also refuses a reported size over the cap before downloading).
+    const maxBytes = copy.iso.organizationId ? CUSTOMER_ISO_MAX_BYTES : LIBRARY_ISO_MAX_BYTES;
+    if (expectedBytes !== null && expectedBytes > maxBytes)
+      throw new DriverError(
+        `The ISO is now ${formatIsoSize(expectedBytes)}, more than the ${formatIsoSize(maxBytes)} allowed.`,
+        false,
+      );
     const file = await driverFor(copy.node).downloadIso({
       url,
       fileName: copy.iso.fileName,
       checksum: copy.iso.checksum || undefined,
       checksumAlgorithm: (copy.iso.checksumAlgorithm || undefined) as IsoChecksumAlgorithm | undefined,
-      maxBytes: copy.iso.organizationId ? CUSTOMER_ISO_MAX_BYTES : LIBRARY_ISO_MAX_BYTES,
+      maxBytes,
       expectedBytes,
     });
     const done = await prisma.vpsNodeIso.updateMany({
@@ -1184,6 +1226,8 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
     return;
   }
   if (job.kind === "instance.reinstall" || job.kind === "instance.delete") {
+    // A reinstall that failed (or was cancelled) before the wipe: the disk is still the old one.
+    await restoreImage(job, inst.id);
     await setStatus(inst, "ERROR", {
       lastError: job.kind === "instance.delete" ? `Delete failed: ${message}` : message,
     });
