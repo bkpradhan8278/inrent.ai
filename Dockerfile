@@ -23,6 +23,10 @@ RUN if ! ls /usr/lib/*-linux-gnu/libssl.so.3 >/dev/null 2>&1; then \
       && apt-get install -y --no-install-recommends libssl3 ca-certificates \
       && rm -rf /var/lib/apt/lists/*; \
     fi
+# npm ships with the Node image but nothing here runs it (services start with node, builds use
+# pnpm through corepack); removing it keeps its bundled dependencies (e.g. cross-spawn, CVE-2026-137199)
+# out of every image.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 ENV NEXT_TELEMETRY_DISABLED=1
 
 # ── Base: runtime + pnpm (build stages, migrate) ─────────────────────────────
