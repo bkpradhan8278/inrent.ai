@@ -99,9 +99,10 @@ Do not book the move until every line is ticked or consciously accepted.
 
 **Backups:**
 
-- [ ] **Off-site database backups work.** A nightly dump of the production database is copied off
-      the server (see [infrastructure/backup/README.md](../infrastructure/backup/README.md)), and the
-      newest copy off-site is less than a day old.
+- [ ] **Off-site database backups work.** The nightly backup is installed
+      (`scripts/install-db-backup.sh`) with its encrypted off-site copy to R2 configured
+      ([deployment.md, Database backups](deployment.md#database-backups)), and on VM 110
+      `/opt/inrent/bin/backup-db.sh --status` exits 0 and shows `offsite=` with a copy from the last day.
 - [ ] **A restore was tested** from that off-site copy ([1.2](#12-test-a-restore)).
 - [ ] **Customer server backups go off the host.** INRENT's node `pve-01` writes VPS backups to
       `local`, on the same disk as the servers. Before customers rely on backups, add a backup target
@@ -159,18 +160,17 @@ pvesm add dir inrent-move --path /mnt/inrent-move --content backup --is_mountpoi
 
 A backup you have not restored is a hope, not a backup. Do both of these a few days before the move:
 
-**Database dump** (VM 110). Restores the newest dump into a throwaway container and counts users:
+**Database dump** (VM 110). The restore drill restores the newest dump into the throwaway database
+`inrent_restore_test`, prints row counts next to the live database, and drops it again
+([deployment.md, Restore drill](deployment.md#restore-drill)):
 
 ```sh
-f=$(ls -t /opt/inrent/backups/*.dump | head -1); echo "$f"
-docker run -d --name restore-drill -e POSTGRES_USER=inrent -e POSTGRES_PASSWORD=drill -e POSTGRES_DB=inrent postgres:16-alpine
-sleep 10
-docker exec -i restore-drill pg_restore -U inrent -d inrent --no-owner < "$f"
-docker exec restore-drill psql -U inrent -d inrent -c 'SELECT count(*) FROM "user";'
-docker rm -f restore-drill
+/opt/inrent/bin/restore-db-test.sh
 ```
 
-Do the same once with the **off-site** copy (download it back first).
+Do the same once with the **off-site** copy: download the newest `inrent-*.dump.gpg` from R2, decrypt
+it on the laptop (the private key never goes on the server), copy the `.dump` to VM 110 and run
+`/opt/inrent/bin/restore-db-test.sh --file <dump>`, then delete that copy.
 
 **Whole VM** (pve). Back up VM 110 while it runs, then restore it as VM 9110 **with its network
 removed** before it starts. A copy of VM 110 with a network would start a second Cloudflare Tunnel
