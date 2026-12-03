@@ -1704,6 +1704,11 @@ model VpsNodeMetric {
   cpuPct     Float
   ramUsedMb  Int
   diskUsedGb Int
+  /// Size of the VM disk storage when measured; null on older rows (use the node's diskGb).
+  diskTotalGb   Int?
+  /// Used and total GB of the backup storage; null when the driver could not read it.
+  backupUsedGb  Int?
+  backupTotalGb Int?
   load1      Float    @default(0)
   simulated  Boolean  @default(false)
 

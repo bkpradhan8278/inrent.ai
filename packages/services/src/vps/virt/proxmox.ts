@@ -269,10 +269,14 @@ export class ProxmoxDriver implements VirtDriver {
         memory: { total: number };
       }>("GET", `${this.n}/status`),
       this.request<{ version: string }>("GET", "/version"),
-      this.request<{ total: number }>(
-        "GET",
-        `${this.n}/storage/${encodeURIComponent(this.cfg.storage)}/status`,
-      ),
+      // Fails when the storage does not exist on this node, which proves a new VM disk storage
+      // before it is saved (updateVpsNode).
+      this.request<{
+        total: number;
+        type?: string;
+        active?: number | string;
+        content?: string;
+      }>("GET", `${this.n}/storage/${encodeURIComponent(this.cfg.storage)}/status`),
       // VM firewalls (customer rules and anti-spoofing) are only enforced when the datacenter
       // firewall is on. Needs Sys.Audit, which the INRENT role has; unknown if the read fails.
       this.request<{ enable?: number | string }>("GET", "/cluster/firewall/options").catch(
@@ -299,24 +303,50 @@ export class ProxmoxDriver implements VirtDriver {
       backupStorage: backups?.type
         ? { type: backups.type, shared: Number(backups.shared ?? 0) === 1 }
         : undefined,
+      vmStorage: storage.type
+        ? {
+            type: storage.type,
+            // Proxmox omits `active` on some storage types; only an explicit 0 means inactive.
+            active: storage.active === undefined || Number(storage.active) === 1,
+            content: String(storage.content ?? "")
+              .split(",")
+              .map((c) => c.trim())
+              .filter(Boolean),
+          }
+        : undefined,
     };
   }
 
   async usage(): Promise<NodeUsage> {
-    const [status, storage] = await Promise.all([
+    const [status, storage, backups] = await Promise.all([
       this.request<{ cpu: number; memory: { used: number }; loadavg: string[] }>(
         "GET",
         `${this.n}/status`,
       ),
-      this.request<{ used: number }>(
+      this.request<{ used: number; total?: number }>(
         "GET",
         `${this.n}/storage/${encodeURIComponent(this.cfg.storage)}/status`,
       ),
+      // The backup storage, for its fill level (storage levels and alerts). Unknown if the read
+      // fails: a backup storage that cannot be read never stops the node's metrics.
+      this.request<{ used?: number; total?: number }>(
+        "GET",
+        `${this.n}/storage/${encodeURIComponent(this.cfg.backupStorage)}/status`,
+      ).catch(() => null),
     ]);
+    const gb = (bytes: unknown) => Math.round(Number(bytes) / 1024 ** 3);
+    const total = Number(storage.total);
+    const backupUsed = Number(backups?.used);
+    const backupTotal = Number(backups?.total);
     return {
       cpuPct: round(status.cpu * 100),
       ramUsedMb: Math.round(status.memory.used / 1024 / 1024),
-      diskUsedGb: Math.round(storage.used / 1024 ** 3),
+      diskUsedGb: gb(storage.used),
+      ...(Number.isFinite(total) && total > 0 ? { diskTotalGb: gb(total) } : {}),
+      backup:
+        Number.isFinite(backupUsed) && Number.isFinite(backupTotal) && backupTotal > 0
+          ? { usedGb: gb(backupUsed), totalGb: gb(backupTotal) }
+          : null,
       load1: Number(status.loadavg?.[0] ?? 0),
     };
   }

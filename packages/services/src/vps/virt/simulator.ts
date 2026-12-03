@@ -79,10 +79,17 @@ export class SimulatorDriver implements VirtDriver {
     const busy = 0.25 + 0.5 * wave(`node:${this.node.id}`, now, 600);
     const threads = Math.max(1, this.node.cpuThreads || this.node.cpuCores);
     const cpuPct = Math.min(96, 1.5 + (vcpu / threads) * 100 * busy * 0.35);
+    // Backups: what the node's ready backups add up to, on a pretend 1.2 TB backup disk.
+    const backups = await prisma.vpsSnapshot.aggregate({
+      where: { kind: "BACKUP", status: "READY", instance: { nodeId: this.node.id } },
+      _sum: { sizeGb: true },
+    });
     return {
       cpuPct: round(cpuPct),
       ramUsedMb: Math.round(2048 + ram * (0.45 + 0.2 * wave(`noderam:${this.node.id}`, now, 1800))),
       diskUsedGb: Math.round(12 + disk * 0.3),
+      diskTotalGb: this.node.diskGb,
+      backup: { usedGb: Math.round(2 + (backups._sum.sizeGb ?? 0)), totalGb: 1117 },
       load1: round((cpuPct / 100) * threads),
     };
   }

@@ -108,7 +108,7 @@ Cloud VPS requests have their own per-minute request buckets, separate from infe
 | GET    | `/v1/compute/servers/{id}/firewall`                | read       | Also returns `outbound_smtp`: `blocked` (outbound TCP 25) unless support opened it        |
 | PUT    | `/v1/compute/servers/{id}/firewall`                | write      | `{enabled, rules: [{protocol, port_range?, source_cidr?, note?}]}` replaces all rules     |
 | GET    | `/v1/compute/servers/{id}/snapshots`               | read       | Snapshots and backups                                                                     |
-| POST   | `/v1/compute/servers/{id}/snapshots`               | write      | `{name?}`; up to 3 snapshots per server                                                   |
+| POST   | `/v1/compute/servers/{id}/snapshots`               | write      | `{name?}`; the per-server snapshot limit is set by INRENT (403 when reached)              |
 | POST   | `/v1/compute/servers/{id}/snapshots/{sid}/restore` | write      | Rolls the disk back; works for backups too                                                |
 | DELETE | `/v1/compute/servers/{id}/snapshots/{sid}`         | write      | Deletes a snapshot or backup                                                              |
 | PUT    | `/v1/compute/servers/{id}/backups`                 | write      | `{enabled}`; returns the new monthly price                                                |

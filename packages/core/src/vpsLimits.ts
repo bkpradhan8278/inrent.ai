@@ -87,3 +87,23 @@ export function vpsLimitsFor(i: VpsLimitInputs): VpsLimits {
         : { servers: i.maxPerOrg, serversReason: "default" as const };
   return { ...servers, perDay: i.dailyLimitOverride ?? i.dailyCreateCap };
 }
+
+/**
+ * "vps.max_snapshots": how many snapshots one server may keep (default 1; 0 turns snapshots off).
+ * Snapshots live in the node's thin pool and use space that is not counted as sold disk, so the
+ * default is low. Lowering it keeps existing snapshots: only taking a new one is refused.
+ */
+export const VPS_MAX_SNAPSHOTS_SETTING = "vps.max_snapshots";
+export const VPS_DEFAULT_MAX_SNAPSHOTS = 1;
+export const VPS_MIN_MAX_SNAPSHOTS = 0;
+export const VPS_MAX_MAX_SNAPSHOTS = 5;
+
+/** A stored "vps.max_snapshots" → snapshots per server. Anything unreadable means the default. */
+export function parseMaxSnapshots(value: string | null | undefined): number {
+  return parseBounded(
+    value,
+    VPS_DEFAULT_MAX_SNAPSHOTS,
+    VPS_MIN_MAX_SNAPSHOTS,
+    VPS_MAX_MAX_SNAPSHOTS,
+  );
+}

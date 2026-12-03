@@ -19,3 +19,10 @@ export function passwordResetUrl(): string {
   const { origin, protocol } = new URL(getServerEnv().APP_URL);
   return root ? `${protocol}//auth.${root}/forgot-password` : `${origin}/forgot-password`;
 }
+
+/** Public URL of an admin console page for staff emails, e.g. adminUrl("/vps"): admin.<root>/vps, or /admin/vps on APP_URL. */
+export function adminUrl(path: `/${string}`): string {
+  const root = (process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? "").trim().toLowerCase();
+  const { origin, protocol } = new URL(getServerEnv().APP_URL);
+  return root ? `${protocol}//admin.${root}${path}` : `${origin}/admin${path}`;
+}

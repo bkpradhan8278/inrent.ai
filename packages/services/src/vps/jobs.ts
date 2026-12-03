@@ -24,6 +24,7 @@ import { IsoUrlError, resolveIsoUrl } from "./isoUrl";
 import { nameserversOf } from "./instances";
 import { getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
+import { nodeStorageOf, STORAGE_FULL_BACKUP_SKIPPED, STORAGE_FULL_SNAPSHOT } from "./storage";
 import {
   advanceProvision,
   blankReadyData,
@@ -830,6 +831,15 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       snap.kind === "BACKUP" && job.attempts > 1
         ? await driver.findBackup(inst.driverRef, snap.createdAt)
         : null;
+    // Queued before the storage filled up: nothing new is written to a nearly full storage (an
+    // archive an earlier attempt already made is still adopted above).
+    if (!adopted && inst.nodeId) {
+      const storage = await nodeStorageOf(inst.nodeId);
+      if (snap.kind === "BACKUP" && storage.backup?.level === "CRITICAL")
+        throw new DriverError(STORAGE_FULL_BACKUP_SKIPPED, false);
+      if (snap.kind === "SNAPSHOT" && storage.vm?.level === "CRITICAL")
+        throw new DriverError(STORAGE_FULL_SNAPSHOT, false);
+    }
     const result =
       adopted ??
       (snap.kind === "BACKUP"
@@ -1430,6 +1440,10 @@ export async function collectVpsMetrics(): Promise<{ nodes: number; servers: num
           cpuPct: usage.cpuPct,
           ramUsedMb: usage.ramUsedMb,
           diskUsedGb: usage.diskUsedGb,
+          // Storage levels (storage.ts) are read from these.
+          diskTotalGb: usage.diskTotalGb ?? null,
+          backupUsedGb: usage.backup?.usedGb ?? null,
+          backupTotalGb: usage.backup?.totalGb ?? null,
           load1: usage.load1,
           simulated: driver.simulated,
         },

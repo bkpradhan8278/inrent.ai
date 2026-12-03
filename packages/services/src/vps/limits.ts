@@ -1,10 +1,14 @@
 import {
   parseDailyCreateCap,
+  parseMaxSnapshots,
   parseNewOrgServerCap,
   VPS_DAILY_CREATE_CAP_SETTING,
   VPS_MAX_DAILY_CREATE_CAP,
+  VPS_MAX_MAX_SNAPSHOTS,
   VPS_MAX_NEW_ORG_SERVER_CAP,
+  VPS_MAX_SNAPSHOTS_SETTING,
   VPS_MIN_DAILY_CREATE_CAP,
+  VPS_MIN_MAX_SNAPSHOTS,
   VPS_MIN_NEW_ORG_SERVER_CAP,
   VPS_NEW_ORG_SERVER_CAP_SETTING,
   vpsLimitsFor,
@@ -59,6 +63,68 @@ export async function getVpsCreateCaps(): Promise<VpsCreateCaps> {
 
 export function invalidateVpsCapsCache(): void {
   cached = null;
+  cachedSnapshots = null;
+}
+
+let cachedSnapshots: { at: number; value: number } | null = null;
+
+/**
+ * Snapshots one server may keep ("vps.max_snapshots", default 1, 0 = snapshots off), cached for a
+ * minute. Snapshots use thin-pool space that is not counted as sold disk.
+ */
+export async function getVpsMaxSnapshots(): Promise<number> {
+  if (cachedSnapshots && Date.now() - cachedSnapshots.at < TTL_MS) return cachedSnapshots.value;
+  const row = await prisma.platformSetting.findUnique({
+    where: { key: VPS_MAX_SNAPSHOTS_SETTING },
+  });
+  const value = parseMaxSnapshots(row?.value);
+  cachedSnapshots = { at: Date.now(), value };
+  return value;
+}
+
+/**
+ * Staff: change how many snapshots a server may keep. Lowering it keeps the snapshots servers
+ * already have; only new ones are refused while a server is at or above the cap.
+ */
+export async function setVpsMaxSnapshots(
+  adminUserId: string,
+  maxSnapshots: number,
+): Promise<number> {
+  await requireAdminPermission(adminUserId, "compute:write");
+  if (
+    !Number.isInteger(maxSnapshots) ||
+    maxSnapshots < VPS_MIN_MAX_SNAPSHOTS ||
+    maxSnapshots > VPS_MAX_MAX_SNAPSHOTS
+  )
+    throw new ValidationError(
+      `Snapshots per server: enter a whole number from ${VPS_MIN_MAX_SNAPSHOTS} to ${VPS_MAX_MAX_SNAPSHOTS} (0 turns snapshots off).`,
+    );
+  cachedSnapshots = null;
+  const before = await getVpsMaxSnapshots();
+  await prisma.$transaction(async (tx) => {
+    await tx.platformSetting.upsert({
+      where: { key: VPS_MAX_SNAPSHOTS_SETTING },
+      create: {
+        key: VPS_MAX_SNAPSHOTS_SETTING,
+        value: String(maxSnapshots),
+        updatedById: adminUserId,
+      },
+      update: { value: String(maxSnapshots), updatedById: adminUserId },
+    });
+    await recordAudit(
+      {
+        actorType: "ADMIN",
+        actorId: adminUserId,
+        action: "admin.vps_max_snapshots_updated",
+        targetType: "platform_setting",
+        targetId: VPS_MAX_SNAPSHOTS_SETTING,
+        metadata: { from: before, to: maxSnapshots },
+      },
+      tx,
+    );
+  });
+  cachedSnapshots = null;
+  return maxSnapshots;
 }
 
 /** Staff: change the platform-wide ordering caps. */

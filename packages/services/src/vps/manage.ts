@@ -1,5 +1,11 @@
 import { isIP } from "node:net";
-import { backupDue, isWindowsImage, planImageProblem, windowsLicenseAddonCents } from "@inrent/core";
+import {
+  backupDue,
+  isWindowsImage,
+  latestBackupSlot,
+  planImageProblem,
+  windowsLicenseAddonCents,
+} from "@inrent/core";
 import { prisma, type Prisma } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
@@ -17,7 +23,17 @@ import {
   type InstanceRow,
 } from "./instances";
 import { busyVpsJobWhere, getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
+import { getVpsMaxSnapshots } from "./limits";
 import { BACKUP_SURCHARGE_PCT, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pricing";
+import {
+  nodeStorageHealth,
+  nodeStorageOf,
+  STORAGE_FULL_BACKUP,
+  STORAGE_FULL_BACKUP_SKIPPED,
+  STORAGE_FULL_RESIZE,
+  STORAGE_FULL_SNAPSHOT,
+} from "./storage";
+import { emitCopyEvent } from "./events";
 
 /**
  * Day-two management of a Cloud VPS: rename, root password, firewall, snapshots, backups, resize.
@@ -25,9 +41,14 @@ import { BACKUP_SURCHARGE_PCT, effectiveMonthlyCents, effectivePrice, hourlyNano
  * queued as a VpsJob and carried out by the worker (jobs.ts).
  */
 
-export const MAX_SNAPSHOTS = 3;
+// How many snapshots a server may keep is the platform setting "vps.max_snapshots" (getVpsMaxSnapshots).
 export const MAX_FIREWALL_RULES = 50;
 export const BACKUPS_KEPT = 7;
+/**
+ * Name suffix of the failed copy recorded when a scheduled backup was skipped because the backup
+ * storage was full. It never counts as the day's backup (the server is tried again later that day).
+ */
+export const SKIPPED_BACKUP_SUFFIX = "-skipped";
 
 async function writable(userId: string, organizationId: string, id: string) {
   await requireOrgPermission(userId, organizationId, "compute:write");
@@ -326,11 +347,19 @@ export async function createSnapshot(
   const label =
     name.trim().slice(0, 60) ||
     `snapshot-${new Date().toISOString().slice(0, 16).replace("T", "-")}`;
+  const max = await getVpsMaxSnapshots();
+  if (max === 0) throw new ForbiddenError("Snapshots are not available. Use backups instead.");
   const count = await prisma.vpsSnapshot.count({
     where: { instanceId: row.id, kind: "SNAPSHOT", status: { not: "ERROR" } },
   });
-  if (count >= MAX_SNAPSHOTS)
-    throw new ForbiddenError(`A server can keep ${MAX_SNAPSHOTS} snapshots. Delete one first.`);
+  // Snapshots kept from before the cap was lowered stay; only a new one is refused.
+  if (count >= max)
+    throw new ForbiddenError(
+      `A server can keep ${max} snapshot${max === 1 ? "" : "s"}. Delete ${count - max + 1 === 1 ? "one" : count - max + 1} first.`,
+    );
+  // Snapshots grow in the node's thin pool: none while it is nearly full.
+  if (row.nodeId && (await nodeStorageOf(row.nodeId)).vm?.level === "CRITICAL")
+    throw new UnavailableError(STORAGE_FULL_SNAPSHOT);
   return prisma.$transaction(async (tx) => {
     const snap = await tx.vpsSnapshot.create({
       data: { instanceId: row.id, kind: "SNAPSHOT", name: label },
@@ -477,6 +506,9 @@ export async function backupNow(
     },
   });
   if (recent) throw new ConflictError("You can take one manual backup per hour.");
+  // The node's backup storage is nearly full: existing backups are kept, no new ones are written.
+  if (row.nodeId && (await nodeStorageOf(row.nodeId)).backup?.level === "CRITICAL")
+    throw new UnavailableError(STORAGE_FULL_BACKUP);
   return prisma.$transaction(async (tx) => {
     const snap = await tx.vpsSnapshot.create({
       data: {
@@ -519,6 +551,13 @@ export async function scheduleDailyBackups(
 ): Promise<number> {
   const { window } = await getVpsBackupPolicy();
   const pageSize = opts.pageSize ?? BACKUP_SCAN_PAGE;
+  // Nodes whose backup storage is nearly full (storage.ts): their due backups are recorded as
+  // failed with the reason instead of queued, and existing backups are never deleted to make room.
+  const backupFull = new Set(
+    [...(await nodeStorageHealth(prisma, undefined, now)).entries()]
+      .filter(([, h]) => h.backup?.level === "CRITICAL")
+      .map(([id]) => id),
+  );
   let queued = 0;
   let cursor: string | undefined;
   while (queued < BACKUPS_PER_RUN) {
@@ -536,8 +575,11 @@ export async function scheduleDailyBackups(
       select: {
         id: true,
         organizationId: true,
+        nodeId: true,
         snapshots: {
-          where: { kind: "BACKUP" },
+          // A copy skipped because the backup storage was full is not the day's backup: the server
+          // stays due and is tried again on every run until the storage has room.
+          where: { kind: "BACKUP", NOT: { name: { endsWith: SKIPPED_BACKUP_SUFFIX } } },
           orderBy: { createdAt: "desc" },
           take: 1,
           select: { createdAt: true },
@@ -551,6 +593,49 @@ export async function scheduleDailyBackups(
     for (const inst of page) {
       if (queued >= BACKUPS_PER_RUN) break;
       if (!backupDue(inst.id, window, inst.snapshots[0]?.createdAt ?? null, now)) continue;
+      if (inst.nodeId && backupFull.has(inst.nodeId)) {
+        // Recorded once per daily slot like a backup that failed: the customer sees a failed copy
+        // (and gets backup.failed once), staff see the job with its reason. The server stays due,
+        // so the backup still runs later in the day if the storage gets room again.
+        const slot = latestBackupSlot(inst.id, window, now);
+        const recorded = await prisma.vpsSnapshot.count({
+          where: {
+            instanceId: inst.id,
+            kind: "BACKUP",
+            name: { endsWith: SKIPPED_BACKUP_SUFFIX },
+            createdAt: { gte: slot },
+          },
+        });
+        if (recorded) continue;
+        const snap = await prisma.$transaction(async (tx) => {
+          const s = await tx.vpsSnapshot.create({
+            data: {
+              instanceId: inst.id,
+              kind: "BACKUP",
+              name: `auto-${now.toISOString().slice(0, 10)}${SKIPPED_BACKUP_SUFFIX}`,
+              automatic: true,
+              status: "ERROR",
+            },
+          });
+          await tx.vpsJob.create({
+            data: {
+              kind: "snapshot.create",
+              instanceId: inst.id,
+              organizationId: inst.organizationId,
+              payload: { snapshotId: s.id, auto: true, skipped: "backup_storage_full" },
+              priority: VPS_JOB_PRIORITY.BACKGROUND,
+              backup: true,
+              status: "FAILED",
+              attempts: 0,
+              finishedAt: now,
+              error: STORAGE_FULL_BACKUP_SKIPPED,
+            },
+          });
+          return s;
+        });
+        await emitCopyEvent("backup.failed", inst.organizationId, inst.id, snap);
+        continue;
+      }
       await prisma.$transaction(async (tx) => {
         const snap = await tx.vpsSnapshot.create({
           data: {
@@ -717,6 +802,9 @@ export async function resizeInstance(
       );
     const cap = (await nodeCapacity(tx)).find((n) => n.id === row.nodeId);
     if (!cap) throw new UnavailableError("The server's machine is unavailable.");
+    // The node's disk storage is nearly full: CPU and memory may still change, the disk may not grow.
+    if (cap.vmStorageCritical && plan.diskGb > row.diskGb)
+      throw new UnavailableError(STORAGE_FULL_RESIZE);
     const dedicated = row.category === "DEDICATED";
     const extraUnits = (plan.vcpu - row.vcpu) * (dedicated ? cap.cpuOvercommit : 1);
     if (

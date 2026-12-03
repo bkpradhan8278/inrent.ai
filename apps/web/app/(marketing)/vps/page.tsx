@@ -1,6 +1,6 @@
 import { Activity, ArrowRight, Camera, DatabaseBackup, Globe, Maximize2, Power, Shield, SquareTerminal, Terminal, Wallet } from "lucide-react";
 import type { Metadata } from "next";
-import { BACKUP_SURCHARGE_PCT, BACKUPS_KEPT, MAX_FIREWALL_RULES, MAX_SNAPSHOTS } from "@inrent/services/vps";
+import { BACKUP_SURCHARGE_PCT, BACKUPS_KEPT, MAX_FIREWALL_RULES } from "@inrent/services/vps";
 import Link from "@/components/ui/link";
 import { PageHero } from "@/components/marketing/page-hero";
 import { safeVpsCatalog, type PublicVpsCatalog } from "@/components/marketing/vps-catalog";
@@ -28,7 +28,7 @@ const FEATURES = [
   { icon: Terminal, title: "Full root access", body: "A KVM virtual machine, not a container. Log in as root with your SSH key or the password shown once at creation." },
   { icon: SquareTerminal, title: "Browser console", body: "A serial console in the browser for when SSH is not an option. Every session is recorded in the audit log." },
   { icon: Shield, title: "Cloud firewall", body: `An inbound allow-list of up to ${MAX_FIREWALL_RULES} rules per server. SSH, HTTP, HTTPS and ping are open by default; everything else is dropped.` },
-  { icon: Camera, title: "Snapshots", body: `Keep up to ${MAX_SNAPSHOTS} snapshots per server and roll back when a change goes wrong.` },
+  { icon: Camera, title: "Snapshots", body: "Take a snapshot before a risky change and roll back if it goes wrong. How many a server can keep is shown on its Backups tab." },
   { icon: DatabaseBackup, title: "Daily backups", body: `Automatic daily backups with the last ${BACKUPS_KEPT} kept, plus a manual backup when you need one. Adds ${BACKUP_SURCHARGE_PCT}% to the server price while on.` },
   { icon: Maximize2, title: "Resize", body: "Move to another size while the server is off. CPU and memory change; the disk only grows." },
   { icon: Power, title: "Power & reinstall", body: "Power on, shut down, restart or force off. Reinstall any image to start fresh with a new password." },

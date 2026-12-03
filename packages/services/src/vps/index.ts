@@ -15,6 +15,7 @@ export * from "./windows";
 export * from "./iso";
 export * from "./isoAccess";
 export * from "./provision";
+export * from "./storage";
 export {
   DRIVERS,
   driverFor,

@@ -5,6 +5,7 @@ import {
   BACKUP_SURCHARGE_PCT,
   getFirewall,
   getSuspendedDeleteDays,
+  getVpsMaxSnapshots,
   instanceActivity,
   instanceMetrics,
   isoOptions,
@@ -32,7 +33,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
   // A staff test server may also be reinstalled with staff-only images (Windows evaluation) and
   // boot any library ISO. Only to staff: other members of the organization get the customer rules.
   const staff = row.staffTest && (await isPlatformAdminWith(ws.user.id, "compute:write"));
-  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes, deleteDays, isos] = await Promise.all([
+  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes, deleteDays, isos, maxSnapshots] = await Promise.all([
     instanceMetrics(id, "1h"),
     instanceActivity(ws.org.id, id),
     listSshKeys(ws.org.id),
@@ -51,6 +52,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
     resizeOptions(ws.org.id, id),
     getSuspendedDeleteDays(),
     isoOptions(ws.org.id, { staff, nodeId: row.nodeId }),
+    getVpsMaxSnapshots(),
   ]);
   const server = serializeInstance(row);
   return (
@@ -75,6 +77,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
       resizeOptions={sizes}
       resizeUnavailable={resizeUnavailableReason(row)}
       surchargePct={BACKUP_SURCHARGE_PCT}
+      maxSnapshots={maxSnapshots}
       suspendedDeleteDays={deleteDays}
       isoOptions={isos}
     />

@@ -103,6 +103,7 @@ export function ServerDetail({
   resizeOptions,
   resizeUnavailable,
   surchargePct,
+  maxSnapshots,
   suspendedDeleteDays,
   isoOptions,
 }: {
@@ -118,6 +119,8 @@ export function ServerDetail({
   /** Why this server cannot be resized at all (a staff test server), or null. */
   resizeUnavailable: string | null;
   surchargePct: number;
+  /** Snapshots one server may keep ("vps.max_snapshots"; 0 = snapshots are off). */
+  maxSnapshots: number;
   /** Days after which a server suspended for billing is deleted (0 = never). */
   suspendedDeleteDays: number;
   /** ISOs this organization can boot, rescue mode, and whether it may use them (paid). */
@@ -456,6 +459,7 @@ export function ServerDetail({
             purgeAt={backupsPurgeAt(s)?.toISOString() ?? null}
             priceMonthlyCents={s.priceMonthlyCents}
             surchargePct={surchargePct}
+            maxSnapshots={maxSnapshots}
             canWrite={canWrite}
             busy={busy}
             usable={["RUNNING", "STOPPED"].includes(s.status)}

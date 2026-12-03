@@ -4,6 +4,8 @@ import Link from "@/components/ui/link";
 import { nanoToDecimalString } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { computeFinOpsAlerts, getRevenueAnalytics } from "@inrent/services";
+import { computeVpsStorageAlerts } from "@inrent/services/vps";
+import { VPS_STORAGE_CRITICAL_PCT, VPS_STORAGE_WARNING_PCT } from "@inrent/core";
 import { MetricAreaChart, type ChartPoint } from "@/components/dashboard/charts";
 import { PageHeader, Section, StatCard, StatusPill } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
@@ -16,7 +18,8 @@ export const metadata: Metadata = { title: "Overview" };
 export default async function AdminOverview() {
   const admin = await requireAdmin();
   const canRevenue = admin.can("revenue:read");
-  const [revenue, alerts, counts, providers, signups] = await Promise.all([
+  const canCompute = admin.can("compute:read");
+  const [revenue, alerts, counts, providers, signups, storageAlerts] = await Promise.all([
     canRevenue ? getRevenueAnalytics(30) : null,
     canRevenue ? computeFinOpsAlerts() : [],
     Promise.all([
@@ -29,6 +32,7 @@ export default async function AdminOverview() {
     ]),
     prisma.provider.findMany({ where: { enabled: true }, select: { slug: true, name: true, healthStatus: true, integrationMode: true, resaleVerified: true }, orderBy: { priority: "asc" } }),
     admin.can("users:read") ? prisma.user.findMany({ where: { deletedAt: null }, orderBy: { createdAt: "desc" }, take: 6, select: { id: true, name: true, email: true, createdAt: true } }) : [],
+    canCompute ? computeVpsStorageAlerts() : null,
   ]);
   const [users, orgs, keys, tickets, waitlist, suspended] = counts;
   const points: ChartPoint[] = (revenue?.daily ?? []).map((d) => ({ date: d.date, requests: d.requests, errors: 0, tokens: 0, spendInr: Number(nanoToDecimalString(d.revenueNano, 6)), latencyMs: null }));
@@ -74,6 +78,31 @@ export default async function AdminOverview() {
             </Section>
           </div>
         </>
+      ) : null}
+
+      {storageAlerts ? (
+        <div className="mt-6">
+          <Section title="Cloud VPS storage" contentClassName={storageAlerts.length ? "p-0" : undefined} actions={<Link href="/admin/vps" className="text-[13px] text-accent hover:underline">Nodes →</Link>}>
+            {storageAlerts.length ? (
+              <ul className="divide-y divide-border">
+                {storageAlerts.map((a) => (
+                  <li key={`${a.nodeId}:${a.kind}`} className="flex items-start gap-3 px-5 py-3">
+                    <AlertTriangle className={a.severity === "critical" ? "mt-0.5 size-4 shrink-0 text-danger" : "mt-0.5 size-4 shrink-0 text-amber"} />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate font-mono text-[12.5px] text-fg">{a.subject}</span>
+                        <Badge variant={a.severity === "critical" ? "danger" : "amber"}>{a.level.toLowerCase()}</Badge>
+                      </div>
+                      <p className="text-[12.5px] text-fg-muted">{a.message}</p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-fg-subtle">Every node storage with a recent reading is below {VPS_STORAGE_WARNING_PCT}%. At {VPS_STORAGE_CRITICAL_PCT}% INRENT stops new servers, disk growth and snapshots (VM storage) or backups (backup storage) on that node, and emails admins.</p>
+            )}
+          </Section>
+        </div>
       ) : null}
 
       <div className="mt-6 grid gap-6 xl:grid-cols-2">

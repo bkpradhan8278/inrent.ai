@@ -35,8 +35,9 @@ import { getCustomerIsoUrlsEnabled, listIsosAdmin } from "./iso";
 import { onVpsJobExhausted, reconcileNetworkPolicy } from "./jobs";
 import { getVpsBackupPolicy, vpsJobLane } from "./lanes";
 import { getSuspendedDeleteDays } from "./lifecycle";
-import { getVpsCreateCaps, MAX_SERVERS_PER_ORG, orgVpsLimits } from "./limits";
-import { driverFor, DriverError, simulatorAllowed } from "./virt";
+import { getVpsCreateCaps, getVpsMaxSnapshots, MAX_SERVERS_PER_ORG, orgVpsLimits } from "./limits";
+import { nodeStorageHealth } from "./storage";
+import { driverFor, DriverError, simulatorAllowed, type NodeInfo } from "./virt";
 import { windowsAdminStatus } from "./windows";
 
 /**
@@ -103,7 +104,11 @@ export async function vpsAdminOverview(adminId: string) {
       getSuspendedDeleteDays(),
       getVpsCreateCaps(),
     ]);
-  const backupPolicy = await getVpsBackupPolicy();
+  const [backupPolicy, storage, maxSnapshots] = await Promise.all([
+    getVpsBackupPolicy(),
+    nodeStorageHealth(prisma, nodes),
+    getVpsMaxSnapshots(),
+  ]);
   const windows = await windowsAdminStatus();
   const [isos, customerIsoUrls] = await Promise.all([listIsosAdmin(adminId), getCustomerIsoUrlsEnabled()]);
   const imageFamily = new Map(images.map((i) => [i.id, i]));
@@ -122,6 +127,8 @@ export async function vpsAdminOverview(adminId: string) {
     suspendedDeleteDays: deleteDays,
     /** Ordering caps: servers before the first payment, servers per rolling 24 hours. */
     createCaps: { ...createCaps, maxPerOrg: MAX_SERVERS_PER_ORG() },
+    /** Snapshots one server may keep ("vps.max_snapshots"; 0 = off). */
+    maxSnapshots,
     /** When automatic backups run ("HH:MM-HH:MM" IST) and how many may run at once per node. */
     backupPolicy: {
       window: formatBackupWindow(backupPolicy.window),
@@ -176,6 +183,18 @@ export async function vpsAdminOverview(adminId: string) {
           sold: cap.sold,
           instances: cap.instances,
         },
+        /**
+         * How full the VM disk storage and the backup storage are by the latest metric, with
+         * their level (OK / WARNING / CRITICAL); null when there is no recent reading.
+         */
+        storage: (() => {
+          const h = storage.get(n.id);
+          return {
+            measuredAt: h?.measuredAt?.toISOString() ?? null,
+            vm: h?.vm ?? null,
+            backup: h?.backup ?? null,
+          };
+        })(),
         templates: mappings
           .filter((m) => m.nodeId === n.id)
           .map((m) => {
@@ -638,6 +657,12 @@ export async function updateVpsNode(
     token?: string;
     /** Proxmox storage for vzdump backups; must differ from the VM disk storage. */
     backupStorage?: string;
+    /**
+     * Proxmox storage for customer VM disks (e.g. a new LVM-thin pool). Changes only while the
+     * node is not accepting orders and has no live servers; the storage is read from the node
+     * before it is saved, and the node's disk size becomes that storage's size.
+     */
+    storage?: string;
   },
 ) {
   await requireAdminPermission(adminId, "compute:write");
@@ -645,6 +670,49 @@ export async function updateVpsNode(
   if (!node) throw new NotFoundError("Node");
   const data: Prisma.VpsNodeUpdateInput = {};
   let cfg = node.driverConfig as Record<string, unknown>;
+  // A new VM disk storage, proven by reading the node through it (below), or null.
+  let storageChange: { from: string; to: string; info: NodeInfo } | null = null;
+  if (input.storage !== undefined) {
+    if (node.driver !== "PROXMOX")
+      throw new ValidationError("Only Proxmox nodes have a VM disk storage setting.");
+    const storage = input.storage.trim();
+    if (!/^[a-zA-Z][\w.-]*$/.test(storage))
+      throw new ValidationError("Enter the Proxmox storage ID, e.g. ssd-data or local-lvm.");
+    const from = String(cfg.storage ?? "");
+    if (storage !== from) {
+      if (input.accepting ?? node.accepting)
+        throw new ValidationError(
+          "Turn off Accepting on this node first: its VM disk storage can only change while it takes no orders. Afterwards turn Accepting on and create a staff test server to check it.",
+        );
+      await assertNoLiveServers(prisma, id, from);
+      const next = { ...cfg, storage };
+      const problem = backupStorageProblem(next);
+      if (problem) throw new ValidationError(problem);
+      // Prove the storage before saving it: Proxmox must know it on this node, and its size
+      // becomes the node's disk. Nothing is saved when this fails.
+      let info: NodeInfo;
+      try {
+        info = await driverFor({ ...node, driverConfig: next as Prisma.JsonValue }).discover();
+      } catch (e) {
+        throw new ValidationError(
+          `Could not read storage "${storage}" on the node: ${e instanceof Error ? e.message : String(e)}. Check the ID under Datacenter → Storage and that it is enabled on this node.`,
+        );
+      }
+      if (info.vmStorage && !info.vmStorage.active)
+        throw new ValidationError(
+          `Proxmox reports storage "${storage}" as inactive on this node. Enable it (Datacenter → Storage) and try again.`,
+        );
+      if (info.vmStorage?.content.length && !info.vmStorage.content.includes("images"))
+        throw new ValidationError(
+          `Storage "${storage}" does not hold disk images (content: ${info.vmStorage.content.join(", ")}). Allow "Disk image" content on it, or use an LVM-thin pool.`,
+        );
+      if (!(info.diskGb >= 1))
+        throw new ValidationError(`Proxmox reports no space on storage "${storage}".`);
+      cfg = { ...next, backupStorageInfo: info.backupStorage ?? null };
+      data.driverConfig = cfg as Prisma.InputJsonValue;
+      storageChange = { from, to: storage, info };
+    }
+  }
   if (input.backupStorage !== undefined) {
     if (node.driver !== "PROXMOX")
       throw new ValidationError("Only Proxmox nodes have a backup storage.");
@@ -711,16 +779,46 @@ export async function updateVpsNode(
   }
   // Capacity is checked and saved with the node locked, the way orders and resizes take it
   // (instances.ts pickNode, manage.ts resize): a concurrent order cannot slip in between.
-  const capacityChanges = await prisma.$transaction(async (tx) => {
+  const { capacityChanges, diskGbChange } = await prisma.$transaction(async (tx) => {
     const changes: Partial<Record<CapacityField, { from: number; to: number }>> = {};
-    if (Object.keys(sizing).length) {
+    let diskGbChange: { from: number; to: number } | null = null;
+    if (Object.keys(sizing).length || storageChange) {
       await tx.$queryRaw`SELECT id FROM "VpsNode" WHERE id = ${id}::uuid FOR UPDATE`;
       const current = await tx.vpsNode.findUnique({ where: { id } });
       if (!current) throw new NotFoundError("Node");
-      const after: VpsNodeSizing = { ...current, ...sizing };
-      if (sizing.reservedRamMb !== undefined || sizing.reservedDiskGb !== undefined) {
+      const hw = storageChange?.info;
+      if (storageChange) {
+        // Again under the lock, so an order or a staff toggle cannot slip in since the check above.
+        if (input.accepting ?? current.accepting)
+          throw new ValidationError(
+            "Turn off Accepting on this node first: its VM disk storage can only change while it takes no orders.",
+          );
+        await assertNoLiveServers(tx, id, storageChange.from);
+      }
+      const after: VpsNodeSizing = {
+        ...current,
+        ...(hw ? { ramMb: hw.ramMb, diskGb: hw.diskGb } : {}),
+        ...sizing,
+      };
+      if (hw || sizing.reservedRamMb !== undefined || sizing.reservedDiskGb !== undefined) {
         const problem = vpsReserveProblem(after);
-        if (problem) throw new ValidationError(problem);
+        if (problem)
+          throw new ValidationError(
+            hw
+              ? `Storage "${storageChange!.to}" has ${hw.diskGb} GB. ${problem} Lower the reserve in Capacity first.`
+              : problem,
+          );
+      }
+      if (hw) {
+        data.cpuModel = hw.cpuModel;
+        data.cpuCores = hw.cpuCores;
+        data.cpuThreads = hw.cpuThreads;
+        data.ramMb = hw.ramMb;
+        data.diskGb = hw.diskGb;
+        data.lastSeenAt = new Date();
+        data.lastError = null;
+        if (current.status !== "MAINTENANCE" && input.maintenance === undefined) data.status = "ONLINE";
+        diskGbChange = { from: current.diskGb, to: hw.diskGb };
       }
       const cap = (await nodeCapacity(tx, current.regionId)).find((c) => c.id === id);
       if (cap) {
@@ -735,22 +833,43 @@ export async function updateVpsNode(
       }
     }
     await tx.vpsNode.update({ where: { id }, data });
-    return changes;
+    return { capacityChanges: changes, diskGbChange };
   });
   // Capacity fields are recorded as before → after (only those that changed); the token never is.
+  // A new VM disk storage is recorded with the disk size it brought.
   const {
     token,
     cpuOvercommit: _cpu,
     ramOvercommit: _ram,
     reservedRamMb: _resRam,
     reservedDiskGb: _resDisk,
+    storage: _storage,
     ...rest
   } = input;
   await audit(adminId, "vps.node_updated", "vps_node", id, {
     ...rest,
     ...(token ? { token: "(rotated)" } : {}),
     ...(Object.keys(capacityChanges).length ? { capacity: capacityChanges } : {}),
+    ...(storageChange
+      ? {
+          storage: { from: storageChange.from, to: storageChange.to },
+          ...(diskGbChange ? { diskGb: diskGbChange } : {}),
+        }
+      : {}),
   });
+}
+
+/** Refuses a VM disk storage change while the node has servers: their disks stay where they are. */
+async function assertNoLiveServers(
+  db: Pick<typeof prisma, "vpsInstance">,
+  nodeId: string,
+  storage: string,
+) {
+  const live = await db.vpsInstance.count({ where: { nodeId, deletedAt: null } });
+  if (live)
+    throw new ValidationError(
+      `This node has ${live} server${live === 1 ? "" : "s"} (staff test servers included) whose disks are on ${storage || "the current storage"}. The VM disk storage can only change on a node without servers: delete them first (Admin → Cloud VPS → Servers), or add the new storage as a new node.`,
+    );
 }
 
 type CapacityField = "cpuOvercommit" | "ramOvercommit" | "reservedRamMb" | "reservedDiskGb";

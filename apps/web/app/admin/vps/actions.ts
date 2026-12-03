@@ -25,6 +25,7 @@ import {
   setVpsBackupPolicy,
   setVpsCreateCaps,
   setVpsImageEnabled,
+  setVpsMaxSnapshots,
   setVpsNodeTemplate,
   setWindowsCustomerEnabled,
   setVpsRegionEnabled,
@@ -208,6 +209,10 @@ export async function rescueServerAction(id: string, on: boolean) {
 /** Platform-wide ordering caps: servers before the first payment, servers per rolling 24 hours. */
 export async function setVpsCreateCapsAction(input: VpsCreateCaps) {
   return run(true, (a) => setVpsCreateCaps(a, input));
+}
+/** Snapshots one server may keep ("vps.max_snapshots", 0-5; 0 turns snapshots off). */
+export async function setVpsMaxSnapshotsAction(maxSnapshots: number) {
+  return run(true, (a) => setVpsMaxSnapshots(a, maxSnapshots));
 }
 /** One organization's Cloud VPS abuse controls (outbound SMTP, limit overrides), for the admin dialog. */
 export async function getOrgVpsPolicyAction(organizationId: string) {

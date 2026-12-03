@@ -77,7 +77,7 @@ The **Backups & snapshots** tab has two kinds of copies:
 | | Snapshots | Backups |
 | --- | --- | --- |
 | Taken | When you click **Take snapshot** | Daily, once turned on; you can also take one now |
-| Kept | Up to 3 per server | The newest 7 |
+| Kept | Up to the number shown on the tab (set by INRENT) | The newest 7 |
 | Stored | On the same machine as the server | On separate backup storage |
 | Price | Free | A surcharge on the server price, shown before you turn them on |
 | After you turn backups off | — | Automatic backups are deleted 7 days later, unless you turn backups back on. Manual backups are kept until you delete them |

@@ -153,7 +153,7 @@ const computePaths = {
       tags: VPS,
       operationId: "createServerSnapshot",
       summary: "Take a snapshot (compute:write)",
-      description: "Up to 3 snapshots per server. Snapshots live with the server's disk, so a reinstall deletes them.",
+      description: "How many snapshots a server can keep is set by INRENT (403 when the server already has that many). Snapshots live with the server's disk, so a reinstall deletes them. 503 when snapshots are unavailable for a while.",
       parameters: [serverId],
       requestBody: jsonBody({ type: "object", properties: { name: { type: "string", description: "Up to 60 characters. A dated name is used when omitted." } } }),
       responses: { "202": one("Creating", "SnapshotAcceptedResponse"), ...vpsErr("403", "404", "409", "429") },

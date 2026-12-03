@@ -4,7 +4,7 @@ import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { backfillInvoices, getServerEnv } from "@inrent/services";
-import { checkGuestSetup, claimVpsJob, collectVpsMetrics, enforceVpsBalances, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
+import { checkGuestSetup, claimVpsJob, collectVpsMetrics, enforceVpsBalances, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -105,6 +105,13 @@ const workers = [
         if (recovered.requeued || recovered.failed) logger.warn(recovered, "vps jobs recovered from a stopped worker");
         break;
       }
+      case "vps-storage-alerts": {
+        // Emails SUPER_ADMIN and ADMIN staff when a node storage level changes (OK / WARNING /
+        // CRITICAL); each change is logged here as well.
+        const changes = await notifyVpsStorageAlerts((msg, extra) => logger.warn(extra ?? {}, msg));
+        if (changes.length) logger.info({ changes: changes.length }, "vps storage levels changed");
+        break;
+      }
       case "vps-backups": {
         const queued = await scheduleDailyBackups();
         if (queued) logger.info({ queued }, "vps daily backups queued");
@@ -145,6 +152,8 @@ async function schedule() {
   await vps.upsertJobScheduler("vps-recover", every(2 * 60_000), { name: "vps-recover" });
   // Every 5 minutes: each server's backup starts within minutes of its own slot in the window.
   await vps.upsertJobScheduler("vps-backups", every(5 * 60_000), { name: "vps-backups" });
+  // Every 3 minutes: storage levels come from the per-minute metrics; staff are emailed on a change.
+  await vps.upsertJobScheduler("vps-storage-alerts", every(3 * 60_000), { name: "vps-storage-alerts" });
   await vps.close();
 }
 

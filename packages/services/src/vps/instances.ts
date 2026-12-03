@@ -28,6 +28,7 @@ import { assertCanCreateServer } from "./limits";
 import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
 import { settleInstance } from "./billing";
 import { startProvisionData, trackOf } from "./provision";
+import { nodeStorageHealth, STORAGE_FULL_PLACEMENT } from "./storage";
 import { generateWindowsPassword, getWindowsCustomerEnabled, templateAllowed } from "./windows";
 
 /**
@@ -238,6 +239,11 @@ export interface NodeCapacity {
   cpu: { total: number; used: number };
   ramMb: { total: number; used: number };
   diskGb: { total: number; used: number };
+  /**
+   * The node's VM disk storage is CRITICAL by its latest metric (storage.ts): no new servers are
+   * placed on it and no disk grows, whatever is left to sell.
+   */
+  vmStorageCritical: boolean;
   /** The live servers' sizes, before any overcommit (to preview or check new node settings). */
   sold: VpsNodeSold;
   instances: number;
@@ -257,6 +263,7 @@ export async function nodeCapacity(
     orderBy: { name: "asc" },
   });
   if (!nodes.length) return [];
+  const storage = await nodeStorageHealth(db, nodes);
   const used = await db.vpsInstance.groupBy({
     by: ["nodeId", "category"],
     where: { nodeId: { in: nodes.map((n) => n.id) }, deletedAt: null },
@@ -284,6 +291,7 @@ export async function nodeCapacity(
       regionId: n.regionId,
       cpuOvercommit: n.cpuOvercommit,
       ...vpsNodeCapacityFigures(n, sold),
+      vmStorageCritical: storage.get(n.id)?.vm?.level === "CRITICAL",
       sold,
       instances: mine.reduce((s, u) => s + u._count, 0),
     };
@@ -297,7 +305,13 @@ interface Need {
   dedicated: boolean;
 }
 
+/** Whether a new server of this size may be placed on the node now. */
 function fits(n: NodeCapacity, need: Need): boolean {
+  return !n.vmStorageCritical && fitsSold(n, need);
+}
+
+/** Whether the size fits what is left to sell on an online node accepting orders. */
+function fitsSold(n: NodeCapacity, need: Need): boolean {
   const units = need.dedicated ? need.vcpu * n.cpuOvercommit : need.vcpu;
   return (
     n.status === "ONLINE" &&
@@ -444,9 +458,12 @@ async function place(
             .filter((r) => need.allowed(r.license))
             .map((r) => r.nodeId),
         );
-  const candidates = (await nodeCapacity(tx, need.regionId)).filter(
-    (n) => eligible.has(n.id) && fits(n, need),
+  const roomy = (await nodeCapacity(tx, need.regionId)).filter(
+    (n) => eligible.has(n.id) && fitsSold(n, need),
   );
+  const candidates = roomy.filter((n) => !n.vmStorageCritical);
+  // The size would fit, but every such node's disk storage is nearly full.
+  if (!candidates.length && roomy.length) throw new UnavailableError(STORAGE_FULL_PLACEMENT);
   if (!candidates.length) {
     throw new UnavailableError(
       "There is no capacity for this size in the selected region right now. Try a smaller size or another region, or contact support.",

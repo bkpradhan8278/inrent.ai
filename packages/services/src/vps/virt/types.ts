@@ -48,12 +48,22 @@ export interface NodeInfo {
    * type and whether it is shared). Undefined when the driver cannot tell.
    */
   backupStorage?: { type: string; shared: boolean };
+  /**
+   * The VM disk storage as the hypervisor describes it (Proxmox: its type, whether it is active
+   * and which content it holds). Undefined when the driver cannot tell.
+   */
+  vmStorage?: { type: string; active: boolean; content: string[] };
 }
 
 export interface NodeUsage {
   cpuPct: number;
   ramUsedMb: number;
+  /** Used GB of the VM disk storage. */
   diskUsedGb: number;
+  /** Size of the VM disk storage in GB; undefined when the driver cannot tell. */
+  diskTotalGb?: number;
+  /** Used/total GB of the backup storage; null or undefined when it could not be read. */
+  backup?: { usedGb: number; totalGb: number } | null;
   load1: number;
 }
 

@@ -247,6 +247,35 @@ The **Capacity** button on a node card (Admin → Cloud VPS → Nodes) sets how 
 - **Reserved RAM**: kept out of sale for the Proxmox host, the INRENT app VM (VM 110) and each VM's own overhead. Sellable RAM = (installed − reserved) × RAM overcommit.
 - **Reserved disk**: kept out of sale on the VM storage for the app VM's disk, the templates and free space in the thin pool (a full thin pool stops every VM on it). Sellable disk = VM storage − reserved.
 
+### VM disk storage: moving customer disks to a new disk
+
+A node keeps every customer disk (and its snapshots) on one Proxmox storage, its **VM disk storage**, shown as **VM disks →** on the node card. Templates can stay where they are: a server is a full clone from its template onto the VM disk storage, so templates and the INRENT app VM may sit on another storage. Staff change it on the node card (**VM disks → Change**, `compute:write`); INRENT refuses:
+
+- while the node is **Accepting** (turn it off first; also refused together with turning it on);
+- while the node has any server, staff test servers included: their disks stay on the old storage, so delete them first, or register the new disk as part of a new node;
+- a storage equal to the backup storage, or an ID that is not a Proxmox storage ID;
+- when the node cannot read the storage (it does not exist on that node, is disabled or inactive), when it does not hold disk images, or when its size leaves the current **Reserved disk** impossible (lower the reserve in **Capacity** first).
+
+INRENT reads the node through the new storage **before** saving (the same discovery as **Test**) and saves the storage together with what it read: the node's disk size becomes the new storage's size. Nothing changes when any check fails. Audit `vps.node_updated` with `storage: {from, to}` and `diskGb: {from, to}`. Only the VM disk storage is measured afterwards (storage levels below): watch the old pool, which still holds the app VM and templates, in Proxmox.
+
+**Adding the 960 GB SSD and the 1.2 TB HDD to `pve`:** see [colocation runbook, 8. Adding disks](colocation-runbook.md#8-adding-disks-ssd-for-customer-disks-hdd-for-backups) for the Proxmox steps (LVM-Thin pool `ssd-data`, Directory storage `backup-hdd` for VZDump backups) and the order of the INRENT steps: stop accepting, set the VM disk storage, **Test**, set **Capacity** reserves, set the backup storage, a staff test server per template, accept again.
+
+### Storage levels and alerts
+
+Every 30 seconds the metrics pass records, per node, the VM disk storage's used and total GB and the backup storage's used and total GB (`VpsNodeMetric.diskUsedGb`, `diskTotalGb`, `backupUsedGb`, `backupTotalGb`; Proxmox `GET /nodes/{node}/storage/{id}/status`). From the latest reading, if it is at most 10 minutes old, each storage has a level (`packages/core/src/vpsStorage.ts`, shared by the server and the console):
+
+| Level | Used | What INRENT does |
+|---|---|---|
+| OK | below 75% | nothing |
+| WARNING | 75% or more | emails admins; nothing is refused |
+| CRITICAL | 85% or more | **VM storage:** no new server is placed on the node (orders, ISO/blank servers and staff test servers; the region shows those sizes as unavailable), no resize that grows the disk (CPU/memory-only resizes still work), no new snapshot (a snapshot queued before fails). **Backup storage:** manual backups are refused, scheduled backups on that node are recorded as failed for the day (a failed copy for the customer, `backup.failed`, a failed `snapshot.create` job with the reason in **Jobs**) and a backup queued before fails without writing. Nothing is ever deleted to make room. |
+
+Customers only see "This location is temporarily out of capacity", "The disk of this server cannot grow right now", "Snapshots are unavailable right now" or "Backups are unavailable right now"; never the node or the storage. A node without a recent reading (offline, maintenance, worker down) has no level and nothing is refused because of it.
+
+Staff see the levels as meters on each node card (VM storage and backup storage, coloured by level) and as **Cloud VPS storage** on the admin dashboard. The worker's `vps-storage-alerts` job (queue `vps-maintenance`, every 3 minutes) emails every SUPER_ADMIN and ADMIN with a verified, real address (not deleted) when a storage's level **changes**, recovery to OK included; the last level is kept in Redis (`inrent:vps:storage-level:<node>:vm|backup`, 30 days), so a level is reported once, not every run. A storage already WARNING or CRITICAL on its first reading is reported once. If no email could be sent, the change is retried on the next run. Each change is also logged by the worker.
+
+What to do at WARNING or CRITICAL: on the VM storage, free space in the pool (old customer snapshots, unused templates), move servers to another node or add disk, and turn off **Accepting** if it keeps growing (a full thin pool stops every VM on it). On the backup storage, add space or point the node at a larger backup storage; backups resume by themselves below 85%.
+
 ## 5. Acceptance checklist on the first real node
 
 - [ ] Hardware figures in admin match the machine.
@@ -316,7 +345,7 @@ The API returns the progress as `provisioning` on every server object (stage, st
 
 ## 7. More nodes
 
-Register each node with its own API URL (clustered or not). Placement picks the node with the most free memory that has the image and room for the size. Switch **Accepting** off to drain a node before maintenance.
+Register each node with its own API URL (clustered or not). Placement picks the node with the most free memory that has the image and room for the size, and skips a node whose VM disk storage is CRITICAL (see [Storage levels and alerts](#storage-levels-and-alerts)). Switch **Accepting** off to drain a node before maintenance.
 
 ## Configuration
 
@@ -335,6 +364,7 @@ Register each node with its own API URL (clustered or not). Placement picks the 
 - **Backup window.** Automatic daily backups start inside `vps.backup_window` (PlatformSetting, `HH:MM-HH:MM` India time, default `01:00-05:00`, may cross midnight). Each server gets its own minute in the window from a hash of its id; the scheduler runs every 5 minutes and queues a backup once the server's minute has passed and it has no backup since about 12 hours before that minute (a manual evening backup counts). A server with backups just turned on, or one that missed its minute, is backed up at the next run. Both settings are in **Admin → Cloud VPS → Jobs → Automatic backups**; audit action `admin.vps_backup_policy_updated`.
 - **Maintenance queues.** VPS billing, janitor, stale-job recovery and the backup scheduler run on the BullMQ queue `vps-maintenance`, metrics on `vps-metrics`, apart from the AI platform's `maintenance` queue. The worker removes the old VPS schedulers from `maintenance` at start. Metrics read each node with one `GET /nodes/{node}/qemu?full=1` listing per pass (CPU, memory and network counters of every VM, and what each guest's balloon driver reports; see Memory usage below) plus at most 10 guest-agent disk reads, cached for 10 minutes per VM; a VM's first pass after a worker start has no network rate yet, so it is recorded from the second pass (30 s later).
 - **Plan limits.** A plan may set disk read/write IOPS, disk read/write MB/s and a network rate in Mbit/s (**Admin → Cloud VPS → Plans → Limits**; empty = unlimited, which is what every existing plan has). Proxmox gets `iops_rd`, `iops_wr`, `mbps_rd`, `mbps_wr` on `scsi0` and `rate=` (MB/s) on `net0`, keeping the NIC's MAC address; with no plan rate the node's `rateMbps` applies. Limits are applied when a server is built, reinstalled or resized; servers running at the time keep their old limits until then.
+- **Snapshots per server.** `vps.max_snapshots` (PlatformSetting, default 1, 0–5; 0 turns snapshots off) in **Admin → Cloud VPS → Servers → Snapshots**, read through a one-minute cache (`getVpsMaxSnapshots`). Snapshots live in the node's thin pool and use space that is not counted as sold disk, so keep it low. Lowering it keeps the snapshots servers already have; only new ones are refused ("A server can keep 1 snapshot. Delete 3 first."). The customer console shows the current number; the marketing page, the API reference and the customer docs name no fixed number. Audit action `admin.vps_max_snapshots_updated`.
 - **Job controls.** In **Admin → Cloud VPS → Jobs** staff can retry a failed job (only kinds that are safe to repeat: firewall push, power, suspend/resume, delete, snapshot delete; and only a server's newest job) and cancel a queued one (not a delete, not a running job). A cancelled job ends failed with "Cancelled by INRENT staff." and the server is tidied up as if the job had used all its attempts. Audit actions `admin.vps_job_retried`, `admin.vps_job_cancelled`.
 
 ## ISOs, blank servers and rescue mode

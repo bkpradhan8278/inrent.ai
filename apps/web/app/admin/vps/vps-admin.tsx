@@ -10,7 +10,11 @@ import {
   planLimitsProblem,
   VPS_MAX_BACKUP_CONCURRENCY,
   VPS_MAX_DAILY_CREATE_CAP,
+  VPS_MAX_MAX_SNAPSHOTS,
   VPS_MAX_NEW_ORG_SERVER_CAP,
+  VPS_MIN_MAX_SNAPSHOTS,
+  VPS_STORAGE_CRITICAL_PCT,
+  VPS_STORAGE_WARNING_PCT,
   VPS_MIN_DAILY_CREATE_CAP,
   VPS_MIN_BACKUP_CONCURRENCY,
   VPS_MIN_NEW_ORG_SERVER_CAP,
@@ -61,6 +65,7 @@ import {
   setSuspendedDeleteDaysAction,
   setVpsBackupPolicyAction,
   setVpsCreateCapsAction,
+  setVpsMaxSnapshotsAction,
   setRegionEnabledAction,
   setTemplateAction,
   setWindowsCustomerEnabledAction,
@@ -156,6 +161,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
           parked={data.instances.filter((i) => i.status === "SUSPENDED" && i.suspendedReason === "billing").length}
         />
         <CreateCapsPolicy caps={data.createCaps} canWrite={canWrite} />
+        <SnapshotPolicy max={data.maxSnapshots} canWrite={canWrite} />
         {data.instances.length === 0 ? (
           <EmptyState icon={Server} title="No customer servers yet" />
         ) : (
@@ -343,7 +349,10 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                       <div className="mt-1 text-[12px] text-danger">{n.lastError}</div>
                     ) : null}
                     {n.driver === "PROXMOX" ? (
-                      <BackupStorage node={n} canWrite={canWrite} />
+                      <>
+                        <VmDiskStorage node={n} canWrite={canWrite} />
+                        <BackupStorage node={n} canWrite={canWrite} />
+                      </>
                     ) : null}
                   </div>
                   {canWrite ? (
@@ -409,6 +418,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                     unit="GB disk"
                   />
                 </div>
+                <StorageMeters node={n} />
                 <div className="mt-2 text-[11.5px] text-fg-subtle">
                   {n.capacity.instances} server{n.capacity.instances === 1 ? "" : "s"} · CPU
                   overcommit {n.cpuOvercommit}× (shared vCPUs per core) · RAM overcommit{" "}
@@ -2043,6 +2053,176 @@ function BackupStorage({ node, canWrite }: { node: NodeRow; canWrite: boolean })
           </Button>
         </>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * How many snapshots one server may keep ("vps.max_snapshots"). Snapshots live in the node's thin
+ * pool and are not counted as sold disk, so the default is 1; 0 turns them off. Lowering it keeps
+ * the snapshots servers already have.
+ */
+function SnapshotPolicy({ max, canWrite }: { max: number; canWrite: boolean }) {
+  const { pending, run } = useAction();
+  const [value, setValue] = React.useState(String(max));
+  const valid = whole(value, VPS_MIN_MAX_SNAPSHOTS, VPS_MAX_MAX_SNAPSHOTS);
+  return (
+    <form
+      className="panel mb-4 grid gap-3 rounded-xl p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() => setVpsMaxSnapshotsAction(Number(value)), { success: "Snapshot limit saved" });
+      }}
+    >
+      <div className="text-[13px] font-medium text-fg">Snapshots</div>
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+        <div className="grid gap-1.5">
+          <Label htmlFor="max-snapshots">Snapshots per server</Label>
+          <Input
+            id="max-snapshots"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            inputMode="numeric"
+            className="h-9 w-20 font-mono"
+            disabled={!canWrite}
+            aria-invalid={!valid}
+          />
+        </div>
+        {canWrite ? (
+          <Button type="submit" size="sm" disabled={pending || !valid || Number(value) === max}>
+            Save
+          </Button>
+        ) : null}
+      </div>
+      <FieldHint>
+        Snapshots use thin-pool space that is not counted as sold disk, so keep this low (
+        {VPS_MIN_MAX_SNAPSHOTS} to {VPS_MAX_MAX_SNAPSHOTS}; 0 turns snapshots off). Lowering it keeps
+        the snapshots servers already have; only new ones are refused.
+      </FieldHint>
+    </form>
+  );
+}
+
+/**
+ * Where a Proxmox node puts customer VM disks. It changes only while the node is not accepting
+ * orders and has no servers; the service reads the storage from the node before saving it, and the
+ * node's disk size becomes that storage's size.
+ */
+function VmDiskStorage({ node, canWrite }: { node: NodeRow; canWrite: boolean }) {
+  const { pending, run } = useAction();
+  const current = String((node.driverConfig as { storage?: string }).storage ?? "");
+  const [value, setValue] = React.useState(current);
+  const servers = node.capacity.instances;
+  const blocked = node.accepting
+    ? "Turn off Accepting first: the VM disk storage changes only while the node takes no orders."
+    : servers
+      ? `This node has ${servers} server${servers === 1 ? "" : "s"}: their disks stay where they are, so the storage cannot change. Delete them first.`
+      : null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px]">
+      <span className="text-fg-subtle">
+        VM disks → <span className="font-mono text-fg-muted">{current || "unset"}</span>
+      </span>
+      {canWrite ? (
+        <>
+          <Input
+            aria-label="VM disk storage"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder="ssd-data"
+            className="h-7 w-36 font-mono text-[12.5px]"
+            disabled={!!blocked}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={pending || !!blocked || !value.trim() || value.trim() === current}
+            title={blocked ?? undefined}
+            onClick={() =>
+              run(() => updateNodeAction(node.id, { storage: value }), {
+                success: "VM disk storage saved; the node's disk size was read from it",
+              })
+            }
+          >
+            Change
+          </Button>
+          {blocked ? <span className="text-fg-subtle">{blocked}</span> : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+type StorageReading = NodeRow["storage"]["vm"];
+
+const LEVEL_BAR: Record<NonNullable<StorageReading>["level"], string> = {
+  OK: "h-full bg-accent",
+  WARNING: "h-full bg-amber",
+  CRITICAL: "h-full bg-danger",
+};
+const LEVEL_BADGE: Record<NonNullable<StorageReading>["level"], "success" | "amber" | "danger"> = {
+  OK: "success",
+  WARNING: "amber",
+  CRITICAL: "danger",
+};
+
+function StorageMeter({ label, id, reading }: { label: string; id: string; reading: StorageReading }) {
+  return (
+    <div className="min-w-28">
+      <div className="mb-1 flex items-center justify-between gap-2 text-[11.5px] text-fg-subtle">
+        <span className="truncate">
+          {label} <span className="font-mono">{id}</span>
+          {reading ? (
+            <>
+              {" "}
+              · {reading.usedGb}/{reading.totalGb} GB
+            </>
+          ) : null}
+        </span>
+        {reading ? (
+          <Badge variant={LEVEL_BADGE[reading.level]}>
+            {reading.level === "OK" ? `${reading.pct}%` : `${reading.pct}% ${reading.level.toLowerCase()}`}
+          </Badge>
+        ) : (
+          <span>no recent reading</span>
+        )}
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-surface-3">
+        {reading ? (
+          <div className={LEVEL_BAR[reading.level]} style={{ width: `${Math.min(100, reading.pct)}%` }} />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** Measured fill of the VM disk storage and the backup storage, coloured by level. */
+function StorageMeters({ node }: { node: NodeRow }) {
+  const cfg = node.driverConfig as { storage?: string; backupStorage?: string };
+  const sim = node.driver === "SIMULATOR";
+  const { vm, backup } = node.storage;
+  const critical = vm?.level === "CRITICAL" || backup?.level === "CRITICAL";
+  return (
+    <div className="mt-3 grid gap-2">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <StorageMeter label="VM storage" id={sim ? "simulated" : cfg.storage || "unset"} reading={vm} />
+        <StorageMeter
+          label="Backup storage"
+          id={sim ? "simulated" : cfg.backupStorage || cfg.storage || "unset"}
+          reading={backup}
+        />
+      </div>
+      <div className={critical ? "text-[11.5px] text-danger" : "text-[11.5px] text-fg-subtle"}>
+        {vm?.level === "CRITICAL"
+          ? "VM storage is critical: no new servers are placed here, disks do not grow and new snapshots are refused. "
+          : null}
+        {backup?.level === "CRITICAL"
+          ? "Backup storage is critical: manual and scheduled backups are stopped here; existing backups are kept. "
+          : null}
+        Used as measured on the node, snapshots and templates included. Warning at{" "}
+        {VPS_STORAGE_WARNING_PCT}%, critical at {VPS_STORAGE_CRITICAL_PCT}%; staff are emailed when a
+        level changes.
+      </div>
     </div>
   );
 }

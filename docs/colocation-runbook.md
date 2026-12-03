@@ -651,8 +651,11 @@ disk 150 GB (set on 3 Dec 2026; it was 170 GB with 7 templates). The dialog is a
 16 GB = VM 110 (8) + Proxmox (~3) + QEMU overhead of up to ~23 customer VMs (~4-5) + headroom;
 150 GB = VM 110 (80, counted at its full size) + templates (~22) + one template refresh (~8) + ~40 GB
 for snapshots and restores, so the thin pool never fills up. Customer snapshots are not counted as
-sold disk and nothing alerts on thin-pool usage yet, so do not lower it further until both are
-fixed. The meters on the node card show the result.
+sold disk: keep **Snapshots per server** low (default 1). INRENT measures the pool every 30 seconds,
+emails admins at 75% and stops new servers, disk growth and snapshots on the node at 85%
+([Storage levels and alerts](cloud-vps.md#storage-levels-and-alerts)). The meters on the node card
+show the result. After the new SSD is added ([8](#8-adding-disks-ssd-for-customer-disks-hdd-for-backups)),
+the reserve is for the new pool only.
 
 ### 4.7 Backup storage off the host
 
@@ -828,6 +831,93 @@ node.
       `bash build-windows-template.sh 9010 --replace --bridge vmbr1 --ip 192.168.1.209/24 --gw 192.168.1.16`.
 - [ ] Update [docs/deployment.md](deployment.md) and [docs/cloud-vps.md](cloud-vps.md) if anything
       ended up different from this plan.
+
+## 8. Adding disks: SSD for customer disks, HDD for backups
+
+The plan for `pve`: a 960 GB enterprise SSD (power-loss protection, TLC) as a separate LVM-thin pool
+`ssd-data` for customer disks, and a 1.2 TB HDD as a Directory storage `backup-hdd` for VZDump
+backups. VM 110 and the templates stay on `local-lvm`. Do this at your own site before the move
+if you can; if the node already takes orders, do it in a quiet hour: the node takes no orders from
+step 8.3.1 to 8.3.8, and its storage can only change while it has **no servers** (staff test
+servers included).
+
+### 8.1 Proxmox: the SSD as an LVM-thin pool
+
+1. Fit the disks (with their 2.5-inch trays) and boot. On pve, find the new disks by size, model
+   and serial; do **not** touch the disk that holds Proxmox:
+
+   ```sh
+   lsblk -o NAME,SIZE,MODEL,SERIAL,MOUNTPOINT
+   ```
+
+2. GUI: **pve → Disks → LVM-Thin → Create: Thinpool**: Disk = the 960 GB SSD, Name `ssd-data`,
+   **Add Storage** ticked. Proxmox creates the volume group and the thin pool and adds the storage
+   `ssd-data` (content Disk image, Container). If the disk was used before, first **Disks → (disk)
+   → Wipe Disk**. The same from the shell (replace `/dev/sdX` with the SSD):
+
+   ```sh
+   pvcreate /dev/sdX
+   vgcreate ssd-data /dev/sdX
+   lvcreate -l 95%FREE --thinpool ssd-data ssd-data   # 5% left for thin-pool metadata growth
+   pvesm add lvmthin ssd-data --vgname ssd-data --thinpool ssd-data --content images,rootdir --nodes pve
+   ```
+
+3. Check: `pvesm status | grep ssd-data` shows it **active** with about 860-890 GB total.
+   INRENT's token has its datastore rights on `/`, so they reach the new storage without changes.
+
+### 8.2 Proxmox: the HDD as a backup directory
+
+1. GUI: **pve → Disks → Directory → Create**: Disk = the 1.2 TB HDD, Filesystem `ext4`, Name
+   `backup-hdd`, **Add Storage** ticked. Proxmox formats it, mounts it at `/mnt/pve/backup-hdd` and
+   adds the storage.
+2. **Datacenter → Storage → backup-hdd → Edit**: Content = **VZDump backup file** only; **Backup
+   Retention** tab: **Keep all backups** (INRENT keeps 7 automatic backups per server and deletes
+   the rest itself; Proxmox must not prune archives INRENT still lists). From the shell:
+
+   ```sh
+   pvesm set backup-hdd --content backup --prune-backups keep-all=1
+   pvesm status | grep backup-hdd
+   ```
+
+### 8.3 INRENT
+
+**Admin → Cloud VPS → Nodes → `pve-01`**:
+
+1. Switch **Accepting** off.
+2. Delete every server on the node (**Servers** tab; staff test servers too). INRENT refuses to
+   change the storage while any exists, because their disks stay on `local-lvm`.
+3. **VM disks** → `ssd-data` → **Change**. INRENT reads the storage through the node first and
+   refuses if Proxmox does not know it, it is inactive or holds no disk images; on success the
+   node's disk becomes the pool's size (about 860 GB). Audited as `vps.node_updated` with the old
+   and new storage and disk size.
+4. **Test**: the hardware line shows the new disk size.
+5. **Capacity**: the reserves are now for the new pool only (VM 110 and the templates are on
+   `local-lvm`). Reserved disk about 10% of the pool (e.g. 90 GB) for snapshots and restores;
+   Reserved RAM stays 16 GB. Check the disk meter.
+6. **Backup storage** → `backup-hdd` → **Save**, then **Test**. The "Backups on this host" warning
+   stays (the HDD is in the same server); an off-site copy is still needed
+   ([4.7](#47-backup-storage-off-the-host)).
+7. Switch **Accepting** on, then a staff test server for every template you sell (**Servers →
+   Create test server**). On pve, `qm config <vmid> | grep scsi0` shows `ssd-data:`. On one of
+   them: take a snapshot, **Back up now**, restore the backup; `ls /mnt/pve/backup-hdd/dump/` shows
+   the archive. Then delete the test servers.
+8. Check the two storage meters on the node card (VM storage `ssd-data`, backup storage
+   `backup-hdd`) show real figures within a minute.
+9. **Servers → Snapshots**: snapshots per server (default 1). Snapshot space is not counted as sold
+   disk; keep it low.
+
+### 8.4 Storage levels and alerts
+
+INRENT now watches `ssd-data` and `backup-hdd` (not `local-lvm` any more: check it in Proxmox,
+**pve → local-lvm → Summary**, after template rebuilds). At 75% the admins (SUPER_ADMIN and ADMIN,
+verified email) get an email; at 85% INRENT stops placing new servers on the node, growing disks
+and taking snapshots (VM storage), or stops backups (backup storage, recorded as failed for the
+day); nothing is deleted. Another email comes when the level goes back. Details:
+[Storage levels and alerts](cloud-vps.md#storage-levels-and-alerts).
+
+**Risk to keep in mind:** one SSD has no copy. If it fails, every customer server is down until it
+is restored from `backup-hdd`, and only servers with backups on can be restored. Add a second
+identical SSD and mirror it when customers grow.
 
 ## Gaps in the code
 

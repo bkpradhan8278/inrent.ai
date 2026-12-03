@@ -986,6 +986,52 @@ describe("ProxmoxDriver", () => {
       shared: true,
     });
   });
+
+  it("measures the VM disk storage and the backup storage (storage levels)", async () => {
+    backupStorage = {
+      storage: "backups",
+      type: "dir",
+      content: "backup",
+      total: 1117 * 1024 ** 3,
+      used: 300 * 1024 ** 3,
+    };
+    expect(await new ProxmoxDriver(node()).usage()).toEqual({
+      cpuPct: 25,
+      ramUsedMb: 100 * 1024,
+      diskUsedGb: 800,
+      diskTotalGb: 3500,
+      backup: { usedGb: 300, totalGb: 1117 },
+      load1: 3.1,
+    });
+    // A backup storage Proxmox gives no figures for (or cannot read) is unknown, never a failure.
+    backupStorage = { storage: "backups", type: "pbs" };
+    expect((await new ProxmoxDriver(node()).usage()).backup).toBeNull();
+    rejectPath = /storage\/backups\/status/;
+    const u = await new ProxmoxDriver(node()).usage();
+    expect(u.backup).toBeNull();
+    expect(u.diskUsedGb).toBe(800);
+  });
+
+  it("describes the VM disk storage on discovery, to prove a new one before it is saved", async () => {
+    // Point the VM disks at the storage the fake answers for "backups".
+    const onPool = node({ driverConfig: { ...node().driverConfig, storage: "backups", backupStorage: "local" } });
+    backupStorage = {
+      storage: "backups",
+      type: "lvmthin",
+      active: 1,
+      content: "images,rootdir",
+      total: 894 * 1024 ** 3,
+      used: 0,
+    };
+    const info = await new ProxmoxDriver(onPool).discover();
+    expect(info.diskGb).toBe(894);
+    expect(info.vmStorage).toEqual({ type: "lvmthin", active: true, content: ["images", "rootdir"] });
+    backupStorage = { ...backupStorage, active: 0 };
+    expect((await new ProxmoxDriver(onPool).discover()).vmStorage?.active).toBe(false);
+    // A storage the node does not have fails discovery.
+    rejectPath = /storage\/backups\/status/;
+    await expect(new ProxmoxDriver(onPool).discover()).rejects.toThrow(DriverError);
+  });
   it("applies the plan's disk and network limits on configure, keeping the NIC's MAC", async () => {
     const d = new ProxmoxDriver(node({ driverConfig: { ...node().driverConfig, rateMbps: 200 } }));
     const { ref } = await d.cloneVm(spec);

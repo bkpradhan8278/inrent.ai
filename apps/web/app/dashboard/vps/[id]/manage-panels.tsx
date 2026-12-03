@@ -337,6 +337,7 @@ export function BackupsPanel({
   purgeAt,
   priceMonthlyCents,
   surchargePct,
+  maxSnapshots,
   canWrite,
   busy,
   usable,
@@ -348,6 +349,8 @@ export function BackupsPanel({
   purgeAt: string | null;
   priceMonthlyCents: number;
   surchargePct: number;
+  /** Snapshots one server may keep (a platform setting; 0 = snapshots are off). */
+  maxSnapshots: number;
   canWrite: boolean;
   busy: boolean;
   usable: boolean;
@@ -359,6 +362,8 @@ export function BackupsPanel({
   );
   const [confirmOff, setConfirmOff] = React.useState(false);
   const snapshots = copies.filter((c) => c.kind === "SNAPSHOT");
+  /** Snapshots that count towards the cap (failed ones do not, as on the server). */
+  const kept = snapshots.filter((c) => c.status !== "ERROR").length;
   const backups = copies.filter((c) => c.kind === "BACKUP");
   /** Automatic backups that are deleted once backups have been off for a week. */
   const expiring = backups.filter(
@@ -487,10 +492,14 @@ export function BackupsPanel({
 
       <Section
         title="Snapshots"
-        description="Instant copies of the disk for rolling back a risky change. Up to 3 per server, free. Stored on the same machine, so they are not a replacement for backups."
+        description={
+          maxSnapshots > 0
+            ? `Instant copies of the disk for rolling back a risky change. Up to ${maxSnapshots} per server, free. Stored on the same machine, so they are not a replacement for backups.`
+            : "Snapshots are not available. Use backups to keep copies of this server."
+        }
       >
         {list(snapshots, "No snapshots yet.")}
-        {canWrite ? (
+        {canWrite && maxSnapshots > 0 ? (
           <div className="mt-3 flex flex-wrap items-end gap-2">
             <div className="grid gap-1.5">
               <Label htmlFor="snap-name">Name</Label>
@@ -505,7 +514,7 @@ export function BackupsPanel({
             </div>
             <Button
               size="sm"
-              disabled={pending || busy || !usable || snapshots.length >= 3}
+              disabled={pending || busy || !usable || kept >= maxSnapshots}
               onClick={async () =>
                 (await run(() => createSnapshotAction(id, name), { success: "Taking snapshot" })) &&
                 setName("")
@@ -513,8 +522,12 @@ export function BackupsPanel({
             >
               <Camera /> Take snapshot
             </Button>
-            {snapshots.length >= 3 ? (
-              <FieldHint>Delete a snapshot to take another.</FieldHint>
+            {kept >= maxSnapshots ? (
+              <FieldHint>
+                {kept > maxSnapshots
+                  ? `A server can now keep ${maxSnapshots}. Your snapshots are kept; delete ${kept - maxSnapshots + 1} to take another.`
+                  : "Delete a snapshot to take another."}
+              </FieldHint>
             ) : null}
           </div>
         ) : null}
