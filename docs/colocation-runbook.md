@@ -25,22 +25,22 @@ dc() { docker compose -p inrent-prod --env-file ../.env.production -f docker-com
 Read from the host on 2 Dec 2026. Re-check them the week before the move (the commands are in
 [1.4](#14-record-the-current-configuration)).
 
-| Item                           | Today                                                                                                                                                                                                                                                                                         |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Hardware                       | Lenovo SR650, 2× Xeon Gold 6138 (40 cores / 80 threads), 62.5 GB RAM (4 of 24 slots), one 446 GB SSD virtual drive on the Broadcom SAS3516 RAID controller (ThinkSystem RAID 930-16i), 1 of 8 bays used: **no disk redundancy**                                                               |
-| BMC                            | Lenovo XClarity Controller (XCC) at `https://192.168.1.36`                                                                                                                                                                                                                                    |
-| Proxmox                        | VE 9.2.2, node `pve`, hostname `pve.local` (`/etc/hosts`: `192.168.1.16 pve.local pve`)                                                                                                                                                                                                       |
-| Network                        | `vmbr0` = `192.168.1.16/24`, gateway `192.168.1.1`, on `nic1` (port 2 of the first Intel 82571 PCIe card, MAC `e4:1f:13:fa:f1:e0`, 1 Gbit/s). `nic0`, `nic2`, `nic3` unused. IP forwarding on (Tailscale's `/etc/sysctl.d/99-tailscale.conf`).                                                |
-| DNS on the host                | `/etc/resolv.conf` is written by Tailscale (MagicDNS `100.100.100.100`), which forwards everything else to **`192.168.1.1`, the office router**. That address does not exist at the DC, so this must change (step [1.6](#16-make-the-host-independent-of-the-office-network-pve)).            |
-| Tailscale                      | Advertises `192.168.1.16/32` (host), `192.168.1.36/32` (BMC), `192.168.1.192/27` (VM 110 and the test VPS addresses). Node key expires **2027-05-25**.                                                                                                                                        |
-| `inrent-ts-bridge-nat.service` | Enabled. Stops a second SNAT when laptop → Tailscale → VPS traffic crosses a VM firewall bridge. Only matters for Tailscale routes to VMs that have the firewall on.                                                                                                                          |
-| Proxmox firewall               | Datacenter firewall **on**, input and output policy ACCEPT, no rules, no host rules. Detected local network `192.168.1.0/24`.                                                                                                                                                                 |
-| Host SSH                       | Root login with a password is allowed. `root@pam` has no second factor.                                                                                                                                                                                                                       |
-| Storage                        | `local` (directory `/var/lib/vz`: ISOs, backups; ~94 GB, 23 GB of it ISOs) and `local-lvm` (thin pool, ~318 GB, VM disks). **Both on the same single disk.** No Proxmox backup jobs.                                                                                                          |
-| VMs                            | 110 `inrent-app`: 4 vCPU, 8 GB, 80 GB on `local-lvm`, `net0` virtio `BC:24:11:F0:8A:F9` on `vmbr0`, cloud-init `ip=192.168.1.220/24,gw=192.168.1.1`, nameservers `1.1.1.1 8.8.8.8`, starts at boot (order 1). Templates 9002–9007 and 9010.                                                   |
-| API certificate                | `/etc/pve/local/pve-ssl.pem`, SHA-256 `CB:AD:DB:24:2D:E2:16:B2:CE:C7:85:72:6E:54:27:28:73:64:D1:81:9B:F1:BC:49:2D:12:23:C5:2E:39:96:49`, valid until **2028-11-24**                                                                                                                           |
-| INRENT (production)            | Node `pve-01`: API URL `https://192.168.1.16:8006` + the fingerprint above, VM storage `local-lvm`, backup storage `local`, bridge `vmbr0`. Region `in-test-1`, **disabled** (only staff test servers can use it). IP pool `192.168.1.210`–`192.168.1.219`, gateway `192.168.1.1`, prefix 24. |
-| Website                        | Docker Compose project `inrent-prod` in VM 110, reached only through a Cloudflare Tunnel (outbound from VM 110), so a new IP address does not affect it. Every public hostname is a proxied tunnel CNAME.                                                                                     |
+| Item                           | Today                                                                                                                                                                                                                                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Hardware                       | Lenovo SR650, 2× Xeon Gold 6138 (40 cores / 80 threads), 62.5 GB RAM (4 of 24 slots), one 446 GB SSD virtual drive on the Broadcom SAS3516 RAID controller (ThinkSystem RAID 930-16i), 1 of 8 bays used: **no disk redundancy**                                                                        |
+| BMC                            | Lenovo XClarity Controller (XCC) at `https://192.168.1.36`                                                                                                                                                                                                                                             |
+| Proxmox                        | VE 9.2.2, node `pve`, hostname `pve.local` (`/etc/hosts`: `192.168.1.16 pve.local pve`)                                                                                                                                                                                                                |
+| Network                        | `vmbr0` = `192.168.1.16/24`, gateway `192.168.1.1`, on `nic1` (port 2 of the first Intel 82571 PCIe card, MAC `e4:1f:13:fa:f1:e0`, 1 Gbit/s). `nic0`, `nic2`, `nic3` unused. IP forwarding on (Tailscale's `/etc/sysctl.d/99-tailscale.conf`).                                                         |
+| DNS on the host                | `/etc/resolv.conf` is written by Tailscale (MagicDNS `100.100.100.100`), which forwards everything else to **`192.168.1.1`, the office router**. That address does not exist at the DC, so this must change (step [1.6](#16-make-the-host-independent-of-the-office-network-pve)).                     |
+| Tailscale                      | Advertises `192.168.1.16/32` (host), `192.168.1.36/32` (BMC), `192.168.1.192/27` (VM 110 and the test VPS addresses). Node key expires **2027-05-25**.                                                                                                                                                 |
+| `inrent-ts-bridge-nat.service` | Enabled. Stops a second SNAT when laptop → Tailscale → VPS traffic crosses a VM firewall bridge. Only matters for Tailscale routes to VMs that have the firewall on.                                                                                                                                   |
+| Proxmox firewall               | Datacenter firewall **on**, input and output policy ACCEPT, no rules, no host rules. Detected local network `192.168.1.0/24`.                                                                                                                                                                          |
+| Host SSH                       | Root login with a password is allowed. `root@pam` has no second factor.                                                                                                                                                                                                                                |
+| Storage                        | `local` (directory `/var/lib/vz`: ISOs, backups; ~94 GB, 23 GB of it ISOs) and `local-lvm` (thin pool, ~318 GB, VM disks). **Both on the same single disk.** No Proxmox backup jobs.                                                                                                                   |
+| VMs                            | 110 `inrent-app`: 4 vCPU, 8 GB, 80 GB on `local-lvm`, `net0` virtio `BC:24:11:F0:8A:F9` on `vmbr0`, cloud-init `ip=192.168.1.220/24,gw=192.168.1.1`, nameservers `1.1.1.1 8.8.8.8`, starts at boot (order 1). Templates 9002–9005 and 9010 (9006 AlmaLinux and 9007 Rocky were retired on 3 Dec 2026). |
+| API certificate                | `/etc/pve/local/pve-ssl.pem`, SHA-256 `CB:AD:DB:24:2D:E2:16:B2:CE:C7:85:72:6E:54:27:28:73:64:D1:81:9B:F1:BC:49:2D:12:23:C5:2E:39:96:49`, valid until **2028-11-24**                                                                                                                                    |
+| INRENT (production)            | Node `pve-01`: API URL `https://192.168.1.16:8006` + the fingerprint above, VM storage `local-lvm`, backup storage `local`, bridge `vmbr0`. Region `in-test-1`, **disabled** (only staff test servers can use it). IP pool `192.168.1.210`–`192.168.1.219`, gateway `192.168.1.1`, prefix 24.          |
+| Website                        | Docker Compose project `inrent-prod` in VM 110, reached only through a Cloudflare Tunnel (outbound from VM 110), so a new IP address does not affect it. Every public hostname is a proxied tunnel CNAME.                                                                                              |
 
 ## The plan in one picture
 
@@ -305,7 +305,7 @@ they would have no working network. Today the region is disabled, so only staff 
 exist. Check:
 
 - **Admin → Servers**: delete every server (staff test servers) on `pve-01`.
-- On pve, `qm list` must show only 110 and the templates 9002–9007, 9010.
+- On pve, `qm list` must show only 110 and the templates 9002–9005, 9010.
 
 If a real customer server exists at this point, do not move yet: agree with the customer to
 recreate it in the new region after the move (they back up their data first; INRENT can add credit
@@ -373,7 +373,7 @@ Someone must be physically at the server: once the host is off, Tailscale is gon
    they are:
 
    ```sh
-   vzdump 110 9002 9003 9004 9005 9006 9007 9010 --storage inrent-move --mode stop --compress zstd --notes-template 'pre-colocation {{guestname}}'
+   vzdump 110 9002 9003 9004 9005 9010 --storage inrent-move --mode stop --compress zstd --notes-template 'pre-colocation {{guestname}}'
    tar czf /mnt/inrent-move/pve-host-config-$(date +%F).tgz /etc/pve /etc/network /etc/hosts /etc/hostname \
      /etc/systemd/system/inrent-ts-bridge-nat.service /etc/sysctl.d /etc/vzdump.conf /root/inrent
    ls -lh /mnt/inrent-move/dump /mnt/inrent-move/*.tgz
@@ -685,7 +685,7 @@ warning disappears.
 ### 4.9 Images and plans
 
 **Admin → Images**: the images you sell are **Offered** and each has a template on `pve-01` (the
-mappings 9002–9007 and 9010 are unchanged by the move). **Admin → Plans**: prices set, the plans you
+mappings 9002–9005 and 9010 are unchanged by the move). **Admin → Plans**: prices set, the plans you
 sell on sale. **Images → ISO library**: the ISOs show **Ready** (the files stayed on `local`).
 
 ### 4.10 Open the region

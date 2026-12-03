@@ -52,6 +52,9 @@ POLL=${DEPLOY_POLL_SECONDS:-5}
 STABLE_SECONDS=${DEPLOY_STABLE_SECONDS:-20}
 MIN_FREE_MB=${DEPLOY_MIN_FREE_MB:-3072}
 PRUNE=${DEPLOY_PRUNE:-1}
+# Build cache kept after a successful deploy (most recently used first), so the next build stays fast
+# while old layers stop filling the disk. Only applies with DEPLOY_PRUNE=1.
+BUILD_CACHE_GB=${DEPLOY_BUILD_CACHE_GB:-10}
 SELF=$0
 
 HAVE_LOCK=0
@@ -273,7 +276,8 @@ restore_local_tags() {
 }
 
 # Drop rev-* tags of releases that are neither running nor app.prev, then (DEPLOY_PRUNE=1, the
-# default) dangling images, which is what frees the disk. Build cache is left alone.
+# default) dangling images and build cache beyond DEPLOY_BUILD_CACHE_GB, which is what frees the
+# disk. Images of the running release and app.prev are always kept, so a rollback never rebuilds.
 prune_images() {
   keep_a=$(rev_tag "$(revision_of "$APP")")
   keep_b=$(rev_tag "$(revision_of "$PREV")")
@@ -283,7 +287,13 @@ prune_images() {
       *) docker image rm "$ref" >/dev/null 2>&1 || true ;;
     esac
   done
-  if [ "$PRUNE" = 1 ]; then docker image prune -f >/dev/null 2>&1 || true; fi
+  if [ "$PRUNE" = 1 ]; then
+    docker image prune -f >/dev/null 2>&1 || true
+    case "$BUILD_CACHE_GB" in
+      '' | *[!0-9]*) warn "DEPLOY_BUILD_CACHE_GB must be a whole number of GB; build cache not pruned." ;;
+      *) docker builder prune -af --keep-storage "${BUILD_CACHE_GB}GB" >/dev/null 2>&1 || true ;;
+    esac
+  fi
 }
 
 # Deploys never touch postgres, redis or cloudflared. Say so when the new compose files change them.

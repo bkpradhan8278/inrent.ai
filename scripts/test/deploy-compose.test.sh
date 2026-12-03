@@ -126,6 +126,7 @@ check "deploy builds the images with the release commit (INRENT_RELEASE)" '[ "$(
 check "deploy restarts services without building or touching dependencies" 'calls | grep -q "compose .* up -d --no-deps --no-build gateway worker console web$"'
 check "deploy keeps the old images under the old revision tag" '[ "$(ref inrent/web:rev-111111111111)" = img-111111111111-web ] && [ "$(ref inrent/migrate:rev-111111111111)" = img-111111111111-migrate ]'
 check "deploy prunes revision tags of older releases" '[ -z "$(ref inrent/gateway:rev-deadbeef0000)" ]'
+check "deploy trims the build cache to 10 GB" 'calls | grep -q "docker builder prune -af --keep-storage 10GB$"'
 check "deploy removes the uploaded archive and releases the lock" '[ ! -f "$ROOT/deploy/releases/$NEW_SHA.tar.gz" ] && [ ! -d "$ROOT/deploy/lock" ]'
 check "deploy checks the health URLs" 'calls | grep -q "^curl .*http://a/ready" && calls | grep -q "^curl .*http://b/api/health"'
 teardown

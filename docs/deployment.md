@@ -137,10 +137,14 @@ Settings (environment variables on the deploying machine):
 | `DEPLOY_HEALTH_TIMEOUT` | `180`                | seconds before a rollback                                        |
 | `DEPLOY_STABLE_SECONDS` | `20`                 | minimum seconds between the restart and "healthy"                |
 | `DEPLOY_MIN_FREE_MB`    | `3072`               | free space required on `/opt/inrent` and Docker's data root      |
-| `DEPLOY_PRUNE`          | `1`                  | `0` keeps dangling images after a deploy                         |
+| `DEPLOY_PRUNE`          | `1`                  | `0` keeps dangling images and all build cache after a deploy     |
+| `DEPLOY_BUILD_CACHE_GB` | `10`                 | build cache kept after a deploy (most recently used first)       |
 | `DEPLOY_FORCE`          | `0`                  | `1` rebuilds the commit that is already running                  |
 
-Docker's build cache is never pruned automatically. If disk gets tight, run `docker builder prune` on the host.
+After every successful deploy the build cache is trimmed to `DEPLOY_BUILD_CACHE_GB` (it had grown to
+52 GB of the app VM's 77 GB by 3 Dec 2026). Images of the running release and of `app.prev` are never
+removed. To free more by hand: `docker builder prune -af --keep-storage 10GB`, then `fstrim -v /` so
+Proxmox's thin pool gets the space back.
 
 ## Deploying from GitHub Actions
 

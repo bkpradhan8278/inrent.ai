@@ -10,7 +10,7 @@
 #   DEPLOY_SSH_PORT      optional, default 22
 #   DEPLOY_REMOTE_ROOT   optional, default /opt/inrent
 #   Passed through to the host when set: DEPLOY_HEALTH_URLS, DEPLOY_HEALTH_TIMEOUT,
-#   DEPLOY_POLL_SECONDS, DEPLOY_MIN_FREE_MB, DEPLOY_FORCE, DEPLOY_PRUNE (see scripts/lib/compose-remote.sh).
+#   DEPLOY_POLL_SECONDS, DEPLOY_MIN_FREE_MB, DEPLOY_FORCE, DEPLOY_PRUNE, DEPLOY_BUILD_CACHE_GB (see scripts/lib/compose-remote.sh).
 
 REMOTE_ROOT=${DEPLOY_REMOTE_ROOT:-/opt/inrent}
 RECONNECT_SECONDS=${DEPLOY_RECONNECT_SECONDS:-10}
@@ -85,7 +85,7 @@ remote() {
 # remote_helper <args...> — runs scripts/lib/compose-remote.sh (as uploaded) on the host.
 remote_helper() {
   cmd="INRENT_ROOT=$(shq "$REMOTE_ROOT")"
-  for var in DEPLOY_HEALTH_URLS DEPLOY_HEALTH_TIMEOUT DEPLOY_POLL_SECONDS DEPLOY_MIN_FREE_MB DEPLOY_FORCE DEPLOY_PRUNE; do
+  for var in DEPLOY_HEALTH_URLS DEPLOY_HEALTH_TIMEOUT DEPLOY_POLL_SECONDS DEPLOY_MIN_FREE_MB DEPLOY_FORCE DEPLOY_PRUNE DEPLOY_BUILD_CACHE_GB; do
     eval "isset=\${$var+x} value=\${$var-}"
     # shellcheck disable=SC2154 # isset and value are assigned by the eval above
     [ -z "$isset" ] || cmd="$cmd $var=$(shq "$value")"

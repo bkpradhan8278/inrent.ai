@@ -3,7 +3,7 @@
 # cloud images, keeping each VMID, so nothing changes in INRENT admin. Run as root on the Proxmox
 # node, off-peak.
 #
-#   bash refresh-templates.sh [image ...]      default: all images below
+#   bash refresh-templates.sh [image ...]      default: the offered images (ORDER below)
 #
 # Logs go to /var/log/inrent-templates/<date>.log and the script carries on after a failed image.
 # A failure before the swap, or a template that stays locked by running clones, leaves the old
@@ -22,7 +22,9 @@ declare -A VMIDS=(
   [almalinux-9]=9006
   [rocky-9]=9007
 )
-ORDER=(ubuntu-24.04 ubuntu-22.04 debian-13 debian-12 almalinux-9 rocky-9)
+# almalinux-9 and rocky-9 were retired on 3 Dec 2026 (templates destroyed, images off in INRENT), so
+# a monthly refresh does not rebuild them; name them explicitly to build them again.
+ORDER=(ubuntu-24.04 ubuntu-22.04 debian-13 debian-12)
 [ $# -gt 0 ] && ORDER=("$@")
 
 LOG_DIR="${INRENT_TEMPLATE_LOG_DIR:-/var/log/inrent-templates}"

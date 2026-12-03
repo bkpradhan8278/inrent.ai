@@ -75,9 +75,9 @@ INRENT turns off cloud-init's package upgrade at first boot, so a template must 
 | `ubuntu-22.04` | 9002 | `tpl-ubuntu-22.04` |
 | `debian-13` | 9005 | `tpl-debian-13` |
 | `debian-12` | 9004 | `tpl-debian-12` |
-| `almalinux-9` | 9006 | `tpl-almalinux-9` |
-| `rocky-9` | 9007 | `tpl-rocky-9` |
 | `windows-server-2022` | 9010 | evaluation, staff-only: see [Windows Server](#windows-server) |
+
+`almalinux-9` (9006) and `rocky-9` (9007) were retired on 3 Dec 2026: the owner chose not to offer them, so both images are switched off in INRENT (no template mapped) and the templates were destroyed on pve. Customers who need either can still install it from the ISO library (AlmaLinux 9.9 and Rocky Linux 9.9 minimal stay listed). To offer them again: `bash refresh-templates.sh almalinux-9 rocky-9` on pve (they are no longer in its default list), map the VMIDs on the node's **Templates** screen, then switch the images on.
 
 - The scripts never use 9000 or 9001. 9001 (`tpl-ubuntu-2404-agent`) is the old template built by hand; keep it as a fallback until 9003 is mapped everywhere. The builder refuses to overwrite a VM that is not an INRENT template.
 - **After a build**, map each VMID to its image on every node: **Admin → Cloud VPS → Nodes → Templates** on the node (see [Registering the templates in production](#registering-the-templates-in-production)).
@@ -119,7 +119,7 @@ Time from **Create** to root password login over SSH, and to `cloud-init status`
 
 Production uses the same node, so the same VMIDs apply. On **admin.inrent.ai** (2FA required):
 
-1. **Cloud VPS → Nodes**, the node's **Templates** button. For each image enter its VMID from the table above and **Save** that row: `ubuntu-24.04` 9003 (replaces 9001), `ubuntu-22.04` 9002, `debian-13` 9005, `debian-12` 9004, `almalinux-9` 9006, `rocky-9` 9007. Leave `windows-server-2022` as it is (9010, Evaluation).
+1. **Cloud VPS → Nodes**, the node's **Templates** button. For each image enter its VMID from the table above and **Save** that row: `ubuntu-24.04` 9003 (replaces 9001), `ubuntu-22.04` 9002, `debian-13` 9005, `debian-12` 9004 (`almalinux-9` 9006 and `rocky-9` 9007 until they were retired on 3 Dec 2026). Leave `windows-server-2022` as it is (9010, Evaluation).
 2. **Cloud VPS → Images**: the **Templates** column now shows the node and VMID for each image. Switch **Offered** on for the images you want customers to see (and off for any without a template).
 3. **Cloud VPS → Create test server**: one server per image. Log in as root with the password shown once (SSH, or the Text console), check `cloud-init status` says `done`, then delete the server.
 4. Keep 9001 on the node for a while as a fallback; servers are full clones, so nothing depends on it once 9003 is mapped. Remove it later with `qm destroy 9001` on the node.

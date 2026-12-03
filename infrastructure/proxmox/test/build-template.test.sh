@@ -349,9 +349,9 @@ echo "RESULT vmid=$2 image=$1"
 EOF
 printf 'name: tpl-ubuntu-24.04\ntemplate: 1\n' >"$FAKE_STATE/vm/9003"
 printf 'name: tpl-rocky-9\ntemplate: 1\n' >"$FAKE_STATE/vm/9007"
-INRENT_TEMPLATE_LOG_DIR="$T/logs" bash "$T/r/refresh-templates.sh" >"$T/out" 2>&1
+INRENT_TEMPLATE_LOG_DIR="$T/logs" bash "$T/r/refresh-templates.sh" ubuntu-24.04 ubuntu-22.04 debian-13 debian-12 almalinux-9 rocky-9 >"$T/out" 2>&1
 rc=$?
-check "refresh: every image, in order, carrying on after a failure" \
+check "refresh: every image named, in order, carrying on after a failure" \
   '[ "$(cut -d" " -f2 "$FAKE_STATE/builds" | tr "\n" " ")" = "ubuntu-24.04 ubuntu-22.04 debian-13 debian-12 almalinux-9 rocky-9 " ]'
 check "refresh: --replace only where the template exists" \
   'grep -qx "build ubuntu-24.04 9003 --replace" "$FAKE_STATE/builds" && grep -qx "build ubuntu-22.04 9002" "$FAKE_STATE/builds"'
@@ -363,6 +363,11 @@ check "refresh: results logged" '[ "$(grep -c "^RESULT" "$T/logs"/*.log)" = 4 ]'
 INRENT_TEMPLATE_LOG_DIR="$T/logs" bash "$T/r/refresh-templates.sh" debian-12 >"$T/out" 2>&1
 rc=$?
 check "refresh: only the images named" '[ "$rc" = 0 ] && [ "$(cat "$FAKE_STATE/builds")" = "build debian-12 9004" ]'
+: >"$FAKE_STATE/builds"
+rm -rf "$T/logs"
+INRENT_TEMPLATE_LOG_DIR="$T/logs" bash "$T/r/refresh-templates.sh" >"$T/out" 2>&1
+check "refresh: by default only the offered images (AlmaLinux and Rocky retired)"   '[ "$(cut -d" " -f2 "$FAKE_STATE/builds" | tr "
+" " ")" = "ubuntu-24.04 ubuntu-22.04 debian-13 debian-12 " ]'
 teardown
 
 echo
