@@ -86,7 +86,7 @@ Do not book the move until every line is ticked or consciously accepted.
       930-16i). Take the backups in [section 1](#1-before-the-move) first. Wait until the virtual drive
       shows **Optimal** (the rebuild can take hours). Check the current level in XCC first; if Lenovo's
       tool does not offer the migration, ask Lenovo support before doing anything else.
-- [ ] **More disk.** The 446 GB volume holds Proxmox, VM 110 (80 GB), the templates (~76 GB) and
+- [ ] **More disk.** The 446 GB volume holds Proxmox, VM 110 (80 GB), the templates (~22 GB) and
       every customer disk: only about 10 small servers fit. More SSDs (a second RAID 1 volume for VM
       disks) before selling at scale.
 - [ ] **PSU warnings cleared.** XCC → Events and Health Summary: both power supplies **Normal**. The
@@ -643,21 +643,16 @@ addresses in range**. Leave `in-test-1` disabled; it has no node any more.
 
 INRENT sells the node's RAM minus `reservedRamMb` (default 6 GB) and the VM disk storage minus
 `reservedDiskGb` (default 50 GB). It does not know that VM 110 (8 GB, 80 GB) and the templates
-(~76 GB) live on the same host, so it would oversell. There is no admin field for this yet; set it
-with SQL (adjust after adding RAM or disks):
+(5 templates, ~22 GB actually used) live on the same host, so it would oversell. Set it on **Cloud
+VPS → Nodes → Capacity** on `pve-01` (adjust after adding RAM or disks): Reserved RAM 16 GB, Reserved
+disk 150 GB (set on 3 Dec 2026; it was 170 GB with 7 templates). The dialog is audited and refuses values that leave less to sell than is already sold; see
+[Capacity](cloud-vps.md#capacity-how-much-of-a-node-is-sold).
 
-```sql
-BEGIN;
-UPDATE "VpsNode" SET "reservedRamMb" = 16384, "reservedDiskGb" = 200, "updatedAt" = now() WHERE name = 'pve-01';
-INSERT INTO "AuditLog" (id, "actorType", "actorId", action, "targetType", "targetId", metadata, "createdAt")
-SELECT gen_random_uuid(), 'ADMIN', '<your user id>', 'vps.node_updated', 'vps_node', id::text,
-       '{"reservedRamMb":16384,"reservedDiskGb":200,"note":"VM 110 + templates + host"}', now()
-FROM "VpsNode" WHERE name = 'pve-01';
-COMMIT;
-```
-
-16 GB = VM 110 (8) + Proxmox (~4) + headroom; 200 GB = VM 110 (80) + templates (~76) + room for the
-thin pool to never fill up. The meters on the node card show the result.
+16 GB = VM 110 (8) + Proxmox (~3) + QEMU overhead of up to ~23 customer VMs (~4-5) + headroom;
+150 GB = VM 110 (80, counted at its full size) + templates (~22) + one template refresh (~8) + ~40 GB
+for snapshots and restores, so the thin pool never fills up. Customer snapshots are not counted as
+sold disk and nothing alerts on thin-pool usage yet, so do not lower it further until both are
+fixed. The meters on the node card show the result.
 
 ### 4.7 Backup storage off the host
 
@@ -840,10 +835,11 @@ What the admin pages cannot do today, found while writing this runbook (`package
 `apps/web/app/admin/vps/vps-admin.tsx`). The runbook works around each with SQL or by avoiding the
 change.
 
-1. **Editing a node's connection.** `updateVpsNode` accepts only Accepting, Maintenance, overcommit,
-   notes, the backup storage and a new token, and the admin page shows no token field. The API URL,
-   TLS fingerprint, Proxmox node name, bridge, resolvers, ISO storage, reserved RAM/disk and the
-   region are set only when a node is created. Needed: those fields in `updateVpsNode`, validated
+1. **Editing a node's connection.** `updateVpsNode` accepts only Accepting, Maintenance, the capacity
+   settings (overcommit and reserved RAM/disk, the node's **Capacity** dialog), notes, the backup
+   storage and a new token, and the admin page shows no token field. The API URL, TLS fingerprint,
+   Proxmox node name, bridge, resolvers, ISO storage and the region are set only when a node is
+   created. Needed: those fields in `updateVpsNode`, validated
    like `createVpsNode` (URL form, fingerprint required for https), a connection test with the new
    values before saving, an audit entry with old and new values (never the token), a recent
    re-authentication, and an **Edit connection** dialog on the node card. This also covers the

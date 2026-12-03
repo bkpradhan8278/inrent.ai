@@ -238,6 +238,15 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 7. Disable the `in-lab-1` region (development only; it does not exist in production unless seeded).
 8. **Turn on the Proxmox firewall at datacenter level** (Datacenter → Firewall → Options → Firewall: Yes). Until then the per-server rules INRENT writes (SSH, HTTP, HTTPS, ping) are stored but **not enforced**, and neither is IP anti-spoofing: every VM's firewall has `ipfilter` and `macfilter` on, with only the server's own addresses in its `ipfilter-net0` IP set, so it cannot send from another customer's IP. Every VM firewall also starts with an INRENT rule that drops outbound TCP port 25 (comment `INRENT: outbound SMTP (TCP 25) blocked…`), above the customer's rules. A customer who turns their firewall off gets an accept-all inbound policy; the VM firewall itself (anti-spoofing and the port 25 block) stays on. Before switching it on, add datacenter rules that allow 8006 and 22 from your admin network and Tailscale (100.64.0.0/10), or you can lock yourself out of the host.
 
+### Capacity: how much of a node is sold
+
+The **Capacity** button on a node card (Admin → Cloud VPS → Nodes) sets how much of the node INRENT sells. The dialog shows what the new values leave to sell and what is sold now, with the same maths that places orders. INRENT refuses a change that would leave less to sell than is already sold, and audits every change (`vps.node_updated`, with each field's old and new value). The node's cores, RAM and disk come from **Test**.
+
+- **Shared vCPUs per physical core** (1–8): sellable vCPU = physical cores (not threads) × this. On 40 cores, 2 sells 80 vCPU and 2.5 sells 100. A dedicated vCPU counts as this many shared ones.
+- **RAM overcommit** (1–2): keep it at 1. Above 1 INRENT sells more memory than the host has, and when customers use it Proxmox kills VMs to free memory.
+- **Reserved RAM**: kept out of sale for the Proxmox host, the INRENT app VM (VM 110) and each VM's own overhead. Sellable RAM = (installed − reserved) × RAM overcommit.
+- **Reserved disk**: kept out of sale on the VM storage for the app VM's disk, the templates and free space in the thin pool (a full thin pool stops every VM on it). Sellable disk = VM storage − reserved.
+
 ## 5. Acceptance checklist on the first real node
 
 - [ ] Hardware figures in admin match the machine.

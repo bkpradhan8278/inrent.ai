@@ -14,8 +14,16 @@ import {
   VPS_MIN_DAILY_CREATE_CAP,
   VPS_MIN_BACKUP_CONCURRENCY,
   VPS_MIN_NEW_ORG_SERVER_CAP,
+  VPS_MAX_CPU_OVERCOMMIT,
+  VPS_MAX_RAM_OVERCOMMIT,
+  VPS_MIN_CPU_OVERCOMMIT,
+  VPS_MIN_RAM_OVERCOMMIT,
+  VPS_MIN_UNRESERVED_RAM_MB,
   VPS_PLAN_LIMIT_BOUNDS,
   VPS_PLAN_LIMIT_FIELDS,
+  vpsCapacityShrinkProblem,
+  vpsNodeCapacityFigures,
+  type VpsNodeSizing,
   type VpsPlanLimits,
 } from "@inrent/core";
 import type { VpsAdminOverview } from "@inrent/services/vps";
@@ -99,6 +107,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
   const { pending, run } = useAction();
   const [nodeOpen, setNodeOpen] = React.useState(false);
   const [templatesFor, setTemplatesFor] = React.useState<NodeRow | null>(null);
+  const [capacityFor, setCapacityFor] = React.useState<string | null>(null);
   const [regionOpen, setRegionOpen] = React.useState(false);
   const [ipsFor, setIpsFor] = React.useState<string | null>(null);
   const [confirm, setConfirm] = React.useState<{
@@ -381,6 +390,9 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                       <Button size="sm" variant="secondary" onClick={() => setTemplatesFor(n)}>
                         Templates ({n.templates.length})
                       </Button>
+                      <Button size="sm" variant="secondary" onClick={() => setCapacityFor(n.id)}>
+                        Capacity
+                      </Button>
                     </div>
                   ) : null}
                 </div>
@@ -399,7 +411,9 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
                 </div>
                 <div className="mt-2 text-[11.5px] text-fg-subtle">
                   {n.capacity.instances} server{n.capacity.instances === 1 ? "" : "s"} · CPU
-                  overcommit {n.cpuOvercommit}× (shared vCPUs per core)
+                  overcommit {n.cpuOvercommit}× (shared vCPUs per core) · RAM overcommit{" "}
+                  {n.ramOvercommit}× · reserved {gb(n.reservedRamMb)} GB RAM, {n.reservedDiskGb} GB
+                  disk
                 </div>
               </div>
             ))}
@@ -731,6 +745,11 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
         node={templatesFor}
         images={data.images}
         onClose={() => setTemplatesFor(null)}
+      />
+      <CapacityDialog
+        key={capacityFor ?? "none"}
+        node={data.nodes.find((n) => n.id === capacityFor) ?? null}
+        onClose={() => setCapacityFor(null)}
       />
       <RegionDialog open={regionOpen} onOpenChange={setRegionOpen} />
       <IpDialog
@@ -1461,6 +1480,203 @@ function TemplatesDialog({
         <DialogFooter>
           <Button onClick={onClose}>Done</Button>
         </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** MB → GB with at most one decimal, for display. */
+const gb = (mb: number) => Math.round((mb / 1024) * 10) / 10;
+
+/**
+ * How much of a node can be sold: shared vCPUs per core, RAM overcommit and the RAM and disk kept
+ * out of sale. The preview uses the same maths as placement (vpsNodeCapacityFigures); the server
+ * checks again and refuses settings that leave less to sell than is already sold.
+ */
+function CapacityDialog({ node, onClose }: { node: NodeRow | null; onClose: () => void }) {
+  const { pending, run } = useAction();
+  // Keyed by node in the parent, so this initial state is per node.
+  const [initial] = React.useState(() => ({
+    cpu: String(node?.cpuOvercommit ?? ""),
+    ram: String(node?.ramOvercommit ?? ""),
+    resRam: String(node ? gb(node.reservedRamMb) : ""),
+    resDisk: String(node?.reservedDiskGb ?? ""),
+  }));
+  const [v, setV] = React.useState(initial);
+  if (!node) return null;
+  const num = (t: string) => (t.trim() === "" ? Number.NaN : Number(t));
+  // An unchanged field keeps its exact saved value (reserved RAM is stored in MB).
+  const next: VpsNodeSizing = {
+    cpuCores: node.cpuCores,
+    ramMb: node.ramMb,
+    diskGb: node.diskGb,
+    cpuOvercommit: v.cpu === initial.cpu ? node.cpuOvercommit : num(v.cpu),
+    ramOvercommit: v.ram === initial.ram ? node.ramOvercommit : num(v.ram),
+    reservedRamMb:
+      v.resRam === initial.resRam ? node.reservedRamMb : Math.round(num(v.resRam) * 1024),
+    reservedDiskGb: v.resDisk === initial.resDisk ? node.reservedDiskGb : num(v.resDisk),
+  };
+  const current: VpsNodeSizing = {
+    ...next,
+    cpuOvercommit: node.cpuOvercommit,
+    ramOvercommit: node.ramOvercommit,
+    reservedRamMb: node.reservedRamMb,
+    reservedDiskGb: node.reservedDiskGb,
+  };
+  const sold = node.capacity.sold;
+  // Like the server, the reserves are checked only when one of them is changed (a stored value outside
+  // today's range must not block an overcommit-only change), and the RAM message is in GB like the
+  // field.
+  const reservesChanged = v.resRam !== initial.resRam || v.resDisk !== initial.resDisk;
+  const maxResRamMb = node.ramMb - VPS_MIN_UNRESERVED_RAM_MB;
+  const maxResDiskGb = node.diskGb - 1;
+  const reserveProblem =
+    reservesChanged &&
+    (!Number.isFinite(next.reservedRamMb) ||
+      next.reservedRamMb < 0 ||
+      next.reservedRamMb > maxResRamMb)
+      ? maxResRamMb < 0
+        ? "This node has too little RAM to sell from. Run Test to read its hardware again."
+        : `Reserved RAM must be from 0 to ${Math.floor((maxResRamMb / 1024) * 10) / 10} GB.`
+      : reservesChanged &&
+          (!Number.isInteger(next.reservedDiskGb) ||
+            next.reservedDiskGb < 0 ||
+            next.reservedDiskGb > maxResDiskGb)
+        ? maxResDiskGb < 0
+          ? "This node reports no disk. Run Test to read its hardware again."
+          : `Reserved disk must be a whole number of GB from 0 to ${maxResDiskGb}.`
+        : null;
+  const problem =
+    !Number.isFinite(next.cpuOvercommit) ||
+    next.cpuOvercommit < VPS_MIN_CPU_OVERCOMMIT ||
+    next.cpuOvercommit > VPS_MAX_CPU_OVERCOMMIT
+      ? `Shared vCPUs per core must be from ${VPS_MIN_CPU_OVERCOMMIT} to ${VPS_MAX_CPU_OVERCOMMIT}.`
+      : !Number.isFinite(next.ramOvercommit) ||
+          next.ramOvercommit < VPS_MIN_RAM_OVERCOMMIT ||
+          next.ramOvercommit > VPS_MAX_RAM_OVERCOMMIT
+        ? `RAM overcommit must be from ${VPS_MIN_RAM_OVERCOMMIT} to ${VPS_MAX_RAM_OVERCOMMIT}.`
+        : (reserveProblem ?? vpsCapacityShrinkProblem(current, next, sold));
+  const after = vpsNodeCapacityFigures(next, sold);
+  // While a field is empty or not a number, the preview shows dashes instead of NaN.
+  const ready = [
+    next.cpuOvercommit,
+    next.ramOvercommit,
+    next.reservedRamMb,
+    next.reservedDiskGb,
+  ].every(Number.isFinite);
+  const changed = (Object.keys(initial) as (keyof typeof initial)[]).some(
+    (k) => v[k] !== initial[k],
+  );
+  const field = (
+    k: keyof typeof initial,
+    label: string,
+    props: { min: number; max?: number; unit?: string },
+  ) => {
+    const id = `capacity-${node.id}-${k}`;
+    return (
+      <div className="grid gap-1.5">
+        <Label htmlFor={id}>{label}</Label>
+        <div className="flex items-center gap-2">
+          <Input
+            id={id}
+            type="number"
+            inputMode="decimal"
+            // "any": a saved value off a step grid (set through the API) must not block Save; the
+            // checks above validate every field.
+            step="any"
+            min={props.min}
+            max={props.max}
+            value={v[k]}
+            onChange={(e) => setV((p) => ({ ...p, [k]: e.target.value }))}
+            className="h-9 w-28 font-mono"
+          />
+          {props.unit ? <span className="text-[13px] text-fg-subtle">{props.unit}</span> : null}
+        </div>
+      </div>
+    );
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Capacity of {node.name}</DialogTitle>
+          <DialogDescription>
+            {node.cpuCores} cores · {gb(node.ramMb)} GB RAM · {node.diskGb} GB disk. These settings
+            decide how much of it can be sold.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="grid gap-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (problem || !changed) return;
+            const input = {
+              ...(v.cpu !== initial.cpu ? { cpuOvercommit: next.cpuOvercommit } : {}),
+              ...(v.ram !== initial.ram ? { ramOvercommit: next.ramOvercommit } : {}),
+              ...(v.resRam !== initial.resRam ? { reservedRamMb: next.reservedRamMb } : {}),
+              ...(v.resDisk !== initial.resDisk ? { reservedDiskGb: next.reservedDiskGb } : {}),
+            };
+            // The action returns no data: map success to true so a failure keeps the dialog open.
+            const ok = await run(
+              async () => {
+                const r = await updateNodeAction(node.id, input);
+                return r.ok ? { ok: true as const, data: true } : r;
+              },
+              { success: "Capacity saved" },
+            );
+            if (ok) onClose();
+          }}
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            {field("cpu", "Shared vCPUs per physical core", {
+              min: VPS_MIN_CPU_OVERCOMMIT,
+              max: VPS_MAX_CPU_OVERCOMMIT,
+              unit: "×",
+            })}
+            {field("ram", "RAM overcommit", {
+              min: VPS_MIN_RAM_OVERCOMMIT,
+              max: VPS_MAX_RAM_OVERCOMMIT,
+              unit: "×",
+            })}
+            {field("resRam", "Reserved RAM", { min: 0, unit: "GB" })}
+            {field("resDisk", "Reserved disk", { min: 0, unit: "GB" })}
+          </div>
+          <FieldHint>
+            Reserved RAM is for the host, the INRENT app VM and each VM&apos;s own overhead.
+            Reserved disk is for the app VM, the templates and free space in the thin pool.
+          </FieldHint>
+          {next.ramOvercommit > 1 ? (
+            <p className="text-[12.5px] text-amber">
+              RAM overcommit sells more memory than the host has. If customers use it, Proxmox can
+              kill their VMs to free memory.
+            </p>
+          ) : null}
+          <div className="rounded-lg bg-surface-2 px-3 py-2 text-[12.5px] text-fg-muted">
+            <div>
+              Sellable:{" "}
+              <span className="font-medium text-fg">
+                {ready
+                  ? `${after.cpu.total} vCPU · ${gb(after.ramMb.total)} GB RAM · ${after.diskGb.total} GB disk`
+                  : "—"}
+              </span>
+            </div>
+            <div>
+              Sold now:{" "}
+              {ready
+                ? `${after.cpu.used} vCPU · ${gb(after.ramMb.used)} GB RAM · ${after.diskGb.used} GB disk`
+                : "—"}
+            </div>
+          </div>
+          {problem ? <p className="text-[12.5px] text-danger">{problem}</p> : null}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={pending || !changed || Boolean(problem)}>
+              Save capacity
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

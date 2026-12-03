@@ -8,9 +8,11 @@ import {
   isWindowsImage,
   planImageProblem,
   remoteAccessRule,
+  vpsNodeCapacityFigures,
   windowsLicenseAddonCents,
   type ProvisionStage,
   type ProvisionTrack,
+  type VpsNodeSold,
 } from "@inrent/core";
 import type { Prisma, VpsImageLicense } from "@inrent/db";
 import { prisma, type TransactionClient, type VpsInstanceStatus } from "@inrent/db";
@@ -236,12 +238,15 @@ export interface NodeCapacity {
   cpu: { total: number; used: number };
   ramMb: { total: number; used: number };
   diskGb: { total: number; used: number };
+  /** The live servers' sizes, before any overcommit (to preview or check new node settings). */
+  sold: VpsNodeSold;
   instances: number;
 }
 
 /**
  * How much of each node is sold. CPU is counted in "vCPU units": a shared vCPU is one unit, and a
  * dedicated vCPU is `cpuOvercommit` units because it takes a whole core out of the shared pool.
+ * The maths is vpsNodeCapacityFigures (@inrent/core), shared with the admin console's preview.
  */
 export async function nodeCapacity(
   db: TransactionClient = prisma,
@@ -260,10 +265,16 @@ export async function nodeCapacity(
   });
   return nodes.map((n) => {
     const mine = used.filter((u) => u.nodeId === n.id);
-    const units = mine.reduce(
-      (s, u) => s + (u._sum.vcpu ?? 0) * (u.category === "DEDICATED" ? n.cpuOvercommit : 1),
-      0,
-    );
+    const sold: VpsNodeSold = {
+      sharedVcpu: mine
+        .filter((u) => u.category !== "DEDICATED")
+        .reduce((s, u) => s + (u._sum.vcpu ?? 0), 0),
+      dedicatedVcpu: mine
+        .filter((u) => u.category === "DEDICATED")
+        .reduce((s, u) => s + (u._sum.vcpu ?? 0), 0),
+      ramMb: mine.reduce((s, u) => s + (u._sum.ramMb ?? 0), 0),
+      diskGb: mine.reduce((s, u) => s + (u._sum.diskGb ?? 0), 0),
+    };
     return {
       id: n.id,
       name: n.name,
@@ -272,15 +283,8 @@ export async function nodeCapacity(
       accepting: n.accepting,
       regionId: n.regionId,
       cpuOvercommit: n.cpuOvercommit,
-      cpu: { total: Math.floor(n.cpuCores * n.cpuOvercommit), used: Math.ceil(units) },
-      ramMb: {
-        total: Math.max(0, Math.floor((n.ramMb - n.reservedRamMb) * n.ramOvercommit)),
-        used: mine.reduce((s, u) => s + (u._sum.ramMb ?? 0), 0),
-      },
-      diskGb: {
-        total: Math.max(0, n.diskGb - n.reservedDiskGb),
-        used: mine.reduce((s, u) => s + (u._sum.diskGb ?? 0), 0),
-      },
+      ...vpsNodeCapacityFigures(n, sold),
+      sold,
       instances: mine.reduce((s, u) => s + u._count, 0),
     };
   });

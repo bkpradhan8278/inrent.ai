@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import {
+  clampVpsOvercommit,
   effectiveLicense,
   formatBackupWindow,
   isWindowsImage,
@@ -9,6 +10,9 @@ import {
   scheduledDeletionAt,
   VPS_MAX_ORG_OVERRIDE,
   VPS_PLAN_LIMIT_FIELDS,
+  vpsCapacityShrinkProblem,
+  vpsReserveProblem,
+  type VpsNodeSizing,
   type VpsPlanLimits,
 } from "@inrent/core";
 import { secretHint } from "@inrent/core/server";
@@ -160,10 +164,18 @@ export async function vpsAdminOverview(adminId: string) {
         diskGb: n.diskGb,
         cpuOvercommit: n.cpuOvercommit,
         ramOvercommit: n.ramOvercommit,
+        reservedRamMb: n.reservedRamMb,
+        reservedDiskGb: n.reservedDiskGb,
         lastSeenAt: n.lastSeenAt?.toISOString() ?? null,
         lastError: n.lastError,
         notes: n.notes,
-        capacity: { cpu: cap.cpu, ramMb: cap.ramMb, diskGb: cap.diskGb, instances: cap.instances },
+        capacity: {
+          cpu: cap.cpu,
+          ramMb: cap.ramMb,
+          diskGb: cap.diskGb,
+          sold: cap.sold,
+          instances: cap.instances,
+        },
         templates: mappings
           .filter((m) => m.nodeId === n.id)
           .map((m) => {
@@ -614,8 +626,14 @@ export async function updateVpsNode(
   input: {
     accepting?: boolean;
     maintenance?: boolean;
+    /** Shared vCPUs sold per physical core (1-8, clamped). */
     cpuOvercommit?: number;
+    /** RAM sold per MB left after the reserve (1-2, clamped). */
     ramOvercommit?: number;
+    /** RAM kept out of sale for the host, the INRENT app VM and per-VM overhead (whole MB). */
+    reservedRamMb?: number;
+    /** Disk kept out of sale for the app VM, templates and thin-pool headroom (whole GB). */
+    reservedDiskGb?: number;
     notes?: string;
     token?: string;
     /** Proxmox storage for vzdump backups; must differ from the VM disk storage. */
@@ -657,10 +675,33 @@ export async function updateVpsNode(
   }
   if (input.accepting !== undefined) data.accepting = input.accepting;
   if (input.maintenance !== undefined) data.status = input.maintenance ? "MAINTENANCE" : "OFFLINE"; // The next metrics run brings it back online.
-  if (input.cpuOvercommit !== undefined)
-    data.cpuOvercommit = Math.min(8, Math.max(1, input.cpuOvercommit));
-  if (input.ramOvercommit !== undefined)
-    data.ramOvercommit = Math.min(2, Math.max(1, input.ramOvercommit));
+  const sizing: Partial<Pick<VpsNodeSizing, CapacityField>> = {};
+  for (const [field, kind] of [
+    ["cpuOvercommit", "cpu"],
+    ["ramOvercommit", "ram"],
+  ] as const) {
+    const v = input[field];
+    if (v === undefined) continue;
+    const clamped = clampVpsOvercommit(kind, v);
+    if (clamped === null)
+      throw new ValidationError(
+        field === "cpuOvercommit"
+          ? "Shared vCPUs per core must be a number from 1 to 8."
+          : "RAM overcommit must be a number from 1 to 2.",
+      );
+    sizing[field] = clamped;
+  }
+  for (const field of ["reservedRamMb", "reservedDiskGb"] as const) {
+    const v = input[field];
+    if (v === undefined) continue;
+    if (typeof v !== "number" || !Number.isInteger(v))
+      throw new ValidationError(
+        field === "reservedRamMb"
+          ? "Reserved RAM must be a whole number of MB."
+          : "Reserved disk must be a whole number of GB.",
+      );
+    sizing[field] = v;
+  }
   if (input.notes !== undefined) data.notes = input.notes.slice(0, 1000);
   if (input.token) {
     if (node.driver !== "PROXMOX")
@@ -668,12 +709,57 @@ export async function updateVpsNode(
     data.credentialsEnc = encrypt(input.token.trim(), aad.vpsNode(id));
     data.credentialHint = secretHint(input.token.trim());
   }
-  await prisma.vpsNode.update({ where: { id }, data });
+  // Capacity is checked and saved with the node locked, the way orders and resizes take it
+  // (instances.ts pickNode, manage.ts resize): a concurrent order cannot slip in between.
+  const capacityChanges = await prisma.$transaction(async (tx) => {
+    const changes: Partial<Record<CapacityField, { from: number; to: number }>> = {};
+    if (Object.keys(sizing).length) {
+      await tx.$queryRaw`SELECT id FROM "VpsNode" WHERE id = ${id}::uuid FOR UPDATE`;
+      const current = await tx.vpsNode.findUnique({ where: { id } });
+      if (!current) throw new NotFoundError("Node");
+      const after: VpsNodeSizing = { ...current, ...sizing };
+      if (sizing.reservedRamMb !== undefined || sizing.reservedDiskGb !== undefined) {
+        const problem = vpsReserveProblem(after);
+        if (problem) throw new ValidationError(problem);
+      }
+      const cap = (await nodeCapacity(tx, current.regionId)).find((c) => c.id === id);
+      if (cap) {
+        const problem = vpsCapacityShrinkProblem(current, after, cap.sold);
+        if (problem) throw new ValidationError(problem);
+      }
+      for (const field of CAPACITY_FIELDS) {
+        const to = sizing[field];
+        if (to === undefined || to === current[field]) continue;
+        changes[field] = { from: current[field], to };
+        data[field] = to;
+      }
+    }
+    await tx.vpsNode.update({ where: { id }, data });
+    return changes;
+  });
+  // Capacity fields are recorded as before → after (only those that changed); the token never is.
+  const {
+    token,
+    cpuOvercommit: _cpu,
+    ramOvercommit: _ram,
+    reservedRamMb: _resRam,
+    reservedDiskGb: _resDisk,
+    ...rest
+  } = input;
   await audit(adminId, "vps.node_updated", "vps_node", id, {
-    ...input,
-    token: input.token ? "(rotated)" : undefined,
+    ...rest,
+    ...(token ? { token: "(rotated)" } : {}),
+    ...(Object.keys(capacityChanges).length ? { capacity: capacityChanges } : {}),
   });
 }
+
+type CapacityField = "cpuOvercommit" | "ramOvercommit" | "reservedRamMb" | "reservedDiskGb";
+const CAPACITY_FIELDS: readonly CapacityField[] = [
+  "cpuOvercommit",
+  "ramOvercommit",
+  "reservedRamMb",
+  "reservedDiskGb",
+];
 
 /**
  * Maps (or with templateRef = null, unmaps) an image to a template on a node.
