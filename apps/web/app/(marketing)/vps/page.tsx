@@ -1,12 +1,13 @@
-import { Activity, ArrowRight, Camera, DatabaseBackup, Globe, Maximize2, Power, Shield, SquareTerminal, Terminal, Wallet } from "lucide-react";
+import { Activity, ArrowRight, Camera, DatabaseBackup, Gift, Globe, Maximize2, Power, Shield, SlidersHorizontal, SquareTerminal, Terminal, Wallet } from "lucide-react";
 import type { Metadata } from "next";
 import { BACKUP_SURCHARGE_PCT, BACKUPS_KEPT, MAX_FIREWALL_RULES } from "@inrent/services/vps";
 import Link from "@/components/ui/link";
 import { PageHero } from "@/components/marketing/page-hero";
-import { safeVpsCatalog, type PublicVpsCatalog } from "@/components/marketing/vps-catalog";
+import { safeVpsCatalog, safeVpsOffers, type PublicVpsCatalog } from "@/components/marketing/vps-catalog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SectionHeading } from "@/components/ui/misc";
+import { discountTerms, offerConditions } from "@/components/vps/discount";
 import { formatCents, formatHourly, formatRam, formatTransfer } from "@/components/vps/format";
 
 export const revalidate = 300;
@@ -43,7 +44,11 @@ function imageList(catalog: PublicVpsCatalog | null): string {
 }
 
 export default async function VpsMarketingPage() {
-  const catalog = await safeVpsCatalog();
+  const [catalog, allOffers] = await Promise.all([safeVpsCatalog(), safeVpsOffers()]);
+  // Offers are shown only while servers can actually be ordered.
+  const offers = catalog?.orderable ? allOffers : [];
+  const custom = catalog?.orderable ? (catalog.custom ?? null) : null;
+  const planNames = new Map((catalog?.plans ?? []).map((p) => [p.slug, p.name]));
   // Only priced plans: an unpriced plan cannot be ordered, so it is never shown here.
   const plans = catalog?.plans ?? [];
   const orderable = catalog?.orderable ?? false;
@@ -85,6 +90,22 @@ export default async function VpsMarketingPage() {
           </Button>
           {orderable ? <Badge variant="success">Available now</Badge> : <Badge variant="amber">Ordering opens as capacity comes online</Badge>}
         </div>
+        {offers.length ? (
+          <div className="flex max-w-2xl flex-col gap-2" data-testid="vps-offers">
+            {offers.map((o) => {
+              const conditions = offerConditions(o, planNames);
+              return (
+                <div key={o.id} className="flex items-start gap-2.5 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-[13.5px] text-fg-muted">
+                  <Gift className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
+                  <span>
+                    <span className="font-medium text-fg">{o.name}:</span> {discountTerms(o)} on new servers, applied automatically when you order
+                    {conditions.length ? ` (${conditions.join(", ")})` : ""}.{o.description ? ` ${o.description}` : ""}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
         <p className="text-[13px] text-fg-subtle">
           {orderable
             ? "Sizes and regional availability are shown live in the console before you order."
@@ -159,8 +180,28 @@ export default async function VpsMarketingPage() {
                 </div>
               </div>
             ))}
+            {custom ? (
+              <div className="flex flex-col gap-4 rounded-2xl border border-dashed border-border-strong bg-surface px-5 py-5 sm:flex-row sm:items-center sm:justify-between" data-testid="vps-custom-size">
+                <div className="flex items-start gap-3">
+                  <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-accent/30 bg-accent-soft text-accent">
+                    <SlidersHorizontal className="size-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-[15px] font-semibold text-fg">Custom size</h3>
+                    <p className="mt-1 text-[13.5px] leading-relaxed text-fg-muted">
+                      None of these fit? Choose {custom.limits.vcpuMin}–{custom.limits.vcpuMax} shared vCPU, {custom.limits.ramGbMin}–{custom.limits.ramGbMax} GB of memory and {custom.limits.diskGbMin}–{custom.limits.diskGbMax} GB of SSD. The console shows the exact price as you choose, and you can resize to a plan or another custom size later. Linux images only.
+                    </p>
+                  </div>
+                </div>
+                <div className="shrink-0 text-right tabular-nums text-fg">
+                  <span className="text-[12px] text-fg-subtle">from </span>
+                  <span className="font-display text-[1.15rem] font-semibold">{formatCents(custom.fromMonthlyCents)}</span>
+                  <span className="text-[12px] text-fg-subtle"> / mo</span>
+                </div>
+              </div>
+            ) : null}
             <p className="max-w-3xl text-xs leading-relaxed text-fg-subtle">
-              Prices in Indian rupees, charged by the hour from your INRENT wallet and never more than the monthly price in a calendar month. Daily backups add {BACKUP_SURCHARGE_PCT}% while they are on. Creating a server needs one day of its price in your wallet. {orderable ? "Which sizes can be created depends on capacity in each region, shown in the console when you order." : "Ordering opens as capacity comes online; until then these sizes cannot be created."}
+              Prices in Indian rupees, charged by the hour from your INRENT wallet and never more than the monthly price in a calendar month. Daily backups add {BACKUP_SURCHARGE_PCT}% while they are on. Creating a server needs one day of its price in your wallet. {offers.length ? "Offers and coupons take money off the server price, never the Windows licence; one discount per server, and when it ends the server is billed at its list price. " : ""}{orderable ? "Which sizes can be created depends on capacity in each region, shown in the console when you order." : "Ordering opens as capacity comes online; until then these sizes cannot be created."}
             </p>
           </div>
         ) : (

@@ -13,6 +13,7 @@ import {
   vpsCapacityShrinkProblem,
   vpsReserveProblem,
   type VpsNodeSizing,
+  type VpsCustomSpec,
   type VpsPlanLimits,
 } from "@inrent/core";
 import { secretHint } from "@inrent/core/server";
@@ -1392,8 +1393,12 @@ export async function cancelVpsJob(adminId: string, jobId: string): Promise<void
  */
 export async function adminCreateTestServer(
   adminId: string,
-  /** `iso`: a blank test server installed from that library ISO (any library ISO, staff only). */
-  input: { name: string; region: string; image: string; plan: string; iso?: string },
+  /**
+   * `iso`: a blank test server installed from that library ISO (any library ISO, staff only).
+   * `plan` or `custom` (exactly one): a custom size inside the custom limits, with any image,
+   * even while custom sizes are not on sale.
+   */
+  input: { name: string; region: string; image: string; plan?: string; custom?: VpsCustomSpec; iso?: string },
 ) {
   await requireAdminPermission(adminId, "compute:write");
   const membership = await prisma.membership.findFirst({
@@ -1413,7 +1418,12 @@ export async function adminCreateTestServer(
     "vps.admin_test_server",
     "vps_instance",
     r.instance.id,
-    { region: input.region, plan: input.plan, ...(input.iso ? { iso: input.iso } : {}) },
+    {
+      region: input.region,
+      plan: input.plan ?? null,
+      ...(input.custom ? { custom: { ...input.custom } } : {}),
+      ...(input.iso ? { iso: input.iso } : {}),
+    },
     membership.organizationId,
   );
   return { id: r.instance.id, name: r.instance.name, rootPassword: r.rootPassword };

@@ -4,6 +4,7 @@ import { AlertTriangle, FlaskConical, Plus, RefreshCw, Server } from "lucide-rea
 import * as React from "react";
 import { toast } from "sonner";
 import {
+  customSpecProblem,
   formatLifecycleDate,
   formatPlanLimits,
   planImageProblem,
@@ -27,10 +28,11 @@ import {
   VPS_PLAN_LIMIT_FIELDS,
   vpsCapacityShrinkProblem,
   vpsNodeCapacityFigures,
+  type VpsCustomLimits,
   type VpsNodeSizing,
   type VpsPlanLimits,
 } from "@inrent/core";
-import type { VpsAdminOverview } from "@inrent/services/vps";
+import type { AdminVpsCoupon, VpsAdminOverview, VpsCustomPricingAdminView } from "@inrent/services/vps";
 import { ConfirmDialog, SecretReveal, useAction } from "@/components/dashboard/client-kit";
 import { EmptyState } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
@@ -74,6 +76,7 @@ import {
   updatePlanAction,
 } from "./actions";
 import { IsoLibrary } from "./iso-library";
+import { CouponsSection, CustomPricingCard } from "./pricing-offers";
 
 type Data = VpsAdminOverview;
 type NodeRow = Data["nodes"][number];
@@ -108,7 +111,18 @@ const NODE_STATUS: Record<string, "success" | "amber" | "danger" | "neutral"> = 
   ERROR: "danger",
 };
 
-export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) {
+export function VpsAdmin({
+  data,
+  customPricing,
+  coupons,
+  canWrite,
+}: {
+  data: Data;
+  /** The custom-size formula and limits ("vps.custom_pricing"). */
+  customPricing: VpsCustomPricingAdminView;
+  coupons: AdminVpsCoupon[];
+  canWrite: boolean;
+}) {
   const { pending, run } = useAction();
   const [nodeOpen, setNodeOpen] = React.useState(false);
   const [templatesFor, setTemplatesFor] = React.useState<NodeRow | null>(null);
@@ -133,6 +147,7 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
         <TabsTrigger value="nodes">Nodes</TabsTrigger>
         <TabsTrigger value="regions">Regions &amp; IPs</TabsTrigger>
         <TabsTrigger value="plans">Plans</TabsTrigger>
+        <TabsTrigger value="offers">Coupons &amp; offers</TabsTrigger>
         <TabsTrigger value="images">Images</TabsTrigger>
         <TabsTrigger value="jobs">Jobs</TabsTrigger>
       </TabsList>
@@ -518,6 +533,12 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
             </TBody>
           </Table>
         </div>
+        <CustomPricingCard pricing={customPricing} plans={data.plans} canWrite={canWrite} />
+      </TabsContent>
+
+      {/* ── Coupons & offers ── */}
+      <TabsContent value="offers">
+        <CouponsSection coupons={coupons} plans={data.plans} canWrite={canWrite} />
       </TabsContent>
 
       {/* ── Images ── */}
@@ -724,7 +745,12 @@ export function VpsAdmin({ data, canWrite }: { data: Data; canWrite: boolean }) 
         }}
       />
 
-      <TestServerDialog open={testOpen} onOpenChange={setTestOpen} data={data} />
+      <TestServerDialog
+        open={testOpen}
+        onOpenChange={setTestOpen}
+        data={data}
+        customLimits={customPricing.limits}
+      />
       <ConfirmDialog
         open={Boolean(rescue)}
         onOpenChange={(o) => !o && setRescue(null)}
@@ -1844,14 +1870,20 @@ function IpDialog({
   );
 }
 
+/** The Size select's value for a custom size. */
+const CUSTOM_SIZE = "__custom";
+
 function TestServerDialog({
   open,
   onOpenChange,
   data,
+  customLimits,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   data: Data;
+  /** Custom sizes a test server may use (the custom pricing limits; on sale or not). */
+  customLimits: VpsCustomLimits;
 }) {
   const { pending, run } = useAction();
   const [f, setF] = React.useState({
@@ -1860,6 +1892,12 @@ function TestServerDialog({
     image: data.images[0]?.slug ?? "",
     plan: data.plans[0]?.slug ?? "",
   });
+  const [spec, setSpec] = React.useState({
+    vcpu: customLimits.vcpuMin,
+    ramGb: customLimits.ramGbMin,
+    diskGb: customLimits.diskGbMin,
+  });
+  const customSize = f.plan === CUSTOM_SIZE;
   const [created, setCreated] = React.useState<{ name: string; rootPassword: string | null; user: string } | null>(null);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setF((x) => ({ ...x, [k]: e.target.value }));
@@ -1870,7 +1908,12 @@ function TestServerDialog({
   // Sizes too small for the image (Windows Server: 40 GB disk, 2 GB memory) cannot be picked.
   const unfit = (p: Data["plans"][number]) => (image ? planImageProblem(p, image) : null);
   const chosenPlan = data.plans.find((p) => p.slug === f.plan);
-  const planProblem = chosenPlan ? unfit(chosenPlan) : null;
+  const planProblem = customSize
+    ? (customSpecProblem(spec, customLimits) ??
+      (image ? planImageProblem({ diskGb: spec.diskGb, ramMb: spec.ramGb * 1024 }, image) : null))
+    : chosenPlan
+      ? unfit(chosenPlan)
+      : null;
   const close = () => {
     onOpenChange(false);
     setCreated(null);
@@ -1918,6 +1961,7 @@ function TestServerDialog({
                 onChange={(e) => {
                   const img = data.images.find((i) => i.slug === e.target.value);
                   setF((x) => {
+                    if (x.plan === CUSTOM_SIZE) return { ...x, image: e.target.value };
                     const plan = data.plans.find((p) => p.slug === x.plan);
                     const fits = (p: Data["plans"][number]) => !img || !planImageProblem(p, img);
                     return { ...x, image: e.target.value, plan: plan && fits(plan) ? x.plan : (data.plans.find(fits)?.slug ?? x.plan) };
@@ -1963,9 +2007,39 @@ function TestServerDialog({
                       (unfit(p) ? " (too small for " + (image?.name ?? "this image") + ")" : "")}
                   </option>
                 ))}
+                <option value={CUSTOM_SIZE}>Custom size (vCPU, memory, SSD)</option>
               </NativeSelect>
               {planProblem ? <FieldHint className="text-danger">{planProblem}</FieldHint> : null}
             </div>
+            {customSize ? (
+              <div className="grid gap-3 sm:col-span-2 sm:grid-cols-3" data-testid="test-custom-size">
+                {(
+                  [
+                    ["vcpu", "vCPU", customLimits.vcpuMin, customLimits.vcpuMax, 1],
+                    ["ramGb", "Memory (GB)", customLimits.ramGbMin, customLimits.ramGbMax, 1],
+                    ["diskGb", "SSD (GB)", customLimits.diskGbMin, customLimits.diskGbMax, customLimits.diskGbStep],
+                  ] as const
+                ).map(([key, label, min, max, step]) => (
+                  <div key={key} className="grid gap-1.5">
+                    <Label htmlFor={`t-${key}`}>{label}</Label>
+                    <Input
+                      id={`t-${key}`}
+                      type="number"
+                      min={min}
+                      max={max}
+                      step={step}
+                      value={spec[key]}
+                      onChange={(e) => setSpec((x) => ({ ...x, [key]: Number(e.target.value) }))}
+                      className="font-mono"
+                    />
+                  </div>
+                ))}
+                <FieldHint className="sm:col-span-3">
+                  Shared CPU, any image, free. Takes its transfer and disk/network limits from a shared plan on
+                  sale, like a customer&apos;s custom server.
+                </FieldHint>
+              </div>
+            ) : null}
           </div>
         )}
         <DialogFooter>
@@ -1979,7 +2053,11 @@ function TestServerDialog({
               <Button
                 disabled={pending || Boolean(planProblem)}
                 onClick={async () => {
-                  const r = await run(() => createTestServerAction(isoId ? { ...f, image: "", iso: isoId } : f));
+                  const size = customSize ? { custom: spec } : { plan: f.plan };
+                  const base = { name: f.name, region: f.region, ...size };
+                  const r = await run(() =>
+                    createTestServerAction(isoId ? { ...base, image: "", iso: isoId } : { ...base, image: f.image }),
+                  );
                   if (r) setCreated({ name: r.name, rootPassword: r.rootPassword, user: image?.defaultUser ?? "root" });
                 }}
               >

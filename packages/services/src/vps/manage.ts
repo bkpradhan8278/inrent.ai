@@ -1,10 +1,18 @@
 import { isIP } from "node:net";
 import {
+  applyVpsDiscount,
   backupDue,
+  customDiskAtLeast,
+  customPriceCents,
+  customSpecProblem,
+  formatCustomSpec,
   isWindowsImage,
   latestBackupSlot,
   planImageProblem,
   windowsLicenseAddonCents,
+  type VpsCustomLimits,
+  type VpsCustomSpec,
+  type VpsPriceParts,
 } from "@inrent/core";
 import { prisma, type Prisma } from "@inrent/db";
 import { recordAudit } from "../audit";
@@ -12,6 +20,7 @@ import { requireOrgPermission } from "../authz";
 import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
 import { settleInstance } from "./billing";
+import { getVpsCustomPricing, profilePlanFor } from "./customPricing";
 import {
   ConflictError,
   HOSTNAME,
@@ -21,9 +30,11 @@ import {
   UnavailableError,
   type ActorMeta,
   type InstanceRow,
+  type NodeCapacity,
 } from "./instances";
 import { busyVpsJobWhere, getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { getVpsMaxSnapshots } from "./limits";
+import { activeDiscountTerms } from "./orderPrice";
 import { BACKUP_SURCHARGE_PCT, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pricing";
 import {
   nodeStorageHealth,
@@ -668,16 +679,184 @@ export async function scheduleDailyBackups(
 /**
  * Why a server cannot be resized at all, or null. Staff test servers are free and are never moved
  * onto a priced plan (resizeInstance refuses them), so the console shows this instead of plans.
+ * A customer's server that is free only because of a 100% discount can still be resized: its list
+ * price is not 0.
  */
-export function resizeUnavailableReason(row: { staffTest: boolean; priceMonthlyCents: number }): string | null {
-  if (row.staffTest || row.priceMonthlyCents === 0)
+export function resizeUnavailableReason(row: {
+  staffTest: boolean;
+  priceMonthlyCents: number;
+  listPriceMonthlyCents?: number | null;
+}): string | null {
+  if (row.staffTest || (row.listPriceMonthlyCents ?? row.priceMonthlyCents) === 0)
     return "Staff test servers cannot be resized. Create a new test server with the size you need instead.";
   return null;
 }
 
+/** What a server can be resized to: a plan (its slug, or { plan }) or a custom size. */
+export type ResizeTarget = string | { plan: string; custom?: undefined } | { custom: VpsCustomSpec; plan?: undefined };
+
+/**
+ * What an `instance.resize` job carries: the size and list price the customer agreed to (`to`),
+ * and the size to fall back to if the hypervisor cannot apply it (`from`). A running discount is
+ * re-applied to `to.parts` when the resize is applied (it may have ended in between). `applied`
+ * is written with the price switch, in one transaction: a failed job that has it is done.
+ */
+export interface ResizePayload {
+  to: {
+    /** Null for a custom size. */
+    planId: string | null;
+    planSlug?: string | null;
+    planName: string;
+    /** A custom size's profile plan (transfer and disk/network limits). */
+    limitsPlanId?: string | null;
+    vcpu: number;
+    ramMb: number;
+    diskGb: number;
+    bandwidthGb: number;
+    /** List price (Windows licence included, before any discount). */
+    priceMonthlyCents: number;
+    priceHourlyCents: number | null;
+    /** The parts of the list price: a discount applies to the base only, never the licence. */
+    parts?: VpsPriceParts;
+  };
+  from: { planId: string | null; limitsPlanId?: string | null; vcpu: number; ramMb: number; diskGb: number };
+  applied?: boolean;
+}
+
+type ResizeTo = ResizePayload["to"];
+
+/**
+ * Checks a resize target for this server and prices it (list price, before any discount): same
+ * CPU type, a disk that does not shrink, the image's minimums, and for Windows a plan the licence
+ * is sold on (never a custom size, which has no licence price).
+ */
+async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Promise<ResizeTo> {
+  const t = typeof target === "string" ? { plan: target } : target;
+  if (t.plan !== undefined) {
+    const plan = await prisma.vpsPlan.findFirst({ where: { slug: t.plan, active: true } });
+    if (!plan || plan.priceMonthlyCents === null)
+      throw new ValidationError("That plan is not available.");
+    if (plan.category !== row.category)
+      throw new ValidationError("Resize stays within the same CPU type (shared or dedicated).");
+    if (plan.diskGb < row.diskGb)
+      throw new ValidationError(`Disks cannot shrink: choose a plan with at least ${row.diskGb} GB.`);
+    const unfit = planImageProblem(plan, row.image, { customer: !row.staffTest });
+    if (unfit) throw new ValidationError(unfit);
+    // Windows: the licence add-on goes with the plan (fixed at resize time, like the plan price).
+    const licenseCents = windowsLicenseAddonCents(plan, row.image, { staffTest: row.staffTest });
+    const parts: VpsPriceParts = {
+      baseMonthlyCents: plan.priceMonthlyCents,
+      baseHourlyCents: plan.priceHourlyCents,
+      licenseMonthlyCents: licenseCents,
+    };
+    const list = applyVpsDiscount(parts, null);
+    return {
+      planId: plan.id,
+      planSlug: plan.slug,
+      planName: plan.name,
+      limitsPlanId: null,
+      vcpu: plan.vcpu,
+      ramMb: plan.ramMb,
+      diskGb: plan.diskGb,
+      bandwidthGb: plan.bandwidthGb,
+      priceMonthlyCents: list.listMonthlyCents,
+      priceHourlyCents: list.listHourlyCents,
+      parts,
+    };
+  }
+  const spec = t.custom;
+  const pricing = await getVpsCustomPricing();
+  if (!pricing.enabled) throw new UnavailableError("Custom sizes are not on sale right now. Choose a plan instead.");
+  if (row.category !== "SHARED")
+    throw new ValidationError("Custom sizes are shared-CPU only: dedicated servers resize between dedicated plans.");
+  if (isWindowsImage(row.image))
+    throw new ValidationError(
+      "Windows servers cannot move to a custom size (there is no Windows licence price for them). Choose a plan instead.",
+    );
+  const problem = customSpecProblem(spec, pricing.limits);
+  if (problem) throw new ValidationError(problem);
+  if (spec.diskGb < row.diskGb)
+    throw new ValidationError(
+      `Disks cannot shrink: choose at least ${customDiskAtLeast(row.diskGb, pricing.limits) ?? row.diskGb} GB.`,
+    );
+  const ramMb = spec.ramGb * 1024;
+  if (row.planId === null && spec.vcpu === row.vcpu && ramMb === row.ramMb && spec.diskGb === row.diskGb)
+    throw new ValidationError("That is the server's current size.");
+  const unfit = planImageProblem({ diskGb: spec.diskGb, ramMb }, row.image)?.replace("this plan", "this size");
+  if (unfit) throw new ValidationError(unfit);
+  const listCents = customPriceCents(pricing, spec);
+  const profile = await profilePlanFor(listCents);
+  if (!profile) throw new UnavailableError("Custom sizes cannot be ordered right now. Choose a plan instead.");
+  return {
+    planId: null,
+    planSlug: null,
+    planName: `Custom (${formatCustomSpec(spec)})`,
+    limitsPlanId: profile.id,
+    vcpu: spec.vcpu,
+    ramMb,
+    diskGb: spec.diskGb,
+    bandwidthGb: profile.bandwidthGb,
+    priceMonthlyCents: listCents,
+    priceHourlyCents: null,
+    parts: { baseMonthlyCents: listCents, baseHourlyCents: null, licenseMonthlyCents: 0 },
+  };
+}
+
+/** Whether the server's machine has room for the new size (the server's own size counts as free). */
+function resizeFits(cap: NodeCapacity, row: InstanceRow, to: { vcpu: number; ramMb: number; diskGb: number }) {
+  const dedicated = row.category === "DEDICATED";
+  const extraUnits = (to.vcpu - row.vcpu) * (dedicated ? cap.cpuOvercommit : 1);
+  return (
+    cap.cpu.used + extraUnits <= cap.cpu.total &&
+    cap.ramMb.used + (to.ramMb - row.ramMb) <= cap.ramMb.total &&
+    cap.diskGb.used + (to.diskGb - row.diskGb) <= cap.diskGb.total
+  );
+}
+
+/**
+ * A resize's price for this server: the list price, and the discount it keeps while that runs
+ * (none when its coupon is not valid for the new size: the discount then ends with the resize).
+ */
+async function resizePrice(row: InstanceRow, to: ResizeTo) {
+  const parts = to.parts ?? {
+    baseMonthlyCents: to.priceMonthlyCents,
+    baseHourlyCents: to.priceHourlyCents,
+    licenseMonthlyCents: 0,
+  };
+  const terms = await activeDiscountTerms(prisma, row, { planSlug: to.planSlug ?? null });
+  const price = applyVpsDiscount(parts, terms);
+  // A resize keeps backups as they are, so the server is billed the new price plus any surcharge.
+  const eff = effectivePrice({
+    priceMonthlyCents: price.monthlyCents,
+    priceHourlyCents: price.hourlyCents,
+    backupsEnabled: row.backupsEnabled,
+  });
+  return {
+    /** Before any discount (Windows licence included), without the backup surcharge. */
+    listMonthlyCents: price.listMonthlyCents,
+    /** What the server is billed after resizing (discount applied), without the backup surcharge. */
+    priceMonthlyCents: price.monthlyCents,
+    priceHourlyCents: price.hourlyCents,
+    /** What the server costs a month after resizing (backup surcharge included when backups are on). */
+    effectiveMonthlyCents: eff.priceMonthlyCents,
+    /** Hourly rate after resizing, backup surcharge included. */
+    hourlyNano: hourlyNano(eff).toString(),
+    /** Monthly saving from the server's running discount (0 = none). */
+    discountCents: terms ? price.discountCents : 0,
+    /** When that discount ends (null = no discount, or it runs for the server's life). */
+    discountEndsAt: terms ? (row.discountEndsAt?.toISOString() ?? null) : null,
+    /** The server's running discount does not apply to this size: it ends with the resize. */
+    discountLost:
+      !terms &&
+      row.discountCents !== null &&
+      (row.discountEndsAt === null || row.discountEndsAt > new Date()),
+  };
+}
+
 /**
  * Plans this server can move to: priced, active, same CPU type, and no smaller disk (disks only
- * grow). None for a server that cannot be resized at all (resizeUnavailableReason).
+ * grow). None for a server that cannot be resized at all (resizeUnavailableReason). Prices keep a
+ * running discount (customResizeOptions describes custom sizes).
  */
 export async function resizeOptions(organizationId: string, id: string) {
   const row = await loadInstance(id, { organizationId });
@@ -691,18 +870,14 @@ export async function resizeOptions(organizationId: string, id: string) {
     },
     orderBy: [{ sortOrder: "asc" }, { vcpu: "asc" }],
   });
-  return plans
+  const usable = plans
     .filter((p) => p.slug !== row.plan?.slug)
     // The image's minimums (Windows Server: 40 GB, 2 GB of memory) and, for Windows, a plan the
     // licence is sold on.
-    .filter((p) => !planImageProblem(p, row.image, { customer: !row.staffTest }))
-    .map((p) => {
-      // A Windows server keeps paying its licence add-on, at the new plan's rate.
-      const planCents = p.priceMonthlyCents! + windowsLicenseAddonCents(p, row.image, { staffTest: row.staffTest });
-      const planHourly =
-        p.priceHourlyCents === null ? null : p.priceHourlyCents + Math.ceil((planCents - p.priceMonthlyCents!) / 730);
-      // A resize keeps backups as they are, so the server is billed the new plan plus any surcharge.
-      const eff = effectivePrice({ priceMonthlyCents: planCents, priceHourlyCents: planHourly, backupsEnabled: row.backupsEnabled });
+    .filter((p) => !planImageProblem(p, row.image, { customer: !row.staffTest }));
+  return Promise.all(
+    usable.map(async (p) => {
+      const to = await resolveResizeTarget(row, p.slug);
       return {
         slug: p.slug,
         name: p.name,
@@ -710,46 +885,85 @@ export async function resizeOptions(organizationId: string, id: string) {
         ramMb: p.ramMb,
         diskGb: p.diskGb,
         bandwidthGb: p.bandwidthGb,
-        /** Plan price (Windows licence included), without the backup surcharge. */
-        priceMonthlyCents: planCents,
-        /** What the server costs a month after resizing (backup surcharge included when backups are on). */
-        effectiveMonthlyCents: eff.priceMonthlyCents,
-        priceHourlyCents: planHourly,
-        /** Hourly rate after resizing, backup surcharge included. */
-        hourlyNano: hourlyNano(eff).toString(),
+        ...(await resizePrice(row, to)),
       };
-    });
+    }),
+  );
+}
+
+export interface CustomResizeOption {
+  limits: VpsCustomLimits;
+  /** The smallest size allowed for this server (its disk cannot shrink). */
+  min: VpsCustomSpec;
+  /** Why this server cannot move to a custom size (null = it can). */
+  unavailable: string | null;
 }
 
 /**
- * What an `instance.resize` job carries: the size and price the customer agreed to (`to`), and
- * the size to fall back to if the hypervisor cannot apply it (`from`).
+ * Custom sizes this server can move to: null while custom sizes are not on sale or the server
+ * cannot be resized at all; otherwise the limits, the smallest allowed size, and a reason when this
+ * server cannot use them (dedicated CPU, Windows, a disk bigger than the largest custom size).
  */
-export interface ResizePayload {
-  to: {
-    planId: string;
-    planName: string;
-    vcpu: number;
-    ramMb: number;
-    diskGb: number;
-    bandwidthGb: number;
-    priceMonthlyCents: number;
-    priceHourlyCents: number | null;
+export async function customResizeOptions(organizationId: string, id: string): Promise<CustomResizeOption | null> {
+  const row = await loadInstance(id, { organizationId });
+  if (resizeUnavailableReason(row)) return null;
+  const pricing = await getVpsCustomPricing();
+  if (!pricing.enabled) return null;
+  const l = pricing.limits;
+  const minDisk = customDiskAtLeast(row.diskGb, l);
+  return {
+    limits: { ...l },
+    min: { vcpu: l.vcpuMin, ramGb: l.ramGbMin, diskGb: minDisk ?? l.diskGbMax },
+    unavailable:
+      // A custom size takes its limits from a shared plan on sale (resolveResizeTarget).
+      (await profilePlanFor(null)) === null
+        ? "Custom sizes cannot be ordered right now."
+        : row.category !== "SHARED"
+        ? "Custom sizes are shared-CPU only."
+        : isWindowsImage(row.image)
+          ? "Windows servers cannot move to a custom size (there is no Windows licence price for them)."
+          : minDisk === null
+            ? `This server's disk (${row.diskGb} GB) is bigger than the largest custom size.`
+            : null,
   };
-  from: { planId: string | null; vcpu: number; ramMb: number; diskGb: number };
 }
 
 /**
- * Moves a powered-off server to another plan. CPU and memory change; the disk grows (never
- * shrinks). The new size is reserved on the machine now, but the plan and price change only when
- * the worker has applied it (jobs.ts); hours until then are charged at the old price. If the
- * resize fails, the reservation is released and nothing about the server's price changes.
+ * The price of resizing this server to a plan or custom size (the console's live preview): list
+ * price, the price with its running discount, the total with backups, and whether its machine has
+ * room now. Throws what resizeInstance would refuse.
+ */
+export async function previewVpsResizePrice(organizationId: string, id: string, target: ResizeTarget) {
+  const row = await loadInstance(id, { organizationId });
+  const unavailable = resizeUnavailableReason(row);
+  if (unavailable) throw new ForbiddenError(unavailable);
+  const to = await resolveResizeTarget(row, target);
+  const cap = row.nodeId ? (await nodeCapacity()).find((n) => n.id === row.nodeId) : undefined;
+  return {
+    name: to.planName,
+    custom: to.planId === null,
+    vcpu: to.vcpu,
+    ramMb: to.ramMb,
+    diskGb: to.diskGb,
+    bandwidthGb: to.bandwidthGb,
+    ...(await resizePrice(row, to)),
+    /** The server's machine has room for the new size now. */
+    fits: Boolean(cap && resizeFits(cap, row, to) && !(cap.vmStorageCritical && to.diskGb > row.diskGb)),
+  };
+}
+
+/**
+ * Moves a powered-off server to another plan or a custom size. CPU and memory change; the disk
+ * grows (never shrinks). The new size is reserved on the machine now, but the plan and price
+ * change only when the worker has applied it (jobs.ts); hours until then are charged at the old
+ * price. A running discount carries over to the new price (re-applied then). If the resize fails,
+ * the reservation is released and nothing about the server's price changes.
  */
 export async function resizeInstance(
   userId: string,
   organizationId: string,
   id: string,
-  planSlug: string,
+  target: ResizeTarget,
   meta: ActorMeta = {},
 ) {
   const row = await writable(userId, organizationId, id);
@@ -760,32 +974,18 @@ export async function resizeInstance(
     );
   const unavailable = resizeUnavailableReason(row);
   if (unavailable) throw new ForbiddenError(unavailable);
-  const plan = await prisma.vpsPlan.findFirst({ where: { slug: planSlug, active: true } });
-  if (!plan || plan.priceMonthlyCents === null)
-    throw new ValidationError("That plan is not available.");
-  if (plan.category !== row.category)
-    throw new ValidationError("Resize stays within the same CPU type (shared or dedicated).");
-  if (plan.diskGb < row.diskGb)
-    throw new ValidationError(`Disks cannot shrink: choose a plan with at least ${row.diskGb} GB.`);
-  const unfit = planImageProblem(plan, row.image, { customer: !row.staffTest });
-  if (unfit) throw new ValidationError(unfit);
+  const to = await resolveResizeTarget(row, target);
   if (!row.nodeId) throw new UnavailableError("The server is not assigned to a machine.");
-  // Windows: the licence add-on goes with the plan (fixed at order time, like the plan price).
-  const licenseCents = windowsLicenseAddonCents(plan, row.image, { staffTest: row.staffTest });
 
   const payload: ResizePayload = {
-    to: {
-      planId: plan.id,
-      planName: plan.name,
-      vcpu: plan.vcpu,
-      ramMb: plan.ramMb,
-      diskGb: plan.diskGb,
-      bandwidthGb: plan.bandwidthGb,
-      priceMonthlyCents: plan.priceMonthlyCents + licenseCents,
-      priceHourlyCents:
-        plan.priceHourlyCents === null ? null : plan.priceHourlyCents + Math.ceil(licenseCents / 730),
+    to,
+    from: {
+      planId: row.planId,
+      limitsPlanId: row.limitsPlanId,
+      vcpu: row.vcpu,
+      ramMb: row.ramMb,
+      diskGb: row.diskGb,
     },
-    from: { planId: row.planId, vcpu: row.vcpu, ramMb: row.ramMb, diskGb: row.diskGb },
   };
 
   // Check and reserve in ONE transaction, with the node and the server locked: a concurrent order
@@ -803,15 +1003,9 @@ export async function resizeInstance(
     const cap = (await nodeCapacity(tx)).find((n) => n.id === row.nodeId);
     if (!cap) throw new UnavailableError("The server's machine is unavailable.");
     // The node's disk storage is nearly full: CPU and memory may still change, the disk may not grow.
-    if (cap.vmStorageCritical && plan.diskGb > row.diskGb)
+    if (cap.vmStorageCritical && to.diskGb > row.diskGb)
       throw new UnavailableError(STORAGE_FULL_RESIZE);
-    const dedicated = row.category === "DEDICATED";
-    const extraUnits = (plan.vcpu - row.vcpu) * (dedicated ? cap.cpuOvercommit : 1);
-    if (
-      cap.cpu.used + extraUnits > cap.cpu.total ||
-      cap.ramMb.used + (plan.ramMb - row.ramMb) > cap.ramMb.total ||
-      cap.diskGb.used + (plan.diskGb - row.diskGb) > cap.diskGb.total
-    ) {
+    if (!resizeFits(cap, row, to)) {
       throw new UnavailableError(
         "The machine this server runs on has no room for that size right now. Try a smaller step, or contact support.",
       );
@@ -819,7 +1013,7 @@ export async function resizeInstance(
     // Reserve the resources (capacity counts the server row); the price stays as it is for now.
     await tx.vpsInstance.update({
       where: { id: row.id },
-      data: { vcpu: plan.vcpu, ramMb: plan.ramMb, diskGb: plan.diskGb, lastError: null },
+      data: { vcpu: to.vcpu, ramMb: to.ramMb, diskGb: to.diskGb, lastError: null },
     });
     await tx.vpsJob.create({
       data: {
@@ -835,7 +1029,12 @@ export async function resizeInstance(
       "vps.resized",
       row.id,
       meta,
-      { from: row.plan?.slug ?? null, to: plan.slug },
+      {
+        from: row.plan?.slug ?? null,
+        to: to.planSlug ?? "custom",
+        ...(to.planId === null ? { custom: { vcpu: to.vcpu, ramMb: to.ramMb, diskGb: to.diskGb } } : {}),
+        listPriceMonthlyCents: to.priceMonthlyCents,
+      },
       tx,
     );
   });

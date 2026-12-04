@@ -220,28 +220,29 @@ model Organization {
   updatedAt                 DateTime      @updatedAt
   deletedAt                 DateTime?
 
-  memberships     Membership[]
-  invitations     Invitation[]
-  projects        Project[]
-  apiKeys         ApiKey[]
-  creditBalance   CreditBalance?
-  transactions    CreditTransaction[]
-  payments        Payment[]
-  invoices        Invoice[]
-  billingProfile  BillingProfile?
-  webhooks        Webhook[]
-  byokCredentials ByokCredential[]
-  mcpServers      McpServer[]
-  agents          Agent[]
-  requests        Request[]
-  auditLogs       AuditLog[]
-  notifications   Notification[]
-  savedPrompts    SavedPrompt[]
-  gpuInstances    GpuInstance[]
-  supportTickets  SupportTicket[]
-  vpsInstances    VpsInstance[]
-  vpsSshKeys      VpsSshKey[]
-  vpsIsos         VpsIso[]
+  memberships          Membership[]
+  invitations          Invitation[]
+  projects             Project[]
+  apiKeys              ApiKey[]
+  creditBalance        CreditBalance?
+  transactions         CreditTransaction[]
+  payments             Payment[]
+  invoices             Invoice[]
+  billingProfile       BillingProfile?
+  webhooks             Webhook[]
+  byokCredentials      ByokCredential[]
+  mcpServers           McpServer[]
+  agents               Agent[]
+  requests             Request[]
+  auditLogs            AuditLog[]
+  notifications        Notification[]
+  savedPrompts         SavedPrompt[]
+  gpuInstances         GpuInstance[]
+  supportTickets       SupportTicket[]
+  vpsInstances         VpsInstance[]
+  vpsCouponRedemptions VpsCouponRedemption[]
+  vpsSshKeys           VpsSshKey[]
+  vpsIsos              VpsIso[]
 
   @@index([planId])
 }
@@ -1447,88 +1448,182 @@ model VpsPlan {
   createdAt                  DateTime    @default(now())
   updatedAt                  DateTime    @updatedAt
 
-  instances VpsInstance[]
+  instances       VpsInstance[] @relation("VpsInstancePlan")
+  // Custom servers that take this plan's transfer and disk/network limits (VpsInstance.limitsPlanId).
+  limitsInstances VpsInstance[] @relation("VpsInstanceLimitsPlan")
 }
 
 model VpsInstance {
-  id                  String            @id @default(uuid()) @db.Uuid
-  organizationId      String            @db.Uuid
-  organization        Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  createdById         String?
-  nodeId              String?           @db.Uuid
-  node                VpsNode?          @relation(fields: [nodeId], references: [id])
-  regionId            String            @db.Uuid
-  region              VpsRegion         @relation(fields: [regionId], references: [id])
-  planId              String?           @db.Uuid
-  plan                VpsPlan?          @relation(fields: [planId], references: [id])
+  id                    String             @id @default(uuid()) @db.Uuid
+  organizationId        String             @db.Uuid
+  organization          Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdById           String?
+  nodeId                String?            @db.Uuid
+  node                  VpsNode?           @relation(fields: [nodeId], references: [id])
+  regionId              String             @db.Uuid
+  region                VpsRegion          @relation(fields: [regionId], references: [id])
+  planId                String?            @db.Uuid
+  // Null for a custom server (the customer chose vCPU, memory and SSD; priced by the formula in
+  // packages/core/src/vpsCustomPricing.ts).
+  plan                  VpsPlan?           @relation("VpsInstancePlan", fields: [planId], references: [id])
+  // A custom server's "profile plan": the priced shared plan whose transfer and disk/network limits
+  // it gets (the dearest one not dearer than the custom size). Null for plan servers.
+  limitsPlanId          String?            @db.Uuid
+  limitsPlan            VpsPlan?           @relation("VpsInstanceLimitsPlan", fields: [limitsPlanId], references: [id], onDelete: Restrict)
   // Null for a blank server: created with an empty disk and booted from an ISO, its operating
   // system installed by the customer (packages/services/src/vps/iso.ts). A reinstall with an image
   // sets it.
-  imageId             String?           @db.Uuid
-  image               VpsImage?         @relation(fields: [imageId], references: [id], onDelete: Restrict)
+  imageId               String?            @db.Uuid
+  image                 VpsImage?          @relation(fields: [imageId], references: [id], onDelete: Restrict)
   // What the server boots: its disk, an ISO (cdrom first; a blank server boots its disk first and
   // falls through to the ISO while the disk is empty) or the rescue ISO with its disk attached.
-  bootMode            VpsBootMode       @default(DISK)
+  bootMode              VpsBootMode        @default(DISK)
   // The ISO in the server's cdrom drive (ISO and RESCUE boot modes, and a blank server whose ISO
   // has not been ejected yet).
-  isoId               String?           @db.Uuid
-  iso                 VpsIso?           @relation(fields: [isoId], references: [id], onDelete: Restrict)
-  name                String
-  hostname            String
-  status              VpsInstanceStatus @default(PROVISIONING)
-  category            VpsCategory       @default(SHARED)
-  vcpu                Int
-  ramMb               Int
-  diskGb              Int
-  bandwidthGb         Int
+  isoId                 String?            @db.Uuid
+  iso                   VpsIso?            @relation(fields: [isoId], references: [id], onDelete: Restrict)
+  name                  String
+  hostname              String
+  status                VpsInstanceStatus  @default(PROVISIONING)
+  category              VpsCategory        @default(SHARED)
+  vcpu                  Int
+  ramMb                 Int
+  diskGb                Int
+  bandwidthGb           Int
   // Hypervisor handle (Proxmox VMID). Written before any later step so a retried job never makes a second VM.
-  driverRef           String?
+  driverRef             String?
   // A free acceptance-test server created by INRENT staff (Admin -> Cloud VPS -> Create test
   // server). Only these may run evaluation-licensed images (Windows Server evaluation).
-  staffTest           Boolean           @default(false)
+  staffTest             Boolean            @default(false)
   // First boot (cloud-init on Linux; specialize + Cloudbase-Init on Windows) still running: set
   // when the VM starts, cleared when the guest reports setup finished (or after a timeout, with
   // guestSetupNote saying so).
-  guestSetupStartedAt DateTime?
-  guestSetupNote      String?
+  guestSetupStartedAt   DateTime?
+  guestSetupNote        String?
   // Build progress (a new server or a reinstall): the current step, when the build started, and
   // a ProvisionTrack (packages/core/src/vpsProvision.ts) with each step's start time, the estimate
   // made when it started and how it ended. Null for servers built before steps were recorded.
-  provisionStage      VpsProvisionStage?
-  provisionStartedAt  DateTime?
-  provision           Json?
-  firewallEnabled     Boolean           @default(true)
+  provisionStage        VpsProvisionStage?
+  provisionStartedAt    DateTime?
+  provision             Json?
+  firewallEnabled       Boolean            @default(true)
   // Automated daily backups (7 kept). Adds BACKUP_SURCHARGE_PCT to the monthly price while on.
-  backupsEnabled      Boolean           @default(false)
+  backupsEnabled        Boolean            @default(false)
   // When backups were last turned off. Automatic backups still kept are deleted 7 days later,
   // unless backups are turned on again (which clears this).
-  backupsDisabledAt   DateTime?
-  suspendedReason     String?
+  backupsDisabledAt     DateTime?
+  suspendedReason       String?
   // When the current suspension started (or, for a wallet suspension, when it became one). Servers
   // suspended for billing are deleted "vps.suspended_delete_days" after this. Null when not suspended.
-  suspendedAt         DateTime?
-  lastError           String?
+  suspendedAt           DateTime?
+  lastError             String?
   // Prices fixed at order time, in paise: hourly rate (null = monthly / 730), capped at the monthly
   // price per calendar month.
-  priceMonthlyCents   Int
-  priceHourlyCents    Int?
+  // While a discount runs these are the discounted prices; the list prices are below.
+  priceMonthlyCents     Int
+  priceHourlyCents      Int?
+  // Price before any discount (Windows licence included). Null on servers ordered before coupons.
+  listPriceMonthlyCents Int?
+  listPriceHourlyCents  Int?
+  // The running discount (null = none): its percentage (PERCENT coupons), the monthly saving, and
+  // when it ends (null = the life of the server). The expiry job then bills the list price.
+  discountPct           Int?
+  discountCents         Int?
+  discountEndsAt        DateTime?
+  // The coupon or offer the server was ordered with (kept after the discount ends, for history).
+  couponId              String?            @db.Uuid
+  coupon                VpsCoupon?         @relation(fields: [couponId], references: [id], onDelete: SetNull)
   // Billing cursor: every hour before this instant has been charged to the wallet.
-  billedThrough       DateTime          @default(now())
-  createdAt           DateTime          @default(now())
-  updatedAt           DateTime          @updatedAt
-  deletedAt           DateTime?
+  billedThrough         DateTime           @default(now())
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+  deletedAt             DateTime?
 
-  ips       VpsIpAddress[]
-  sshKeys   VpsInstanceSshKey[]
-  firewall  VpsFirewallRule[]
-  jobs      VpsJob[]
-  metrics   VpsInstanceMetric[]
-  snapshots VpsSnapshot[]
+  ips              VpsIpAddress[]
+  sshKeys          VpsInstanceSshKey[]
+  firewall         VpsFirewallRule[]
+  jobs             VpsJob[]
+  metrics          VpsInstanceMetric[]
+  snapshots        VpsSnapshot[]
+  couponRedemption VpsCouponRedemption?
 
   @@index([organizationId, deletedAt])
   @@index([nodeId])
   @@index([status])
   @@index([isoId])
+  @@index([discountEndsAt])
+  @@index([couponId])
+  @@index([limitsPlanId])
+}
+
+enum VpsCouponKind {
+  PERCENT
+  FIXED
+}
+
+// A Cloud VPS coupon (a code the customer types) or offer (autoApply: no code, applies by itself
+// to orders it fits; the largest saving wins). One discount per server, never on the Windows
+// licence. Rules: packages/core/src/vpsDiscounts.ts; ordering: packages/services/src/vps/coupons.ts.
+model VpsCoupon {
+  id               String        @id @default(uuid()) @db.Uuid
+  // Upper case (A–Z 0–9 - _, 3–32). Null for an automatic offer.
+  code             String?       @unique
+  // Shown to customers.
+  name             String
+  description      String        @default("")
+  kind             VpsCouponKind
+  // 1–100 for PERCENT; paise off per month for FIXED.
+  percentOff       Int?
+  amountOffCents   Int?
+  // How long the discount lasts on a server, in calendar months from the order (null = its life).
+  durationMonths   Int?
+  autoApply        Boolean       @default(false)
+  startsAt         DateTime?
+  endsAt           DateTime?
+  // Servers it may be used on in all (null = no limit), and per organization.
+  maxRedemptions   Int?
+  perOrgLimit      Int           @default(1)
+  // Only for organizations that never had a (non-staff) server, deleted ones included.
+  newCustomersOnly Boolean       @default(false)
+  // Plan slugs it is valid for (empty = every plan), and whether custom servers may use it.
+  planSlugs        String[]      @default([])
+  allowCustom      Boolean       @default(true)
+  active           Boolean       @default(true)
+  createdById      String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  redemptions VpsCouponRedemption[]
+  instances   VpsInstance[]
+
+  @@index([autoApply, active])
+}
+
+// One server ordered with a coupon or offer, with the terms as they were. Deleted when the server
+// never got built (failed provision), so it does not count against the coupon's limits.
+model VpsCouponRedemption {
+  id               String        @id @default(uuid()) @db.Uuid
+  couponId         String        @db.Uuid
+  coupon           VpsCoupon     @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  organizationId   String        @db.Uuid
+  organization     Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  // The person who ordered: the per-organization limit also holds per person, so a new
+  // organization does not get a fresh allowance.
+  userId           String?
+  instanceId       String        @unique @db.Uuid
+  instance         VpsInstance   @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  kind             VpsCouponKind
+  percentOff       Int?
+  amountOffCents   Int?
+  durationMonths   Int?
+  // The server's list price and monthly saving when it was ordered, in paise.
+  listMonthlyCents Int
+  discountCents    Int
+  createdAt        DateTime      @default(now())
+
+  @@index([couponId, organizationId])
+  @@index([couponId, userId])
+  @@index([organizationId])
 }
 
 enum VpsBootMode {
@@ -1698,19 +1793,19 @@ model VpsInstanceMetric {
 }
 
 model VpsNodeMetric {
-  nodeId     String   @db.Uuid
-  node       VpsNode  @relation(fields: [nodeId], references: [id], onDelete: Cascade)
-  ts         DateTime @default(now())
-  cpuPct     Float
-  ramUsedMb  Int
-  diskUsedGb Int
+  nodeId        String   @db.Uuid
+  node          VpsNode  @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  ts            DateTime @default(now())
+  cpuPct        Float
+  ramUsedMb     Int
+  diskUsedGb    Int
   /// Size of the VM disk storage when measured; null on older rows (use the node's diskGb).
   diskTotalGb   Int?
   /// Used and total GB of the backup storage; null when the driver could not read it.
   backupUsedGb  Int?
   backupTotalGb Int?
-  load1      Float    @default(0)
-  simulated  Boolean  @default(false)
+  load1         Float    @default(0)
+  simulated     Boolean  @default(false)
 
   @@id([nodeId, ts])
 }

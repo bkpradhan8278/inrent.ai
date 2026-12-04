@@ -15,11 +15,14 @@ import {
   RotateCcw,
   Shield,
   ShieldOff,
+  SlidersHorizontal,
+  Tag,
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import { formatLifecycleDate } from "@inrent/core";
+import type { CustomResizeOption } from "@inrent/services/vps";
 import { ConfirmDialog, useAction } from "@/components/dashboard/client-kit";
 import { EmptyState, Section } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +38,7 @@ import {
   createSnapshotAction,
   deleteSnapshotAction,
   renameServerAction,
+  resizePreviewAction,
   resizeServerAction,
   restoreSnapshotAction,
   setBackupsAction,
@@ -586,18 +590,30 @@ interface Option {
   vcpu: number;
   ramMb: number;
   diskGb: number;
-  /** Plan price, without the backup surcharge. */
+  /** Price before any discount (Windows licence included), without the backup surcharge. */
+  listMonthlyCents?: number;
+  /** What the server is billed after resizing (running discount applied), without backups. */
   priceMonthlyCents: number;
   /** What the server costs after resizing: backup surcharge included when backups are on. */
   effectiveMonthlyCents: number;
   /** Hourly rate after resizing, backup surcharge included. */
   hourlyNano: string;
+  /** Monthly saving from the server's running discount (0 = none). */
+  discountCents?: number;
+  /** The server's running discount is not valid for this size: it ends with the resize. */
+  discountLost?: boolean;
 }
+
+type ResizePreview = Extract<Awaited<ReturnType<typeof resizePreviewAction>>, { ok: true }>["data"];
+
+const CUSTOM = "__custom";
 
 export function ResizePanel({
   id,
   current,
   options,
+  custom = null,
+  discount = null,
   unavailable = null,
   stopped,
   canWrite,
@@ -612,6 +628,10 @@ export function ResizePanel({
     plan: string | null;
   };
   options: Option[];
+  /** Custom sizes this server can move to; null while they are not on sale. */
+  custom?: CustomResizeOption | null;
+  /** The server's running discount: it carries over to the new price until it ends. */
+  discount?: { name: string; endsAt: string | null } | null;
   /** Why the server cannot be resized at all (a staff test server): shown instead of plans. */
   unavailable?: string | null;
   stopped: boolean;
@@ -621,6 +641,52 @@ export function ResizePanel({
   const { pending, run } = useAction();
   const [pick, setPick] = React.useState<string | null>(null);
   const chosen = options.find((o) => o.slug === pick);
+  const customUsable = Boolean(custom && !custom.unavailable);
+  const lim = custom?.limits;
+  const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+  const [spec, setSpec] = React.useState(() => {
+    if (!custom) return { vcpu: 1, ramGb: 1, diskGb: 25 };
+    const l = custom.limits;
+    const start = {
+      vcpu: clamp(current.vcpu, custom.min.vcpu, l.vcpuMax),
+      ramGb: clamp(Math.round(current.ramMb / 1024), custom.min.ramGb, l.ramGbMax),
+      diskGb: custom.min.diskGb,
+    };
+    // A custom server starts one step above its current size (that size itself is no resize):
+    // one more vCPU, else 1 GB more memory, else the next disk step (a disk only grows).
+    if (current.plan === null && start.diskGb === current.diskGb) {
+      if (start.vcpu < l.vcpuMax) start.vcpu += 1;
+      else if (start.ramGb < l.ramGbMax) start.ramGb += 1;
+      else if (start.diskGb + l.diskGbStep <= l.diskGbMax) start.diskGb += l.diskGbStep;
+    }
+    return start;
+  });
+  // The custom size's live price (list price, running discount, backups), worked out on the server.
+  const customPicked = pick === CUSTOM && customUsable;
+  const previewKey = customPicked ? JSON.stringify(spec) : "";
+  const [preview, setPreview] = React.useState<{
+    key: string;
+    data?: ResizePreview;
+    error?: string;
+  } | null>(null);
+  React.useEffect(() => {
+    if (!previewKey) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      const r = await resizePreviewAction(id, { custom: JSON.parse(previewKey) as typeof spec });
+      if (live)
+        setPreview(r.ok ? { key: previewKey, data: r.data } : { key: previewKey, error: r.error });
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [id, previewKey]);
+  const quote = preview && preview.key === previewKey ? preview : null;
+  const anything = options.length > 0 || customUsable;
+  const discountNote = discount
+    ? `Your discount (${discount.name}) carries over to the new price${discount.endsAt ? ` until ${formatLifecycleDate(discount.endsAt)}` : ""}.`
+    : null;
   return (
     <Section
       title="Resize"
@@ -636,12 +702,21 @@ export function ResizePanel({
         Now: <span className="text-fg">{current.plan ?? "Custom"}</span> · {current.vcpu} vCPU ·{" "}
         {formatRam(current.ramMb)} · {current.diskGb} GB · {formatCents(current.monthlyCents)}/mo
       </div>
+      {discountNote && !unavailable && anything ? (
+        <p className="mb-3 flex items-start gap-1.5 text-[12.5px] text-fg-muted">
+          <Tag className="mt-0.5 size-3.5 shrink-0 text-accent" /> {discountNote}
+        </p>
+      ) : null}
       {unavailable ? (
         <EmptyState title="Resizing is not available" description={unavailable} />
-      ) : options.length === 0 ? (
+      ) : !anything ? (
         <EmptyState
           title="No other sizes available"
-          description="There is no larger plan on sale for this server's CPU type right now."
+          description={
+            custom?.unavailable
+              ? `There is no larger plan on sale for this server's CPU type right now. ${custom.unavailable}`
+              : "There is no larger plan on sale for this server's CPU type right now."
+          }
         />
       ) : (
         <div
@@ -676,8 +751,18 @@ export function ResizePanel({
                   /mo · {formatHourly(o.hourlyNano)}/h
                 </span>
               </div>
-              {o.effectiveMonthlyCents !== o.priceMonthlyCents ? (
-                <div className="text-[11.5px] text-fg-subtle">incl. backups</div>
+              {o.effectiveMonthlyCents !== o.priceMonthlyCents || o.discountCents || o.discountLost ? (
+                <div className="text-[11.5px] text-fg-subtle">
+                  {[
+                    o.effectiveMonthlyCents !== o.priceMonthlyCents ? "incl. backups" : null,
+                    o.discountCents && o.listMonthlyCents !== undefined
+                      ? `list ${formatCents(o.listMonthlyCents)} before discount`
+                      : null,
+                    o.discountLost ? "your discount does not apply to this plan and ends" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
               ) : null}
               <ul className="mt-2 grid gap-0.5 text-[12.5px] text-fg-muted">
                 <li className="flex items-center gap-1.5">
@@ -698,25 +783,148 @@ export function ResizePanel({
               </ul>
             </button>
           ))}
+          {customUsable ? (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={pick === CUSTOM}
+              disabled={!canWrite}
+              onClick={() => setPick(CUSTOM)}
+              className={cn(
+                "relative rounded-lg border border-dashed p-3 text-left transition-colors",
+                pick === CUSTOM
+                  ? "border-accent/70 bg-accent-soft/60"
+                  : "border-border hover:border-border-strong hover:bg-surface-2",
+              )}
+            >
+              {pick === CUSTOM ? (
+                <span className="absolute right-2 top-2 flex size-4 items-center justify-center rounded-full bg-accent text-accent-fg">
+                  <Check className="size-3" strokeWidth={3} />
+                </span>
+              ) : null}
+              <div className="flex items-center gap-1.5 text-[14px] font-semibold text-fg">
+                <SlidersHorizontal className="size-3.5 text-fg-subtle" /> Custom size
+              </div>
+              <p className="mt-1 text-[12.5px] text-fg-muted">
+                Choose vCPU, memory and SSD yourself. Priced as you choose.
+              </p>
+            </button>
+          ) : null}
         </div>
       )}
-      {canWrite && options.length && !unavailable ? (
-        <div className="mt-4 flex items-center justify-end gap-3 border-t border-border pt-4">
+      {anything && !unavailable && custom?.unavailable ? (
+        // Custom sizes are on sale, but not for this server: say why instead of leaving them out.
+        <FieldHint className="mt-2">Custom size: {custom.unavailable}</FieldHint>
+      ) : null}
+      {customPicked && lim && custom ? (
+        <div
+          className="mt-4 grid gap-4 rounded-lg border border-border bg-surface-2 p-4"
+          data-testid="custom-resize"
+        >
+          <div className="grid gap-3 sm:grid-cols-3">
+            {(
+              [
+                ["vcpu", "vCPU", "vCPU", custom.min.vcpu, lim.vcpuMax, 1],
+                ["ramGb", "Memory", "GB", custom.min.ramGb, lim.ramGbMax, 1],
+                ["diskGb", "SSD", "GB", custom.min.diskGb, lim.diskGbMax, lim.diskGbStep],
+              ] as const
+            ).map(([key, label, unit, min, max, step]) => (
+              <div key={key} className="grid gap-1.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <Label htmlFor={`resize-${key}`}>{label}</Label>
+                  <span className="font-mono text-[13px] tabular-nums text-fg">
+                    {spec[key]} {unit}
+                  </span>
+                </div>
+                <input
+                  id={`resize-${key}`}
+                  type="range"
+                  min={min}
+                  max={max}
+                  step={step}
+                  value={spec[key]}
+                  onChange={(e) => setSpec((x) => ({ ...x, [key]: Number(e.target.value) }))}
+                  aria-valuetext={`${spec[key]} ${unit}`}
+                  className="h-2 w-full cursor-pointer accent-[var(--color-accent)]"
+                />
+                <div className="flex justify-between text-[11px] text-fg-subtle">
+                  <span>
+                    {min} {unit}
+                  </span>
+                  <span>
+                    {max} {unit}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+          <FieldHint>
+            The SSD starts at this server&apos;s current disk ({current.diskGb} GB) and grows in steps
+            of {lim.diskGbStep} GB. A bigger disk is permanent.
+          </FieldHint>
+          {quote?.error ? (
+            <p className="flex items-start gap-2 rounded-md border border-amber/30 bg-amber-soft px-3 py-2 text-[12.5px] text-amber">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" /> {quote.error}
+            </p>
+          ) : quote?.data?.discountLost ? (
+            <p className="flex items-start gap-2 rounded-md border border-amber/30 bg-amber-soft px-3 py-2 text-[12.5px] text-amber">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" /> Your discount is not valid for
+              custom sizes: it ends with this resize, and the price shown is without it.
+            </p>
+          ) : null}
+          {!quote?.error && quote?.data && !quote.data.fits ? (
+            <p className="flex items-start gap-2 rounded-md border border-amber/30 bg-amber-soft px-3 py-2 text-[12.5px] text-amber">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" /> This server&apos;s machine
+              has no room for that size right now. Try a smaller size.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {canWrite && anything && !unavailable ? (
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
           {chosen ? (
             <span className="text-[13px] text-fg-muted">
               New price {formatCents(chosen.effectiveMonthlyCents)}/mo
               {chosen.effectiveMonthlyCents !== chosen.priceMonthlyCents ? " incl. backups" : ""}
             </span>
+          ) : customPicked ? (
+            <span className="text-[13px] text-fg-muted" aria-live="polite">
+              {quote?.data ? (
+                <>
+                  New price {formatCents(quote.data.effectiveMonthlyCents)}/mo
+                  {quote.data.effectiveMonthlyCents !== quote.data.priceMonthlyCents
+                    ? " incl. backups"
+                    : ""}
+                  {quote.data.discountCents ? (
+                    <span className="text-fg-subtle">
+                      {" "}
+                      (list {formatCents(quote.data.listMonthlyCents)})
+                    </span>
+                  ) : null}
+                </>
+              ) : quote ? null : (
+                "Pricing…"
+              )}
+            </span>
           ) : null}
           <Button
             size="sm"
-            disabled={!chosen || !stopped || pending || busy}
-            onClick={() =>
-              chosen &&
-              run(() => resizeServerAction(id, chosen.slug), {
-                success: `Resizing to ${chosen.name}`,
-              })
+            disabled={
+              !stopped ||
+              pending ||
+              busy ||
+              (customPicked ? !quote?.data || !quote.data.fits : !chosen)
             }
+            onClick={() => {
+              if (customPicked)
+                void run(() => resizeServerAction(id, { custom: spec }), {
+                  success: `Resizing to ${spec.vcpu} vCPU · ${spec.ramGb} GB · ${spec.diskGb} GB`,
+                });
+              else if (chosen)
+                void run(() => resizeServerAction(id, chosen.slug), {
+                  success: `Resizing to ${chosen.name}`,
+                });
+            }}
           >
             Resize server
           </Button>

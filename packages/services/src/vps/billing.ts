@@ -1,5 +1,6 @@
-import { formatMoney } from "@inrent/core";
+import { formatLifecycleDate, formatMoney, formatPaise } from "@inrent/core";
 import { prisma, type TransactionClient, type VpsInstanceStatus } from "@inrent/db";
+import { recordAudit } from "../audit";
 import { applyLedgerEntry, notifyLowBalance } from "../billing";
 import { notify } from "../notifications";
 import { busyVpsJobWhere } from "./lanes";
@@ -32,10 +33,33 @@ export interface SettleResult {
 /**
  * Charges a server for the hours since its cursor. `final` rounds a started hour up (delete,
  * suspend). Safe to call at any time and from several processes at once.
+ *
+ * A discount that has ended by `now` is ended first (endVpsDiscount): the hours up to its end are
+ * charged at the discounted price, the rest at the list price.
  */
 export async function settleInstance(
   instanceId: string,
   opts: { final?: boolean; now?: Date } = {},
+): Promise<SettleResult> {
+  const now = opts.now ?? new Date();
+  const discount = await prisma.vpsInstance.findUnique({
+    where: { id: instanceId },
+    select: { discountEndsAt: true },
+  });
+  if (discount?.discountEndsAt && discount.discountEndsAt <= now) {
+    const first = await endVpsDiscount(instanceId, now);
+    if (!first.ended && first.endsAt) {
+      // Could not end it yet (another charge kept moving the cursor): charge no further than its
+      // end, at the discounted price; the next run ends it and charges the rest at the list price.
+      return settleCore(instanceId, { final: opts.final, now: first.endsAt });
+    }
+  }
+  return settleCore(instanceId, { final: opts.final, now });
+}
+
+async function settleCore(
+  instanceId: string,
+  opts: { final?: boolean; now: Date },
 ): Promise<SettleResult> {
   const inst = await prisma.vpsInstance.findUnique({
     where: { id: instanceId },
@@ -53,7 +77,7 @@ export async function settleInstance(
   });
   if (!inst || inst.deletedAt || !BILLABLE.includes(inst.status))
     return { chargedNano: 0n, hours: 0 };
-  const now = opts.now ?? new Date();
+  const now = opts.now;
   const preview = accrue({
     ...effectivePrice(inst),
     from: inst.billedThrough,
@@ -122,6 +146,124 @@ export async function settleInstance(
     }
   }
   return { chargedNano: result.chargedNano, hours: result.hours };
+}
+
+// ── Discounts ending ─────────────────────────────────────────────────────────
+
+/**
+ * Ends a server's coupon or offer discount once its end date has passed: the hours up to the end
+ * are charged at the discounted price (a started hour rounded up, in the customer's favour), then
+ * the server's price goes back to its list price and the organization is told. Safe to run twice
+ * and from several workers: the price switch happens once, under the server's row lock, and only
+ * when no discounted hour before the end is left uncharged (the cursor lock and the per-cursor
+ * ledger key mean no hour is charged twice). `endsAt` is the end when it could not be done yet.
+ */
+export async function endVpsDiscount(
+  instanceId: string,
+  now = new Date(),
+): Promise<{ ended: boolean; endsAt: Date | null }> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const r = await prisma.vpsInstance.findUnique({
+      where: { id: instanceId },
+      select: { discountEndsAt: true, billedThrough: true, status: true, deletedAt: true },
+    });
+    if (!r?.discountEndsAt || r.discountEndsAt > now) return { ended: false, endsAt: null };
+    if (r.deletedAt || !BILLABLE.includes(r.status) || r.billedThrough >= r.discountEndsAt) break;
+    await settleCore(instanceId, { final: true, now: r.discountEndsAt });
+  }
+  const done = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${instanceId}::uuid FOR UPDATE`;
+    const r = await tx.vpsInstance.findUnique({
+      where: { id: instanceId },
+      select: {
+        id: true,
+        name: true,
+        organizationId: true,
+        status: true,
+        deletedAt: true,
+        billedThrough: true,
+        backupsEnabled: true,
+        priceMonthlyCents: true,
+        priceHourlyCents: true,
+        listPriceMonthlyCents: true,
+        listPriceHourlyCents: true,
+        discountEndsAt: true,
+        couponId: true,
+        coupon: { select: { name: true } },
+      },
+    });
+    if (!r?.discountEndsAt || r.discountEndsAt > now) return { ended: false as const, endsAt: null };
+    if (!r.deletedAt && BILLABLE.includes(r.status) && r.billedThrough < r.discountEndsAt)
+      return { ended: false as const, endsAt: r.discountEndsAt };
+    const to =
+      r.listPriceMonthlyCents !== null
+        ? { priceMonthlyCents: r.listPriceMonthlyCents, priceHourlyCents: r.listPriceHourlyCents }
+        : { priceMonthlyCents: r.priceMonthlyCents, priceHourlyCents: r.priceHourlyCents };
+    await tx.vpsInstance.update({
+      where: { id: r.id },
+      data: { ...to, discountPct: null, discountCents: null, discountEndsAt: null },
+    });
+    await recordAudit(
+      {
+        organizationId: r.organizationId,
+        actorType: "SYSTEM",
+        action: "vps.discount_ended",
+        targetType: "vps_instance",
+        targetId: r.id,
+        metadata: {
+          from: { priceMonthlyCents: r.priceMonthlyCents, priceHourlyCents: r.priceHourlyCents },
+          to,
+          couponId: r.couponId,
+          endedAt: r.discountEndsAt.toISOString(),
+        },
+      },
+      tx,
+    );
+    return { ended: true as const, endsAt: r.discountEndsAt, row: r, to };
+  });
+  if (!done.ended) return { ended: false, endsAt: done.endsAt };
+  const { row, to } = done;
+  if (!row.deletedAt) {
+    // After the commit, like every notice: it must never undo or block the price switch.
+    try {
+      const monthly = effectiveMonthlyCents({ priceMonthlyCents: to.priceMonthlyCents, backupsEnabled: row.backupsEnabled });
+      await notify({
+        organizationId: row.organizationId,
+        type: "vps.discount_ended",
+        title: `${row.name}: discount ended`,
+        body: `The ${row.coupon?.name ?? "discount"} on ${row.name} ended on ${formatLifecycleDate(done.endsAt)}. The server is now billed at its list price, ${formatPaise(monthly)} a month.`,
+        link: `/dashboard/vps/${row.id}`,
+        dedupeKey: `vps-discount-ended:${row.id}:${done.endsAt.toISOString()}`,
+        email: { audience: "billing", actionLabel: "Open server" },
+      });
+    } catch (err) {
+      console.error(`Could not send the discount-ended notice for server ${row.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { ended: true, endsAt: done.endsAt };
+}
+
+/**
+ * The worker's discount sweep (every 15 minutes): ends every discount whose end date has passed,
+ * deleted servers included (silently). Idempotent.
+ */
+export async function sweepVpsDiscounts(now = new Date()): Promise<{ ended: number }> {
+  const due = await prisma.vpsInstance.findMany({
+    where: { discountEndsAt: { lte: now } },
+    select: { id: true },
+    orderBy: { discountEndsAt: "asc" },
+    take: 500,
+  });
+  let ended = 0;
+  for (const d of due) {
+    try {
+      if ((await endVpsDiscount(d.id, now)).ended) ended++;
+    } catch (err) {
+      // One server's problem must not stop the others; the next sweep tries it again.
+      console.error(`Could not end the discount of server ${d.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { ended };
 }
 
 /** Charges every billable server whose cursor is at least one billing interval old. */

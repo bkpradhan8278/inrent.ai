@@ -24,6 +24,7 @@ Worker (apps/worker)  ── claims VpsJob (FOR UPDATE SKIP LOCKED) ──►  j
                       ── every 30 s  vps-metrics   (node + server usage)
                       ── every 10 min vps-billing  (charge hours, suspend/resume on balance)
                       ── hourly      vps-janitor   (old metrics, IP quarantine, stuck jobs)
+                      ── every 15 min vps-discounts (end coupon/offer discounts that are due)
 ```
 
 The web app never talks to a hypervisor. It records intent; the worker carries it out and retries with backoff. Handlers are safe to run twice: the VM id is saved before any later step, so a worker that dies mid-way never creates a second VM.
@@ -36,6 +37,39 @@ The web app never talks to a hypervisor. It records intent; the worker carries i
 - Ordering needs one day of the server's price in the wallet.
 - If the wallet goes more than about one day of server cost into debt, its servers are powered off (`SUSPENDED`, disks kept) and the organization is notified. Adding credits brings them back automatically within ten minutes.
 - Plan prices are set in **Admin → Cloud VPS → Plans**. A plan without a price cannot be ordered, so a fresh production database sells nothing until you decide prices. Existing servers keep the price they were ordered at.
+- A coupon or offer lowers the plan (or custom size) part of a server's price for its duration; the Windows licence is never discounted. While it runs, the server's `priceMonthlyCents`/`priceHourlyCents` hold the discounted price and `listPriceMonthlyCents`/`listPriceHourlyCents` the price before it, so the billing above (hourly charges, monthly cap, deposit, backups +20%) is unchanged.
+
+### Custom sizes, coupons and offers
+
+**Custom sizes.** Customers can pick vCPU, memory and SSD instead of a plan (shared CPU only). The monthly price is the owner's formula, rounded up to a whole rupee (`packages/core/src/vpsCustomPricing.ts`):
+
+`P = [ (L + I/A + I·(m + r)) / N ] × [ (C/2 + R/4 + S/50) / 3 ]` with C = vCPU, R = memory in GB, S = SSD in GB.
+
+The second bracket is 1 for 2 vCPU / 4 GB / 50 GB, so the first bracket is that size's price. The parameters are the owner's settings, kept in the platform setting `vps.custom_pricing` (JSON: `enabled`, `L`, `I`, `r`, `A`, `m`, `N` and `limits`):
+
+| Parameter | Meaning | Allowed |
+|---|---|---|
+| `L` | Fixed running cost of the machine per month, in ₹ | ≥ 0; no default, must be entered |
+| `I` | Investment (hardware cost), in ₹ | ≥ 0; no default, must be entered |
+| `r` | Target monthly return on `I`, as a fraction (0.05 = 5%) | 0–1 |
+| `A` | Months the investment is written off over | ≥ 1 |
+| `m` | Monthly maintenance as a share of `I`, as a fraction | 0–1 |
+| `N` | Benchmark-size servers one machine is sold as | > 0 |
+
+`r`, `A`, `m` and `N` start at the owner's defaults (`VPS_CUSTOM_PRICING_DEFAULTS` in `vpsCustomPricing.ts`); this guide does not repeat the numbers, which are business decisions: read them in the admin card. `limits` are the sizes customers may choose (default 1–8 vCPU, 1–32 GB memory, 25–400 GB SSD in 5 GB steps). Custom sizes stay off, and cannot be turned on, until L and I are entered (or while they would make every price ₹0). Customers and the API never see the parameters, only prices. A custom server has no plan (`planId` null): it takes its transfer and disk/network limits from its *profile plan* (`limitsPlanId`), the dearest active priced shared plan not dearer than the custom price (else the cheapest). Image minimums apply; Windows is not sold on custom sizes (there is no licence price for them). Staff test servers may use custom sizes, with any image, even while they are off. Servers resize to plans or custom sizes with the same rules as plan resizes. Changing the setting only affects new orders and resizes; existing servers keep their price. Audit action `admin.vps_custom_pricing_updated` (with from/to).
+
+**Coupons and offers** (`VpsCoupon`). A coupon has a code the customer types; an offer (`autoApply`) has no code and applies by itself to orders it fits, the largest monthly saving winning. A typed code replaces any offer; one discount per server; never on staff test servers. Each has a percentage (the discounted price rounded down to the paisa) or a fixed amount off per month (never below 0), a duration in calendar months from the order (empty = the life of the server), optional start and end dates, a total use limit, a per-organization limit (default 1, which also holds per person across every organization they order for: `VpsCouponRedemption.userId`), "new customers only" (neither the organization, nor the person ordering, nor any other organization they belong to ever had a non-staff server, deleted ones included; builds that failed or were cancelled before they ran do not count), plans it is valid for (empty = all) and whether custom sizes get it. Each server ordered with one is a `VpsCouponRedemption`; the coupon row is locked while the order is written, so the limits hold under concurrent orders. A server whose build fails, or that is deleted before its build started, gives its redemption back (never billed). The order deposit is one day at the list price, so a discount (even 100%) never lets a server be ordered from an empty wallet. A typed code counts against a guessing limit: 10 different failing codes per 10 minutes per organization and per person (Redis; the same code again does not count), then `coupon_rate_limited`. Once a coupon has been used, its discount terms and code are fixed (create a new one instead); name, description, dates, limits, plans and active can still change. Every change is audited (`vps.coupon_created`, `vps.coupon_updated` with from/to, `vps.coupon_deactivated`).
+
+**Setting it up (admin).**
+
+1. **Admin → Cloud VPS → Plans → Custom sizes**: enter L and I (and change r, A, m, N or the size limits if needed). The card shows the formula's price for a few example sizes, including the 2 vCPU / 4 GB / 50 GB benchmark: check it against the fixed plans before going further. Save.
+2. Make sure at least one **shared** plan is on sale: custom servers take their transfer and disk/network limits from one, and custom orders are refused while none is.
+3. Switch **Offer custom sizes** on. The order page, the marketing VPS page and `GET /v1/compute/custom-sizes` show custom sizes from then on (while a shared plan is on sale).
+4. **Admin → Cloud VPS → Coupons & offers → New coupon** (a code customers type) or **New offer** (no code, applies by itself): name (shown to customers), percentage or fixed ₹ amount off per month, duration in months (empty = the life of the server), optional start and end dates, total and per-organization use limits, new customers only, plans (none ticked = all) and whether custom sizes get it. Codes are 3–32 characters, A–Z, 0–9, `-` and `_`, stored in capitals. **Redemptions** lists which organization used it on which server. Switch **Active** off to stop new uses; servers that already have the discount keep it until it ends.
+
+Customers see the discount in the order summary and on the server's **Cost** card (list price, discount, when it ends). The public API takes `custom` and `coupon` on `POST /v1/compute/servers`, `custom` on resize, and has `GET /v1/compute/custom-sizes`, `/offers`, `/quote` and `/servers/{id}/resize/quote`; server objects carry `price.list_monthly_inr` and `price.discount` ([API](api.md#cloud-vps)).
+
+**When a discount ends.** The worker's `vps-discounts` job (queue `vps-maintenance`, every 15 minutes) ends discounts whose end has passed: the hours up to the end are charged at the discounted price (a started hour rounded up, in the customer's favour), then the server's price goes back to its list price, the organization is notified (`vps.discount_ended`, emailed to billing roles) and the change is audited. Any other charge (the billing sweep, delete, suspend, resize) ends a due discount the same way first, so no hour after the end is billed at the discounted price and no hour is charged twice. A resize keeps a running discount: a percentage applies to the new price, a fixed amount up to it. If the coupon is not valid for the new size (not one of its plans, or a custom size it does not allow), the discount ends with the resize (audited `vps.discount_ended`, reason `resize_not_eligible`); the resize quote shows the price without it.
 
 ## Hardware before customers
 

@@ -61,6 +61,7 @@ Every Cloud VPS event carries the server as it is when the event is sent. It nev
       "status": "suspended",
       "region": "REGION_SLUG",
       "plan": "PLAN_SLUG",
+      "custom": false,
       "image": "ubuntu-24-04",
       "ipv4": "203.0.113.10",
       "vcpu": 2,
@@ -82,9 +83,11 @@ Extra fields by event:
 | `server.suspended` | `scheduled_deletion_at` | When a server suspended for an empty wallet is deleted unless the wallet covers it again; `null` otherwise. See [Cloud VPS billing](/docs/cloud-vps#billing) |
 | `server.deleted` | `reason` | `requested` (deleted by your team or API key), `staff`, or `suspended_expired` (left suspended for an empty wallet until its deletion date) |
 | `server.failed` | `operation` | `provision`, `reinstall`, `resume` or `delete` |
-| `server.resized` | `previous` | The size before the resize: `plan`, `vcpu`, `memory_mb`, `disk_gb` |
+| `server.resized` | `previous` | The size before the resize: `plan` (`null` for a custom size), `custom`, `vcpu`, `memory_mb`, `disk_gb` |
 | `backup.*` | `backup` | `id`, `name`, `automatic`, `size_gb`, `created_at` |
 | `snapshot.completed` | `snapshot` | `id`, `name`, `size_gb`, `created_at` |
+
+`plan` is the plan's slug, or `null` for a custom-size server (you chose its vCPU, memory and SSD); `custom` is then `true`.
 
 `server.deleted` still carries the IPv4 address the server had; the address is released for reuse after a quarantine period. The schemas are also in the OpenAPI document at `/openapi.json` (under `webhooks`).
 

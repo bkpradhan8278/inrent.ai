@@ -15,6 +15,7 @@ import {
   PowerOff,
   RefreshCw,
   RotateCcw,
+  Tag,
   Terminal,
   Trash2,
   Zap,
@@ -101,6 +102,7 @@ export function ServerDetail({
   firewall,
   copies,
   resizeOptions,
+  customResize,
   resizeUnavailable,
   surchargePct,
   maxSnapshots,
@@ -116,6 +118,8 @@ export function ServerDetail({
   firewall: React.ComponentProps<typeof FirewallPanel>["initial"];
   copies: React.ComponentProps<typeof BackupsPanel>["copies"];
   resizeOptions: React.ComponentProps<typeof ResizePanel>["options"];
+  /** Custom sizes this server can move to (null while they are not on sale). */
+  customResize: React.ComponentProps<typeof ResizePanel>["custom"];
   /** Why this server cannot be resized at all (a staff test server), or null. */
   resizeUnavailable: string | null;
   surchargePct: number;
@@ -476,6 +480,8 @@ export function ServerDetail({
               plan: s.plan?.name ?? null,
             }}
             options={resizeOptions}
+            custom={customResize}
+            discount={s.discount ? { name: s.discount.name, endsAt: s.discount.endsAt } : null}
             unavailable={resizeUnavailable}
             stopped={s.status === "STOPPED"}
             canWrite={canWrite}
@@ -704,10 +710,38 @@ export function ServerDetail({
                 description="Paid from your wallet, the same balance as AI usage."
               >
                 <dl className="grid gap-2.5 text-[13px]">
+                  {s.discount ? (
+                    <>
+                      <div className="flex items-center justify-between gap-3">
+                        <dt className="text-fg-subtle">List price</dt>
+                        <dd className="text-fg-subtle line-through">
+                          {formatCents(s.listEffectiveMonthlyCents)}
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <dt className="inline-flex min-w-0 items-center gap-1.5 text-fg-subtle">
+                          <Tag className="size-3.5 shrink-0" />
+                          <span className="truncate">{s.discount.name}</span>
+                        </dt>
+                        <dd className="text-accent">
+                          {s.discount.percentOff !== null ? `${s.discount.percentOff}% off · ` : ""}−
+                          {formatCents(s.listEffectiveMonthlyCents - s.effectiveMonthlyCents)}
+                        </dd>
+                      </div>
+                    </>
+                  ) : null}
                   <div className="flex items-center justify-between gap-3">
                     <dt className="text-fg-subtle">Monthly price</dt>
                     <dd className="font-medium text-fg">{formatCents(s.effectiveMonthlyCents)}</dd>
                   </div>
+                  {s.discount ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-fg-subtle">Discount ends</dt>
+                      <dd className="text-fg">
+                        {s.discount.endsAt ? formatLifecycleDate(s.discount.endsAt) : "Never"}
+                      </dd>
+                    </div>
+                  ) : null}
                   <div className="flex items-center justify-between gap-3">
                     <dt className="text-fg-subtle">Hourly</dt>
                     <dd className="text-fg">{formatHourly(s.hourlyNano)}</dd>
@@ -722,6 +756,11 @@ export function ServerDetail({
                 <p className="mt-3 text-[12px] text-fg-subtle">
                   Charged every few hours while the server exists, running or off. Deleting it stops
                   billing.
+                  {s.discount?.endsAt
+                    ? ` After ${formatLifecycleDate(s.discount.endsAt)} it is billed at the list price, ${formatCents(s.listEffectiveMonthlyCents)}/mo.`
+                    : s.discount
+                      ? " The discount lasts for the life of the server."
+                      : ""}
                 </p>
               </Section>
 

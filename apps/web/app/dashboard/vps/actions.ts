@@ -30,12 +30,16 @@ import {
   issueConsoleTicket,
   loadInstance,
   powerAction,
+  previewVpsOrderPrice,
+  previewVpsResizePrice,
   reinstallInstance,
   serializeInstance,
   type ConsoleMode,
   type CreateInstanceInput,
   type MetricsRange,
   type PowerAction,
+  type ResizeTarget,
+  type VpsOrderPriceInput,
 } from "@inrent/services/vps";
 import { consoleGatewayUrl } from "@/lib/console";
 import { reauthFlag, requireRecentAuth } from "@/lib/reauth";
@@ -70,8 +74,25 @@ export async function createServerAction(input: CreateInstanceInput) {
   return run(async ({ userId, orgId, meta }) => {
     const r = await createInstance(userId, orgId, input, meta);
     // A blank server (installed from an ISO) has no password; its installer needs the network settings.
-    return { id: r.instance.id, name: r.instance.name, rootPassword: r.rootPassword, network: r.instance.network };
+    // The discount and price are the ones the order was written with (the preview may be stale).
+    return {
+      id: r.instance.id,
+      name: r.instance.name,
+      rootPassword: r.rootPassword,
+      network: r.instance.network,
+      discount: r.instance.discount,
+      priceMonthlyCents: r.instance.priceMonthlyCents,
+    };
   });
+}
+
+/**
+ * The order page's live price (list price, coupon or automatic offer, final price, deposit).
+ * Read-only and called on every change, so nothing is revalidated. The price is worked out on the
+ * server; createInstance works it out again and never takes a price from the page.
+ */
+export async function previewServerPriceAction(input: VpsOrderPriceInput) {
+  return run(({ userId, orgId }) => previewVpsOrderPrice(userId, orgId, input), []);
 }
 
 export async function powerServerAction(id: string, action: PowerAction) {
@@ -168,8 +189,14 @@ export async function backupNowAction(id: string) {
   return run(({ userId, orgId, meta }) => backupNow(userId, orgId, id, meta), server(id));
 }
 
-export async function resizeServerAction(id: string, plan: string) {
-  return run(({ userId, orgId, meta }) => resizeInstance(userId, orgId, id, plan, meta), server(id));
+/** `target`: a plan slug, or `{ custom: { vcpu, ramGb, diskGb } }`. */
+export async function resizeServerAction(id: string, target: ResizeTarget) {
+  return run(({ userId, orgId, meta }) => resizeInstance(userId, orgId, id, target, meta), server(id));
+}
+
+/** The resize tab's live price for a plan or custom size (read-only). */
+export async function resizePreviewAction(id: string, target: ResizeTarget) {
+  return run(({ orgId }) => previewVpsResizePrice(orgId, id, target), []);
 }
 
 // ── ISOs and rescue mode (paid organizations; the services check it) ─────────

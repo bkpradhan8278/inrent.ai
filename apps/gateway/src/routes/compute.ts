@@ -9,6 +9,8 @@ import {
   backupNow,
   createInstance,
   createSnapshot,
+  customResizeOptions,
+  customServerOffer,
   deleteInstance,
   deleteSnapshot,
   deleteSshKey,
@@ -17,11 +19,14 @@ import {
   instanceActivity,
   instanceMetrics,
   listInstances,
+  listPublicVpsOffers,
   listSnapshots,
   listSshKeys,
   loadInstance,
   orderCatalog,
   powerAction,
+  previewVpsOrderPrice,
+  previewVpsResizePrice,
   reinstallInstance,
   renameInstance,
   resizeInstance,
@@ -31,6 +36,8 @@ import {
   setBackups,
   setFirewall,
   type ActorMeta,
+  type AppliedDiscount,
+  type PublicVpsOffer,
   type SerializedInstance,
   type SerializedProvision,
 } from "@inrent/services/vps";
@@ -168,7 +175,8 @@ function translate(e: unknown): never {
       case 503:
         throw new InrentError("api_error", e.code === "unavailable" ? "capacity_unavailable" : e.code, e.message, { status: 503 });
       default:
-        throw Errors.invalidRequest(e.message, null, e.code);
+        // A coupon that cannot be used (coupon_not_found, coupon_expired, …) points at the field.
+        throw Errors.invalidRequest(e.message, e.code.startsWith("coupon_") ? "coupon" : null, e.code);
     }
   }
   throw e;
@@ -251,6 +259,8 @@ export function serverJson(s: SerializedInstance) {
     setup_pending: Boolean(s.setup),
     provisioning: s.provision ? provisioningJson(s.provision) : null,
     plan: s.plan,
+    /** A custom size (vCPU, memory and SSD chosen by the customer): plan is null. */
+    custom: s.custom,
     firewall_enabled: s.firewallEnabled,
     backups_enabled: s.backupsEnabled,
     price: {
@@ -258,12 +268,73 @@ export function serverJson(s: SerializedInstance) {
       monthly_inr: rupees(s.effectiveMonthlyCents),
       hourly_inr: hourlyRupees(s.hourlyNano),
       plan_monthly_inr: rupees(s.priceMonthlyCents),
+      list_monthly_inr: rupees(s.listPriceMonthlyCents),
+      discount: s.discount
+        ? {
+            name: s.discount.name,
+            percent_off: s.discount.percentOff,
+            saving_monthly_inr: rupees(s.discount.savingMonthlyCents),
+            ends_at: s.discount.endsAt,
+          }
+        : null,
     },
     suspended_reason: s.suspendedReason,
     last_error: s.lastError,
     simulated: s.simulated,
     created_at: s.createdAt,
     billed_through: s.billedThrough,
+  };
+}
+
+/** A coupon or automatic offer applied to a quote. */
+function quoteDiscountJson(d: AppliedDiscount) {
+  return {
+    source: d.source,
+    code: d.code,
+    name: d.name,
+    description: d.description,
+    kind: d.kind.toLowerCase(),
+    percent_off: d.percentOff,
+    amount_off_inr: rupees(d.amountOffCents),
+    duration_months: d.durationMonths,
+    saving_monthly_inr: rupees(d.savingMonthlyCents),
+    ends_at: d.endsAt,
+  };
+}
+
+/** An automatic offer open now. Never a coupon code. */
+function offerJson(o: PublicVpsOffer) {
+  return {
+    id: o.id,
+    name: o.name,
+    description: o.description,
+    kind: o.kind.toLowerCase(),
+    percent_off: o.percentOff,
+    amount_off_inr: rupees(o.amountOffCents),
+    duration_months: o.durationMonths,
+    ends_at: o.endsAt,
+    plans: o.planSlugs,
+    custom_sizes: o.allowCustom,
+    new_customers_only: o.newCustomersOnly,
+  };
+}
+
+/** A resize target's price: the list price, and the server's running discount re-applied to it. */
+function resizePriceJson(p: {
+  listMonthlyCents: number;
+  priceMonthlyCents: number;
+  effectiveMonthlyCents: number;
+  hourlyNano: string;
+  discountCents: number;
+  discountEndsAt: string | null;
+}) {
+  return {
+    currency: "INR",
+    monthly_inr: rupees(p.effectiveMonthlyCents),
+    hourly_inr: hourlyRupees(p.hourlyNano),
+    plan_monthly_inr: rupees(p.priceMonthlyCents),
+    list_monthly_inr: rupees(p.listMonthlyCents),
+    discount: p.discountCents > 0 ? { saving_monthly_inr: rupees(p.discountCents), ends_at: p.discountEndsAt } : null,
   };
 }
 
@@ -279,13 +350,35 @@ const PASSWORD_WARNING = "Store the password now (root on Linux, Administrator o
 const hostname = z.string().min(1).max(63);
 const sshKeyRefs = z.array(z.string().min(1).max(128)).max(20);
 
-const createServerSchema = z.object({
-  name: hostname,
-  region: z.string().min(1).max(64),
-  image: z.string().min(1).max(64),
-  plan: z.string().min(1).max(64),
-  ssh_keys: sshKeyRefs.optional(),
+const planSlug = z.string().min(1).max(64);
+/**
+ * A custom size: vCPU, memory and SSD in GB. These bounds only reject nonsense; the sizes on sale
+ * (GET /v1/compute/custom-sizes) are checked by the services.
+ */
+const customSize = z.object({
+  vcpu: z.number().int().min(1).max(64),
+  ram_gb: z.number().int().min(1).max(512),
+  disk_gb: z.number().int().min(1).max(10_000),
 });
+const couponCode = z.string().trim().min(1).max(64);
+
+/** Exactly one of `plan` and `custom`. */
+function onePlanOrCustom(b: { plan?: string; custom?: unknown }, ctx: z.RefinementCtx) {
+  if ((b.plan === undefined) === (b.custom === undefined))
+    ctx.addIssue({ code: "custom", path: ["plan"], message: "Give either plan (a plan slug) or custom ({ vcpu, ram_gb, disk_gb }), not both." });
+}
+
+const createServerSchema = z
+  .object({
+    name: hostname,
+    region: z.string().min(1).max(64),
+    image: z.string().min(1).max(64),
+    plan: planSlug.optional(),
+    custom: customSize.optional(),
+    coupon: couponCode.optional(),
+    ssh_keys: sshKeyRefs.optional(),
+  })
+  .superRefine(onePlanOrCustom);
 
 const renameSchema = z.object({ name: hostname });
 
@@ -310,7 +403,7 @@ const firewallSchema = z.object({
 
 const snapshotSchema = z.object({ name: z.string().max(60).optional() });
 const backupsSchema = z.object({ enabled: z.boolean() });
-const resizeSchema = z.object({ plan: z.string().min(1).max(64) });
+const resizeSchema = z.object({ plan: planSlug.optional(), custom: customSize.optional() }).superRefine(onePlanOrCustom);
 const sshKeySchema = z.object({ name: z.string().max(64).default(""), public_key: z.string().min(1).max(16_384) });
 
 /** SSH keys may be referenced by id or by SHA256 fingerprint. */
@@ -322,6 +415,31 @@ async function resolveSshKeys(organizationId: string, refs: string[] | undefined
     if (!k) throw Errors.invalidRequest(`Unknown SSH key "${ref}". Use an id or SHA256 fingerprint from GET /v1/compute/ssh-keys.`, "ssh_keys");
     return k.id;
   });
+}
+
+const customSpec = (s: z.infer<typeof customSize>) => ({ vcpu: s.vcpu, ramGb: s.ram_gb, diskGb: s.disk_gb });
+
+function optionalQuery(c: Context<GatewayEnv>, name: string): string | undefined {
+  const v = c.req.query(name)?.trim();
+  if (v && v.length > 64) throw Errors.invalidRequest(`${name} must be at most 64 characters.`, name);
+  return v || undefined;
+}
+
+/** The size a quote is for: ?plan=<slug>, or ?vcpu=&ram_gb=&disk_gb= for a custom size. */
+function sizeQuery(c: Context<GatewayEnv>): { plan: string } | { custom: { vcpu: number; ramGb: number; diskGb: number } } {
+  const plan = optionalQuery(c, "plan");
+  const fields = ["vcpu", "ram_gb", "disk_gb"] as const;
+  const given = fields.filter((f) => c.req.query(f) !== undefined);
+  if (plan !== undefined && given.length) throw Errors.invalidRequest("Give either plan or a custom size (vcpu, ram_gb, disk_gb), not both.", "plan");
+  if (plan !== undefined) return { plan };
+  if (!given.length) throw Errors.invalidRequest("Give plan (a plan slug), or vcpu, ram_gb and disk_gb for a custom size.", "plan");
+  const n: Record<(typeof fields)[number], number> = { vcpu: 0, ram_gb: 0, disk_gb: 0 };
+  for (const f of fields) {
+    const raw = c.req.query(f) ?? "";
+    if (!/^[1-9]\d{0,4}$/.test(raw)) throw Errors.invalidRequest(`${f} must be a whole number${raw ? "" : " (a custom size needs vcpu, ram_gb and disk_gb)"}.`, f);
+    n[f] = Number(raw);
+  }
+  return { custom: { vcpu: n.vcpu, ramGb: n.ram_gb, diskGb: n.disk_gb } };
 }
 
 // ── Routes ───────────────────────────────────────────────────────────────────
@@ -342,8 +460,9 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
         city: r.city,
         country: r.country,
         simulated: r.simulated,
-        available: r.availablePlans.length > 0,
+        available: r.availablePlans.length > 0 || r.customAvailable,
         available_plans: r.availablePlans,
+        custom_available: r.customAvailable,
         images: r.images,
       })),
     });
@@ -379,6 +498,60 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     });
   });
 
+  // Custom sizes: the sizes on sale and the smallest one's price. Never the pricing formula's
+  // parameters (they are the owner's costs); exact prices come from GET /v1/compute/quote.
+  app.get("/v1/compute/custom-sizes", async (c) => {
+    await read(c);
+    const o = await customServerOffer();
+    const l = o.limits;
+    return c.json({
+      data: {
+        available: o.enabled,
+        category: "shared",
+        limits: { vcpu_min: l.vcpuMin, vcpu_max: l.vcpuMax, ram_gb_min: l.ramGbMin, ram_gb_max: l.ramGbMax, disk_gb_min: l.diskGbMin, disk_gb_max: l.diskGbMax, disk_gb_step: l.diskGbStep },
+        price: { currency: "INR", from_monthly_inr: rupees(o.fromMonthlyCents) },
+      },
+    });
+  });
+
+  // Automatic offers open now (applied without a code). Coupon codes are never listed.
+  app.get("/v1/compute/offers", async (c) => {
+    await read(c);
+    return c.json({ object: "list", data: (await listPublicVpsOffers()).map(offerJson) });
+  });
+
+  // What an order would cost: list price, the coupon (or else the best automatic offer), the
+  // final price and when the discount ends. A coupon that cannot be used is reported, not an error.
+  app.get("/v1/compute/quote", async (c) => {
+    const ctx = await read(c);
+    const size = sizeQuery(c);
+    const image = optionalQuery(c, "image");
+    const region = optionalQuery(c, "region");
+    const coupon = optionalQuery(c, "coupon");
+    const q = await guarded(() => previewVpsOrderPrice(ctx.userId, ctx.organizationId, { ...size, image, region, coupon }));
+    return c.json({
+      data: {
+        custom: q.custom,
+        name: q.name,
+        vcpu: q.vcpu,
+        memory_mb: q.ramMb,
+        disk_gb: q.diskGb,
+        bandwidth_gb: q.bandwidthGb,
+        price: {
+          currency: "INR",
+          list_monthly_inr: rupees(q.listMonthlyCents),
+          windows_license_monthly_inr: rupees(q.licenseMonthlyCents),
+          monthly_inr: rupees(q.monthlyCents),
+          hourly_inr: hourlyRupees(q.hourlyNano),
+          deposit_inr: hourlyRupees(q.depositNano),
+        },
+        discount: q.discount ? quoteDiscountJson(q.discount) : null,
+        coupon_error: q.couponErrorCode ? { code: q.couponErrorCode, message: q.couponError ?? "" } : null,
+        fits_region: q.fitsRegion,
+      },
+    });
+  });
+
   // Servers
   app.get("/v1/compute/servers", async (c) => {
     const ctx = await read(c);
@@ -391,7 +564,10 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     refuseSpendLimitedKey(ctx.auth, "order servers");
     const b = await body(c, createServerSchema);
     const sshKeyIds = await resolveSshKeys(ctx.organizationId, b.ssh_keys);
-    const created = await guarded(() => createInstance(ctx.userId, ctx.organizationId, { name: b.name, region: b.region, image: b.image, plan: b.plan, sshKeyIds }, ctx.meta));
+    const size = b.custom ? { custom: customSpec(b.custom) } : { plan: b.plan };
+    const created = await guarded(() =>
+      createInstance(ctx.userId, ctx.organizationId, { name: b.name, region: b.region, image: b.image, ...size, ...(b.coupon ? { coupon: b.coupon } : {}), sshKeyIds }, ctx.meta),
+    );
     return c.json({ data: { ...serverJson(created.instance), root_password: created.rootPassword }, warning: PASSWORD_WARNING }, 201, NO_STORE);
   });
 
@@ -566,10 +742,39 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
   app.get("/v1/compute/servers/:id/resize", async (c) => {
     const ctx = await read(c);
     const serverId = id(c, "id", "Server");
-    const plans = await guarded(() => resizeOptions(ctx.organizationId, serverId));
+    const [plans, custom] = await guarded(() => Promise.all([resizeOptions(ctx.organizationId, serverId), customResizeOptions(ctx.organizationId, serverId)]));
     return c.json({
       object: "list",
-      data: plans.map((p) => ({ slug: p.slug, name: p.name, vcpu: p.vcpu, memory_mb: p.ramMb, disk_gb: p.diskGb, bandwidth_gb: p.bandwidthGb, price: { currency: "INR", monthly_inr: rupees(p.effectiveMonthlyCents), hourly_inr: hourlyRupees(p.hourlyNano), plan_monthly_inr: rupees(p.priceMonthlyCents) } })),
+      data: plans.map((p) => ({ slug: p.slug, name: p.name, vcpu: p.vcpu, memory_mb: p.ramMb, disk_gb: p.diskGb, bandwidth_gb: p.bandwidthGb, price: resizePriceJson(p) })),
+      /** Custom sizes this server can move to; null while they are not on sale (or it cannot be resized). */
+      custom: custom
+        ? {
+            available: custom.unavailable === null,
+            unavailable_reason: custom.unavailable,
+            limits: {
+              vcpu_min: custom.limits.vcpuMin,
+              vcpu_max: custom.limits.vcpuMax,
+              ram_gb_min: custom.limits.ramGbMin,
+              ram_gb_max: custom.limits.ramGbMax,
+              disk_gb_min: custom.limits.diskGbMin,
+              disk_gb_max: custom.limits.diskGbMax,
+              disk_gb_step: custom.limits.diskGbStep,
+            },
+            min: { vcpu: custom.min.vcpu, ram_gb: custom.min.ramGb, disk_gb: custom.min.diskGb },
+          }
+        : null,
+    });
+  });
+
+  // What a resize to a plan or custom size would cost (the running discount re-applied), and
+  // whether the server's machine has room for it now.
+  app.get("/v1/compute/servers/:id/resize/quote", async (c) => {
+    const ctx = await read(c);
+    const serverId = id(c, "id", "Server");
+    const size = sizeQuery(c);
+    const q = await guarded(() => previewVpsResizePrice(ctx.organizationId, serverId, size));
+    return c.json({
+      data: { custom: q.custom, name: q.name, vcpu: q.vcpu, memory_mb: q.ramMb, disk_gb: q.diskGb, bandwidth_gb: q.bandwidthGb, fits: q.fits, price: resizePriceJson(q) },
     });
   });
 
@@ -578,7 +783,9 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     const serverId = id(c, "id", "Server");
     refuseSpendLimitedKey(ctx.auth, "resize servers");
     const b = await body(c, resizeSchema);
-    await guarded(() => resizeInstance(ctx.userId, ctx.organizationId, serverId, b.plan, ctx.meta));
+    // A plan stays a slug (the services accept either form).
+    const target = b.custom ? { custom: customSpec(b.custom) } : b.plan!;
+    await guarded(() => resizeInstance(ctx.userId, ctx.organizationId, serverId, target, ctx.meta));
     return c.json({ data: { type: "resize", status: "queued", server: await freshServer(ctx.organizationId, serverId) } }, 202);
   });
 

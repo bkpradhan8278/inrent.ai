@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { isPlatformAdminWith, NotFoundError } from "@inrent/services";
 import {
   BACKUP_SURCHARGE_PCT,
+  customResizeOptions,
   getFirewall,
   getSuspendedDeleteDays,
   getVpsMaxSnapshots,
@@ -33,7 +34,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
   // A staff test server may also be reinstalled with staff-only images (Windows evaluation) and
   // boot any library ISO. Only to staff: other members of the organization get the customer rules.
   const staff = row.staffTest && (await isPlatformAdminWith(ws.user.id, "compute:write"));
-  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes, deleteDays, isos, maxSnapshots] = await Promise.all([
+  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes, deleteDays, isos, maxSnapshots, customSizes] = await Promise.all([
     instanceMetrics(id, "1h"),
     instanceActivity(ws.org.id, id),
     listSshKeys(ws.org.id),
@@ -53,6 +54,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
     getSuspendedDeleteDays(),
     isoOptions(ws.org.id, { staff, nodeId: row.nodeId }),
     getVpsMaxSnapshots(),
+    customResizeOptions(ws.org.id, id),
   ]);
   const server = serializeInstance(row);
   return (
@@ -75,6 +77,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
       }}
       copies={copies.map((c) => ({ ...c, kind: c.kind as "SNAPSHOT" | "BACKUP" }))}
       resizeOptions={sizes}
+      customResize={customSizes}
       resizeUnavailable={resizeUnavailableReason(row)}
       surchargePct={BACKUP_SURCHARGE_PCT}
       maxSnapshots={maxSnapshots}

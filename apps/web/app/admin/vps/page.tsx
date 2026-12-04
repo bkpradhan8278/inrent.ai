@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { vpsAdminOverview } from "@inrent/services/vps";
+import { getVpsCustomPricingAdmin, listVpsCoupons, vpsAdminOverview } from "@inrent/services/vps";
 import { PageHeader, StatCard } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
 import { LiveRefresh } from "@/components/vps/live-refresh";
@@ -10,7 +10,11 @@ export const metadata: Metadata = { title: "Cloud VPS" };
 
 export default async function AdminVpsPage() {
   const admin = await requireAdmin("compute:read");
-  const data = await vpsAdminOverview(admin.user.id);
+  const [data, customPricing, coupons] = await Promise.all([
+    vpsAdminOverview(admin.user.id),
+    getVpsCustomPricingAdmin(admin.user.id),
+    listVpsCoupons(admin.user.id),
+  ]);
   const real = data.nodes.filter((n) => n.driver === "PROXMOX");
   const online = data.nodes.filter((n) => n.status === "ONLINE");
   const freeIps = data.regions.reduce((s, r) => s + r.ips.free, 0);
@@ -59,7 +63,12 @@ export default async function AdminVpsPage() {
           tone={priced ? "default" : "amber"}
         />
       </div>
-      <VpsAdmin data={data} canWrite={admin.can("compute:write")} />
+      <VpsAdmin
+        data={data}
+        customPricing={customPricing}
+        coupons={coupons}
+        canWrite={admin.can("compute:write")}
+      />
     </>
   );
 }

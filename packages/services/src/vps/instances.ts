@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  applyVpsDiscount,
   CUSTOM_OS_IMAGE,
   defaultFirewallRules,
   effectiveLicense,
@@ -9,9 +10,10 @@ import {
   planImageProblem,
   remoteAccessRule,
   vpsNodeCapacityFigures,
-  windowsLicenseAddonCents,
   type ProvisionStage,
   type ProvisionTrack,
+  type VpsCustomSpec,
+  type VpsDiscountedPrice,
   type VpsNodeSold,
 } from "@inrent/core";
 import type { Prisma, VpsImageLicense } from "@inrent/db";
@@ -23,7 +25,9 @@ import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "..
 import { aad, encrypt } from "../secrets";
 import { emitServerEvent } from "./events";
 import { blankInstallNodes, ISO_PAID_ONLY, isoFeaturesAllowed, loadDriversIso, usableIso } from "./isoAccess";
+import { customServerOffer } from "./customPricing";
 import { busyVpsJobWhere } from "./lanes";
+import { chooseDiscount, resolveOrderSize, sizeChoiceOf, type OrderDiscountContext } from "./orderPrice";
 import { assertCanCreateServer } from "./limits";
 import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
 import { settleInstance } from "./billing";
@@ -60,6 +64,7 @@ export const instanceInclude = {
   region: true,
   image: true,
   plan: true,
+  coupon: { select: { name: true } },
   iso: { select: { id: true, name: true, family: true } },
   node: { select: { name: true, driver: true, driverConfig: true } },
   ips: { where: { isPrimary: true }, take: 1 },
@@ -139,14 +144,39 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     /** A free staff acceptance-test server. */
     staffTest: row.staffTest,
     plan: row.plan ? { slug: row.plan.slug, name: row.plan.name } : null,
+    /** A custom size (the customer chose vCPU, memory and SSD): no plan. */
+    custom: row.planId === null,
     firewallEnabled: row.firewallEnabled,
-    /** Plan price fixed at order time, without the backup surcharge. */
+    /**
+     * Price fixed at order (or resize) time, without the backup surcharge: the discounted price
+     * while a discount runs.
+     */
     priceMonthlyCents: row.priceMonthlyCents,
+    /** Price before any discount, without the backup surcharge (Windows licence included). */
+    listPriceMonthlyCents: row.listPriceMonthlyCents ?? row.priceMonthlyCents,
+    /** The coupon or offer discount running now (null = none): billed at the list price after `endsAt`. */
+    discount:
+      row.discountCents !== null
+        ? {
+            name: row.coupon?.name ?? "Discount",
+            /** Set for a percentage discount. */
+            percentOff: row.discountPct,
+            /** Paise saved a month (before the backup surcharge). */
+            savingMonthlyCents: row.discountCents,
+            /** ISO time it ends; null = the life of the server. */
+            endsAt: row.discountEndsAt?.toISOString() ?? null,
+          }
+        : null,
     backupsEnabled: row.backupsEnabled,
     /** When backups were turned off: automatic backups still kept are deleted 7 days later. */
     backupsDisabledAt: row.backupsDisabledAt?.toISOString() ?? null,
     /** What the server costs per month now, including backups. */
     effectiveMonthlyCents: effectiveMonthlyCents(row),
+    /** What it would cost a month without the discount, backups included. */
+    listEffectiveMonthlyCents: effectiveMonthlyCents({
+      priceMonthlyCents: row.listPriceMonthlyCents ?? row.priceMonthlyCents,
+      backupsEnabled: row.backupsEnabled,
+    }),
     hourlyNano: hourlyNano(effectivePrice(row)).toString(),
     suspendedReason: row.suspendedReason,
     /** When the current suspension started (null when not suspended). */
@@ -332,7 +362,7 @@ function fitsSold(n: NodeCapacity, need: Need): boolean {
 export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
   const staffTest = Boolean(opts.staffTest);
   const windowsCustomerEnabled = staffTest ? false : await getWindowsCustomerEnabled();
-  const [regions, allImages, plans, capacity, freeIps, mappings] = await Promise.all([
+  const [regions, allImages, plans, capacity, freeIps, mappings, custom] = await Promise.all([
     prisma.vpsRegion.findMany({
       where: { enabled: true },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
@@ -352,7 +382,14 @@ export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
       _count: true,
     }),
     prisma.vpsNodeImage.findMany({ select: { nodeId: true, imageId: true, license: true } }),
+    customServerOffer(),
   ]);
+  const smallestCustom = {
+    vcpu: custom.limits.vcpuMin,
+    ramMb: custom.limits.ramGbMin * 1024,
+    diskGb: custom.limits.diskGbMin,
+    dedicated: false,
+  };
   const imageById = new Map(allImages.map((i) => [i.id, i]));
   const imagesByNode = new Map<string, Set<string>>();
   for (const m of mappings) {
@@ -390,6 +427,9 @@ export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
                 )
                 .map((p) => p.slug)
             : [],
+        /** The smallest custom size fits on some node here now (custom sizes on sale only). */
+        customAvailable:
+          custom.enabled && ips > 0 && nodes.some((n) => fits(n, smallestCustom)),
         images: images
           .filter((img) =>
             nodes.some((n) => n.status === "ONLINE" && imagesByNode.get(n.id)?.has(img.id)),
@@ -422,6 +462,11 @@ export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
       windowsLicenseMonthlyCents: p.windowsLicenseMonthlyCents,
       hourlyNano: p.priceMonthlyCents === null ? null : hourlyNano({ priceMonthlyCents: p.priceMonthlyCents, priceHourlyCents: p.priceHourlyCents }).toString(),
     })),
+    /**
+     * Custom sizes (shared CPU): whether they are on sale, the sizes allowed and the smallest
+     * size's price. Exact prices come from previewVpsOrderPrice; the formula is never exposed.
+     */
+    custom,
   };
 }
 
@@ -482,7 +527,19 @@ export interface CreateInstanceInput {
   region: string;
   /** The image slug. Ignored when `iso` is given. */
   image: string;
-  plan: string;
+  /** A plan slug, or ... */
+  plan?: string;
+  /**
+   * ... a custom size (exactly one of the two): vCPU, memory in GB and SSD in GB, inside the
+   * limits of the "vps.custom_pricing" setting, priced by the owner's formula (customPricing.ts).
+   * Shared CPU; never Windows for a customer.
+   */
+  custom?: VpsCustomSpec;
+  /**
+   * A coupon code. Without one, the best automatic offer that fits the order applies (if any).
+   * Never on staff test servers.
+   */
+  coupon?: string;
   sshKeyIds?: string[];
   /**
    * A blank server ("Install from ISO"): the id of an ISO the organization may boot. The server
@@ -491,6 +548,15 @@ export interface CreateInstanceInput {
    */
   iso?: string;
 }
+
+/** The price of a staff test server: free. */
+const FREE: VpsDiscountedPrice = {
+  listMonthlyCents: 0,
+  listHourlyCents: 0,
+  monthlyCents: 0,
+  hourlyCents: 0,
+  discountCents: 0,
+};
 
 /** A password that is easy to copy and has no ambiguous or shell-hostile characters. */
 export function generatePassword(): string {
@@ -505,9 +571,10 @@ export function passwordFor(image: { family: string }): string {
 
 /**
  * Whether a customer (not staff test) server may use this Windows image at all: Windows open to
- * customers and a LICENSED template mapped somewhere. Linux: always.
+ * customers and a LICENSED template mapped somewhere. Linux: always. One that may not be ordered
+ * must look exactly like an image that does not exist (createInstance, previewVpsOrderPrice).
  */
-async function customerMayOrder(image: { id: string; family: string }): Promise<boolean> {
+export async function customerMayOrder(image: { id: string; family: string }): Promise<boolean> {
   if (!isWindowsImage(image)) return true;
   if (!(await getWindowsCustomerEnabled())) return false;
   const mappings = await prisma.vpsNodeImage.findMany({
@@ -569,49 +636,56 @@ export async function createInstance(
       "SSH keys are not added to a server you install from an ISO: set up your login in the installer.",
     );
 
-  const [region, image, plan] = await Promise.all([
+  const choice = sizeChoiceOf(input);
+  const [region, image] = await Promise.all([
     prisma.vpsRegion.findFirst({
       where: { slug: input.region, ...(opts.staffTest ? {} : { enabled: true }) },
     }),
     blank ? null : prisma.vpsImage.findFirst({ where: { slug: input.image, enabled: true } }),
-    prisma.vpsPlan.findFirst({ where: { slug: input.plan, active: true } }),
   ]);
   if (!region) throw new ValidationError(`Unknown region "${input.region}".`);
   // A Windows image a customer may not order looks exactly like one that does not exist: its
   // evaluation template is for INRENT's own testing only (windows.ts).
   if (!blank && (!image || (!staffTest && !(await customerMayOrder(image)))))
     throw new ValidationError(`Unknown image "${input.image}".`);
-  if (!plan) throw new ValidationError(`Unknown plan "${input.plan}".`);
-  if (plan.priceMonthlyCents === null && !staffTest)
-    throw new UnavailableError(`${plan.name} is not on sale yet.`);
-  const unfit = image ? planImageProblem(plan, image, { customer: !staffTest }) : null;
-  if (unfit) throw new ValidationError(unfit);
+  // The size (a plan or a custom size) checked against the image and priced before discounts,
+  // Windows licence included (orderPrice.ts).
+  const size = await resolveOrderSize(choice, image, { staffTest });
   const os = guestOsOf(image);
-  // Windows: the plan's SPLA licence add-on is part of the price (0 for staff test servers and
-  // blank servers, which INRENT does not license anything for).
-  const licenseCents = image ? windowsLicenseAddonCents(plan, image, { staffTest }) : 0;
-  const priceMonthlyCents = staffTest ? 0 : plan.priceMonthlyCents! + licenseCents;
-  const priceHourlyCents = staffTest
-    ? 0
-    : plan.priceHourlyCents === null
-      ? null
-      : plan.priceHourlyCents + Math.ceil(licenseCents / 730);
+  if (staffTest && input.coupon)
+    throw new ValidationError("Staff test servers are free: coupons do not apply to them.");
+  const discountContext = (): OrderDiscountContext => ({
+    organizationId,
+    userId,
+    planSlug: size.planSlug,
+    planName: size.name,
+    parts: size.parts,
+    now: new Date(),
+  });
+  // The coupon (or the best offer) is checked now for a clear error (a typed code counts against
+  // the guessing limit), and again under the locks when the order is written (another order may
+  // have used it up meanwhile).
+  if (!staffTest) await chooseDiscount(prisma, discountContext(), input.coupon, { guard: true });
   if (os === "windows" && input.sshKeyIds?.length)
     throw new ValidationError(
       "SSH keys do not apply to Windows servers: you log in as Administrator with the password shown once, over Remote Desktop.",
     );
   const windowsCustomerEnabled = staffTest ? false : await getWindowsCustomerEnabled();
 
-  // One wallet: the server is paid from the same balance as the AI API.
-  const deposit = orderDepositNano({ priceMonthlyCents, priceHourlyCents });
+  // One wallet: the server is paid from the same balance as the AI API. The deposit is one day at
+  // the list price: a discount (even 100%) never lets a server be ordered from an empty wallet.
+  const list = applyVpsDiscount(size.parts, null);
+  const deposit = orderDepositNano({
+    priceMonthlyCents: list.listMonthlyCents,
+    priceHourlyCents: list.listHourlyCents,
+  });
   const balance = await getBalance(organizationId);
-  if (balance < deposit && !opts.staffTest) {
+  if (balance < deposit && !opts.staffTest)
     throw new ServiceError(
       "insufficient_credits",
-      `Add credits first: a ${plan.name} server needs at least ${formatMoney(deposit)} in the wallet (one day of use). Your balance is ${formatMoney(balance)}.`,
+      `Add credits first: a ${size.custom ? "custom" : size.name} server needs at least ${formatMoney(deposit)} in the wallet (one day of use). Your balance is ${formatMoney(balance)}.`,
       402,
     );
-  }
 
   const keyIds = [...new Set(input.sshKeyIds ?? [])];
   const keys = keyIds.length
@@ -636,15 +710,25 @@ export async function createInstance(
     });
     if (dup) throw new ConflictError(`You already have a server called "${name}".`);
 
-    const dedicated = plan.category === "DEDICATED";
-    const size = { regionId: region.id, vcpu: plan.vcpu, ramMb: plan.ramMb, diskGb: plan.diskGb, dedicated };
+    // The discount, under the coupon locks (after the organization's, before the nodes'): use
+    // limits hold even when two orders race for the last use.
+    const discount = staffTest ? null : await chooseDiscount(tx, discountContext(), input.coupon, { lock: true });
+    const price = staffTest ? FREE : (discount?.price ?? list);
+
+    const need = {
+      regionId: region.id,
+      vcpu: size.vcpu,
+      ramMb: size.ramMb,
+      diskGb: size.diskGb,
+      dedicated: size.category === "DEDICATED",
+    };
     const node = image
       ? await place(tx, {
-          ...size,
+          ...need,
           imageId: image.id,
           allowed: (license) => templateAllowed(image, license, { staffTest, windowsCustomerEnabled }),
         })
-      : await place(tx, { ...size, isoNodes: blankNodes!.nodes }).catch((e: unknown) => {
+      : await place(tx, { ...need, isoNodes: blankNodes!.nodes }).catch((e: unknown) => {
           // No node in the region has the ISO ready (still downloading, or failed there).
           if (e instanceof UnavailableError && !blankIso!.ready.size)
             throw new UnavailableError(`${blankIso!.iso.name} is not ready yet. Try again in a few minutes.`);
@@ -668,19 +752,30 @@ export async function createInstance(
         createdById: userId,
         nodeId: node.id,
         regionId: region.id,
-        planId: plan.id,
+        planId: size.planId,
+        limitsPlanId: size.limitsPlanId,
         imageId: image?.id ?? null,
         ...(blankIso ? { bootMode: "ISO" as const, isoId: blankIso.iso.id } : {}),
         name,
         hostname: name,
         status: "PROVISIONING",
-        category: plan.category,
-        vcpu: plan.vcpu,
-        ramMb: plan.ramMb,
-        diskGb: plan.diskGb,
-        bandwidthGb: plan.bandwidthGb,
-        priceMonthlyCents,
-        priceHourlyCents,
+        category: size.category,
+        vcpu: size.vcpu,
+        ramMb: size.ramMb,
+        diskGb: size.diskGb,
+        bandwidthGb: size.bandwidthGb,
+        priceMonthlyCents: price.monthlyCents,
+        priceHourlyCents: price.hourlyCents,
+        listPriceMonthlyCents: price.listMonthlyCents,
+        listPriceHourlyCents: price.listHourlyCents,
+        ...(discount
+          ? {
+              couponId: discount.coupon.id,
+              discountPct: discount.coupon.kind === "PERCENT" ? discount.coupon.percentOff : null,
+              discountCents: price.discountCents,
+              discountEndsAt: discount.endsAt,
+            }
+          : {}),
         staffTest,
         sshKeys: { create: keys.map((k) => ({ sshKeyId: k.id })) },
         firewall: {
@@ -702,6 +797,21 @@ export async function createInstance(
       where: { id: ip.id },
       data: { status: "ASSIGNED", instanceId: inst.id, isPrimary: true },
     });
+    if (discount)
+      await tx.vpsCouponRedemption.create({
+        data: {
+          couponId: discount.coupon.id,
+          organizationId,
+          userId,
+          instanceId: inst.id,
+          kind: discount.coupon.kind,
+          percentOff: discount.coupon.percentOff,
+          amountOffCents: discount.coupon.amountOffCents,
+          durationMonths: discount.coupon.durationMonths,
+          listMonthlyCents: price.listMonthlyCents,
+          discountCents: price.discountCents,
+        },
+      });
     await tx.vpsJob.create({
       data: {
         kind: "instance.provision",
@@ -722,10 +832,21 @@ export async function createInstance(
         targetId: inst.id,
         metadata: {
           name,
-          plan: plan.slug,
+          plan: size.planSlug,
+          ...(size.custom ? { custom: { vcpu: size.vcpu, ramMb: size.ramMb, diskGb: size.diskGb } } : {}),
           region: region.slug,
           ...(image ? { image: image.slug } : { iso: blankIso!.iso.name, isoId: blankIso!.iso.id }),
           staffTest,
+          listPriceMonthlyCents: price.listMonthlyCents,
+          priceMonthlyCents: price.monthlyCents,
+          ...(discount
+            ? {
+                coupon: discount.coupon.code,
+                couponId: discount.coupon.id,
+                discountSource: discount.source,
+                discountEndsAt: discount.endsAt?.toISOString() ?? null,
+              }
+            : {}),
         },
         ...meta,
       },
@@ -952,12 +1073,28 @@ export async function deleteInstance(
   // Charge the hours used so far before the server leaves the billable states.
   await settleInstance(row.id, { final: true });
   await prisma.$transaction(async (tx) => {
-    // Deleting wins over anything queued behind it.
+    // Deleting wins over anything queued behind it. A build that has not started is cancelled
+    // too (counted on its own: the server was then never billed).
+    const cancelled = { status: "FAILED" as const, error: "Cancelled: server deleted", finishedAt: new Date() };
+    const unbuilt = await tx.vpsJob.updateMany({
+      where: { instanceId: row.id, status: "QUEUED", kind: "instance.provision" },
+      data: cancelled,
+    });
     await tx.vpsJob.updateMany({
       where: { instanceId: row.id, status: "QUEUED" },
-      data: { status: "FAILED", error: "Cancelled: server deleted", finishedAt: new Date() },
+      data: cancelled,
     });
     await tx.vpsInstance.update({ where: { id: row.id }, data: { status: "DELETING" } });
+    if (unbuilt.count) {
+      // Like a build that failed (onVpsJobExhausted): a coupon or offer it was ordered with is
+      // given back, so it does not count against the coupon's limits (nor, with its provision job
+      // FAILED, does the server count against "new customers only").
+      await tx.vpsCouponRedemption.deleteMany({ where: { instanceId: row.id } });
+      await tx.$executeRaw`
+        UPDATE "VpsInstance" SET "priceMonthlyCents" = "listPriceMonthlyCents", "priceHourlyCents" = "listPriceHourlyCents",
+          "discountPct" = NULL, "discountCents" = NULL, "discountEndsAt" = NULL, "couponId" = NULL
+        WHERE id = ${row.id}::uuid AND "couponId" IS NOT NULL AND "listPriceMonthlyCents" IS NOT NULL`;
+    }
     await tx.vpsJob.create({
       data: {
         kind: "instance.delete",

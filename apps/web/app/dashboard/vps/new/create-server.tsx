@@ -1,20 +1,21 @@
 "use client";
 
-import { AlertTriangle, Check, Cpu, Disc3, FlaskConical, Globe2, HardDrive, KeyRound, Lock, MapPin, MemoryStick, Monitor, Plus, Server, Wallet } from "lucide-react";
+import { AlertTriangle, Check, Cpu, Disc3, FlaskConical, Gift, Globe2, HardDrive, KeyRound, Loader2, Lock, MapPin, MemoryStick, Monitor, Plus, Server, SlidersHorizontal, Tag, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
-import { planImageProblem } from "@inrent/core";
-import type { OrderCatalog } from "@inrent/services/vps";
+import { customDiskAtLeast, normalizeCouponCode, planImageProblem, type VpsCustomSpec } from "@inrent/core";
+import type { OrderCatalog, PublicVpsOffer, VpsOrderPricePreview } from "@inrent/services/vps";
 import { SecretReveal, useAction } from "@/components/dashboard/client-kit";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import Link from "@/components/ui/link";
+import { discountTerms, discountUntil, offerConditions } from "@/components/vps/discount";
 import { formatCents, formatHourly, formatRam, formatTransfer, osIcon } from "@/components/vps/format";
 import { hrefFor } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
-import { createServerAction } from "../actions";
+import { createServerAction, previewServerPriceAction } from "../actions";
 
 type Plan = OrderCatalog["plans"][number];
 
@@ -60,6 +61,39 @@ function Choice({ selected, disabled, onClick, children, className }: { selected
   );
 }
 
+/** One dimension of a custom size: a slider with its value, inside the limits staff set. */
+function SpecSlider({ id, label, value, min, max, step, unit, onChange }: { id: string; label: string; value: number; min: number; max: number; step: number; unit: string; onChange: (v: number) => void }) {
+  return (
+    <div className="grid gap-1.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <Label htmlFor={id}>{label}</Label>
+        <span className="font-mono text-[13px] tabular-nums text-fg">
+          {value} {unit}
+        </span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        aria-valuetext={`${value} ${unit}`}
+        className="h-2 w-full cursor-pointer accent-[var(--color-accent)]"
+      />
+      <div className="flex justify-between text-[11px] text-fg-subtle">
+        <span>
+          {min} {unit}
+        </span>
+        <span>
+          {max} {unit}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /** "Install from ISO (advanced)": a blank server booting an installer. Paid organizations only. */
 export interface IsoInstall {
   allowed: boolean;
@@ -75,15 +109,20 @@ export function CreateServer({
   sshKeys,
   balanceNano,
   isoInstall,
+  offers,
 }: {
   catalog: OrderCatalog;
   sshKeys: Array<{ id: string; name: string; fingerprint: string }>;
   balanceNano: string;
   isoInstall: IsoInstall;
+  /** Automatic offers open now (no codes): shown as a banner and applied by the price preview. */
+  offers: PublicVpsOffer[];
 }) {
   const router = useRouter();
   const { pending, run } = useAction();
-  const sellable = catalog.regions.filter((r) => r.availablePlans.length > 0);
+  // A region can be ordered in when some plan, or the smallest custom size, fits there now.
+  const regionOpen = (r: OrderCatalog["regions"][number]) => r.availablePlans.length > 0 || r.customAvailable;
+  const sellable = catalog.regions.filter(regionOpen);
   const [region, setRegion] = React.useState(sellable[0]?.slug ?? catalog.regions[0]?.slug ?? "");
   const regionInfo = catalog.regions.find((r) => r.slug === region);
   const imagesHere = catalog.images.filter((i) => regionInfo?.images.includes(i.slug));
@@ -106,9 +145,23 @@ export function CreateServer({
   const unfitFor = (p: Plan, img = imageInfo) => (img ? planImageProblem(p, img, { customer: true }) : null);
   const canOrder = (p: Plan, img = imageInfo) => p.priceMonthlyCents !== null && Boolean(regionInfo?.availablePlans.includes(p.slug)) && !unfitFor(p, img);
   const [plan, setPlan] = React.useState(catalog.plans.find((p) => p.category === "SHARED" && canOrder(p))?.slug ?? "");
+  // A custom size (shared CPU): vCPU, memory and SSD inside the limits staff set, priced on the server.
+  const customSale = catalog.custom;
+  const lim = customSale.limits;
+  const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+  const [customOn, setCustomOn] = React.useState(false);
+  const [spec, setSpec] = React.useState<VpsCustomSpec>(() => ({
+    vcpu: clamp(2, lim.vcpuMin, lim.vcpuMax),
+    ramGb: clamp(4, lim.ramGbMin, lim.ramGbMax),
+    diskGb: customDiskAtLeast(50, lim) ?? lim.diskGbMax,
+  }));
+  // Coupon: what is typed, and the code applied to the price (checked by the preview).
+  const [couponOpen, setCouponOpen] = React.useState(false);
+  const [couponText, setCouponText] = React.useState("");
+  const [coupon, setCoupon] = React.useState("");
   const [keys, setKeys] = React.useState<string[]>(sshKeys.length ? [sshKeys[0]!.id] : []);
   const [name, setName] = React.useState(() => `server-${Math.random().toString(36).slice(2, 6)}`);
-  const [created, setCreated] = React.useState<{ id: string; name: string; rootPassword: string | null; network: Network } | null>(null);
+  const [created, setCreated] = React.useState<{ id: string; name: string; rootPassword: string | null; network: Network; discount: string | null } | null>(null);
 
   // Changing region keeps the image and size when the new region offers them.
   function chooseRegion(slug: string) {
@@ -121,6 +174,7 @@ export function CreateServer({
     const fitsHere = (p: Plan) => p.priceMonthlyCents !== null && r.availablePlans.includes(p.slug);
     const current = catalog.plans.find((p) => p.slug === plan);
     if (!current || !fitsHere(current)) setPlan(catalog.plans.find((p) => p.category === category && fitsHere(p))?.slug ?? "");
+    if (customOn && !r.customAvailable) setCustomOn(false);
   }
 
   // Choosing an image keeps the size when it fits; otherwise the first size that does.
@@ -130,30 +184,92 @@ export function CreateServer({
     const img = catalog.images.find((i) => i.slug === slug);
     const current = catalog.plans.find((p) => p.slug === plan);
     if (!current || !canOrder(current, img)) setPlan(catalog.plans.find((p) => p.category === category && canOrder(p, img))?.slug ?? "");
+    // Windows is not sold on custom sizes: back to a plan.
+    if (img?.os === "windows") setCustomOn(false);
   }
 
   const selectedPlan = catalog.plans.find((p) => p.slug === plan);
   const selectedImage = imageInfo;
   const windows = !fromIso && selectedImage?.os === "windows";
   const loginUser = selectedImage?.defaultUser ?? "root";
-  const licenseCents = windows ? (selectedPlan?.windowsLicenseMonthlyCents ?? 0) : 0;
+  const licenseCents = windows && !customOn ? (selectedPlan?.windowsLicenseMonthlyCents ?? 0) : 0;
+  // Custom sizes: on sale, shared CPU only, never Windows, and the image's minimums.
+  const customShown = customSale.enabled && category === "SHARED";
+  const customUnfit = windows
+    ? "Windows is not sold on custom sizes."
+    : imageInfo
+      ? (planImageProblem({ diskGb: spec.diskGb, ramMb: spec.ramGb * 1024 }, imageInfo)?.replace("this plan", "this size") ?? null)
+      : null;
+
+  // The live price, worked out on the server (createInstance works it out again): list price, the
+  // coupon or best automatic offer, the final price and the deposit.
+  const previewInput = customOn ? { custom: spec } : plan ? { plan } : null;
+  const previewKey = previewInput ? JSON.stringify({ ...previewInput, image: fromIso ? null : image || null, coupon: coupon || null, region }) : "";
+  const [preview, setPreview] = React.useState<{ key: string; data?: VpsOrderPricePreview; error?: string } | null>(null);
+  React.useEffect(() => {
+    if (!previewKey) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      const r = await previewServerPriceAction(JSON.parse(previewKey) as Parameters<typeof previewServerPriceAction>[0]);
+      if (live) setPreview(r.ok ? { key: previewKey, data: r.data } : { key: previewKey, error: r.error });
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [previewKey]);
+  const current = previewKey && preview?.key === previewKey ? preview : null;
+  const quote = current?.data ?? null;
+  const priceLoading = Boolean(previewKey) && !current;
+
   const balance = BigInt(balanceNano);
-  const deposit = selectedPlan?.hourlyNano ? BigInt(selectedPlan.hourlyNano) * 24n : 0n;
+  const deposit = quote ? BigInt(quote.depositNano) : !customOn && selectedPlan?.hourlyNano ? BigInt(selectedPlan.hourlyNano) * 24n : 0n;
   const enough = balance >= deposit;
   const nameOk = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
+  const sizeOk = customOn
+    ? Boolean(customShown && regionInfo?.customAvailable && !customUnfit && quote && quote.fitsRegion !== false)
+    : Boolean(selectedPlan && canOrder(selectedPlan));
+  // A typed code must have been checked and be usable (the order would be refused otherwise).
+  const couponOk = !coupon || Boolean(quote && !quote.couponError);
   const ready = Boolean(
-    regionInfo && (fromIso ? isoInstall.allowed && isoInfo : selectedImage) && selectedPlan && canOrder(selectedPlan) && nameOk && enough,
+    regionInfo && (fromIso ? isoInstall.allowed && isoInfo : selectedImage) && sizeOk && couponOk && !current?.error && nameOk && enough,
   );
+  const monthlyCents = quote ? quote.monthlyCents : !customOn && selectedPlan && selectedPlan.priceMonthlyCents !== null ? selectedPlan.priceMonthlyCents + licenseCents : null;
+  const hourly = quote?.hourlyNano ?? (customOn ? null : selectedPlan?.hourlyNano);
+  const planNames = new Map(catalog.plans.map((p) => [p.slug, p.name]));
+
+  function applyCoupon() {
+    const code = normalizeCouponCode(couponText);
+    if (code) setCoupon(code);
+  }
 
   async function submit() {
     if (!ready) return;
     // SSH keys do not apply to Windows (Administrator logs in with the password, over RDP), nor to
     // a server installed from an ISO (the login is set up in the installer).
     const r = await run(
-      () => createServerAction({ name, region, image, plan, sshKeyIds: windows || fromIso ? [] : keys, ...(fromIso ? { iso } : {}) }),
+      () =>
+        createServerAction({
+          name,
+          region,
+          image,
+          ...(customOn ? { custom: spec } : { plan }),
+          ...(coupon ? { coupon } : {}),
+          sshKeyIds: windows || fromIso ? [] : keys,
+          ...(fromIso ? { iso } : {}),
+        }),
       { refresh: false },
     );
-    if (r) setCreated(r);
+    // What the order was actually written with: the discount is chosen again under the coupon locks,
+    // so it can differ from the last preview (an offer used up or ended meanwhile).
+    if (r)
+      setCreated({
+        id: r.id,
+        name: r.name,
+        rootPassword: r.rootPassword,
+        network: r.network,
+        discount: r.discount ? `${r.discount.name}: ${formatCents(r.priceMonthlyCents)}/mo ${discountUntil(r.discount.endsAt)}` : null,
+      });
   }
 
   if (!catalog.regions.length || !sellable.length) {
@@ -174,10 +290,26 @@ export function CreateServer({
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
       <div className="grid gap-4">
+        {offers.length ? (
+          <section aria-label="Offers" className="flex items-start gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-[13px]" data-testid="vps-offers">
+            <Gift className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
+            <ul className="grid gap-1.5">
+              {offers.map((o) => {
+                const conditions = offerConditions(o, planNames);
+                return (
+                  <li key={o.id} className="text-fg-muted">
+                    <span className="font-medium text-fg">{o.name}:</span> {discountTerms(o)}, applied automatically
+                    {conditions.length ? ` (${conditions.join(", ")})` : ""}.{o.description ? <span className="block text-[12.5px] text-fg-subtle">{o.description}</span> : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
         <Step n={1} title="Region" description="Where the server runs. Pick the one closest to your users.">
           <div role="radiogroup" aria-label="Region" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {catalog.regions.map((r) => (
-              <Choice key={r.slug} selected={r.slug === region} disabled={!r.availablePlans.length} onClick={() => chooseRegion(r.slug)}>
+              <Choice key={r.slug} selected={r.slug === region} disabled={!regionOpen(r)} onClick={() => chooseRegion(r.slug)}>
                 <div className="flex items-center gap-2 pr-5">
                   <MapPin className="size-4 text-fg-subtle" />
                   <span className="text-[14px] font-medium text-fg">{r.name}</span>
@@ -189,7 +321,7 @@ export function CreateServer({
                       <FlaskConical /> Simulated
                     </Badge>
                   ) : null}
-                  {!r.availablePlans.length ? <Badge variant="neutral">Full</Badge> : null}
+                  {!regionOpen(r) ? <Badge variant="neutral">Full</Badge> : null}
                 </div>
               </Choice>
             ))}
@@ -287,6 +419,7 @@ export function CreateServer({
                 onClick={() => {
                   setCategory(c);
                   setPlan(catalog.plans.find((p) => p.category === c && canOrder(p))?.slug ?? "");
+                  if (c !== "SHARED") setCustomOn(false);
                 }}
                 className={cn("rounded px-3 py-1.5 text-[13px] font-medium transition-colors", category === c ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg-muted")}
               >
@@ -300,7 +433,16 @@ export function CreateServer({
             {plansShown.map((p) => {
               const ok = canOrder(p);
               return (
-                <Choice key={p.slug} selected={p.slug === plan} disabled={!ok} onClick={() => setPlan(p.slug)} className="p-4">
+                <Choice
+                  key={p.slug}
+                  selected={!customOn && p.slug === plan}
+                  disabled={!ok}
+                  onClick={() => {
+                    setPlan(p.slug);
+                    setCustomOn(false);
+                  }}
+                  className="p-4"
+                >
                   <div className="flex items-baseline justify-between gap-2 pr-5">
                     <span className="text-[14px] font-semibold text-fg">{p.name}</span>
                   </div>
@@ -333,7 +475,62 @@ export function CreateServer({
                 </Choice>
               );
             })}
+            {customShown ? (
+              <Choice
+                selected={customOn}
+                disabled={windows || !regionInfo?.customAvailable}
+                onClick={() => setCustomOn(true)}
+                className="border-dashed p-4"
+              >
+                <div className="flex items-center gap-1.5 pr-5 text-[14px] font-semibold text-fg">
+                  <SlidersHorizontal className="size-3.5 text-fg-subtle" /> Custom size
+                </div>
+                <div className="mt-1 flex items-baseline gap-1">
+                  <span className="text-[12px] text-fg-subtle">from</span>
+                  <span className="font-display text-[1.4rem] font-semibold tabular-nums text-fg">{formatCents(customSale.fromMonthlyCents)}</span>
+                  <span className="text-[12px] text-fg-subtle">/mo</span>
+                </div>
+                <p className="mt-3 text-[12.5px] text-fg-muted">
+                  Choose your own vCPU ({lim.vcpuMin}–{lim.vcpuMax}), memory ({lim.ramGbMin}–{lim.ramGbMax} GB) and SSD ({lim.diskGbMin}–{lim.diskGbMax} GB).
+                </p>
+                {windows ? (
+                  <div className="mt-2 text-[11.5px] text-amber">Windows is not sold on custom sizes</div>
+                ) : !regionInfo?.customAvailable ? (
+                  <div className="mt-2 text-[11.5px] text-amber">No room in this region</div>
+                ) : null}
+              </Choice>
+            ) : null}
           </div>
+          {customOn ? (
+            <div className="mt-4 grid gap-4 rounded-lg border border-border bg-surface-2 p-4" data-testid="custom-size">
+              <div className="grid gap-4 sm:grid-cols-3">
+                <SpecSlider id="custom-vcpu" label="vCPU" unit="vCPU" value={spec.vcpu} min={lim.vcpuMin} max={lim.vcpuMax} step={1} onChange={(v) => setSpec((x) => ({ ...x, vcpu: v }))} />
+                <SpecSlider id="custom-ram" label="Memory" unit="GB" value={spec.ramGb} min={lim.ramGbMin} max={lim.ramGbMax} step={1} onChange={(v) => setSpec((x) => ({ ...x, ramGb: v }))} />
+                <SpecSlider id="custom-disk" label="SSD" unit="GB" value={spec.diskGb} min={lim.diskGbMin} max={lim.diskGbMax} step={lim.diskGbStep} onChange={(v) => setSpec((x) => ({ ...x, diskGb: v }))} />
+              </div>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-3" aria-live="polite">
+                <span className="text-[12.5px] text-fg-muted">
+                  {spec.vcpu} shared vCPU · {spec.ramGb} GB memory · {spec.diskGb} GB NVMe{quote ? ` · ${formatTransfer(quote.bandwidthGb)} transfer` : ""}
+                </span>
+                <span className="flex items-baseline gap-1">
+                  {priceLoading ? <Loader2 className="size-3.5 animate-spin self-center text-fg-subtle" aria-label="Updating price" /> : null}
+                  <span className="font-display text-[1.3rem] font-semibold tabular-nums text-fg">{quote ? formatCents(quote.monthlyCents) : "—"}</span>
+                  <span className="text-[12px] text-fg-subtle">/mo{quote ? ` · ${formatHourly(quote.hourlyNano)}/hour` : ""}</span>
+                </span>
+              </div>
+              {customUnfit || current?.error || quote?.fitsRegion === false ? (
+                <p className="flex items-start gap-2 rounded-md border border-amber/30 bg-amber-soft px-3 py-2 text-[12.5px] text-amber">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                  {customUnfit ?? current?.error ?? `No room for this size in ${regionInfo?.name ?? "this region"} right now. Try a smaller size or another region.`}
+                </p>
+              ) : null}
+            </div>
+          ) : !customOn && current?.error ? (
+            <p className="mt-3 flex items-start gap-2 rounded-md border border-amber/30 bg-amber-soft px-3 py-2 text-[12.5px] text-amber">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              {current.error}
+            </p>
+          ) : null}
         </Step>
 
         <Step
@@ -396,7 +593,7 @@ export function CreateServer({
             {[
               ["Region", regionInfo?.name ?? "—"],
               fromIso ? ["Install from", isoInfo?.name ?? "—"] : ["Image", selectedImage?.name ?? "—"],
-              ["Size", selectedPlan ? `${selectedPlan.vcpu} vCPU · ${formatRam(selectedPlan.ramMb)} · ${selectedPlan.diskGb} GB` : "—"],
+              ["Size", customOn ? `Custom · ${spec.vcpu} vCPU · ${spec.ramGb} GB · ${spec.diskGb} GB` : selectedPlan ? `${selectedPlan.vcpu} vCPU · ${formatRam(selectedPlan.ramMb)} · ${selectedPlan.diskGb} GB` : "—"],
               ["Network", "1 public IPv4"],
               fromIso
                 ? ["Login", "Set in the installer"]
@@ -411,16 +608,99 @@ export function CreateServer({
             ))}
           </dl>
           <div className="border-t border-border px-5 py-4">
+            <div className="mb-3">
+              {coupon ? (
+                <div className="grid gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12.5px] text-fg-muted">
+                      <Tag className="size-3.5 text-fg-subtle" /> Coupon <span className="font-mono text-fg">{coupon}</span>
+                      {quote && !quote.couponError ? <Badge variant="success">Applied</Badge> : null}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Remove coupon"
+                      onClick={() => {
+                        setCoupon("");
+                        setCouponText("");
+                      }}
+                    >
+                      <X />
+                    </Button>
+                  </div>
+                  {quote?.couponError ? (
+                    <p className="text-[12px] text-danger" role="alert">
+                      {quote.couponError} Remove it to order without it.
+                    </p>
+                  ) : null}
+                </div>
+              ) : couponOpen ? (
+                <form
+                  className="grid gap-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    applyCoupon();
+                  }}
+                >
+                  <Label htmlFor="coupon">Coupon code</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="coupon"
+                      value={couponText}
+                      onChange={(e) => setCouponText(e.target.value.toUpperCase())}
+                      className="h-9 font-mono uppercase"
+                      maxLength={32}
+                      autoComplete="off"
+                      spellCheck={false}
+                      autoFocus
+                    />
+                    <Button type="submit" variant="secondary" size="sm" className="h-9" disabled={!couponText.trim()}>
+                      Apply
+                    </Button>
+                  </div>
+                  {offers.length ? <FieldHint>A code replaces any automatic offer. One discount per server.</FieldHint> : null}
+                </form>
+              ) : (
+                <button type="button" className="text-[12.5px] font-medium text-fg-muted underline underline-offset-2 hover:text-fg" onClick={() => setCouponOpen(true)}>
+                  Have a coupon code?
+                </button>
+              )}
+            </div>
+            {quote?.discount ? (
+              <dl className="mb-2 grid gap-1.5 text-[13px]" data-testid="price-breakdown">
+                <div className="flex items-baseline justify-between gap-3">
+                  <dt className="text-fg-subtle">List price</dt>
+                  <dd className="tabular-nums text-fg-subtle line-through">{formatCents(quote.listMonthlyCents)}/mo</dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <dt className="text-fg-subtle">{quote.discount.source === "code" ? `Coupon ${quote.discount.code ?? ""}` : quote.discount.name}</dt>
+                  <dd className="tabular-nums text-accent">−{formatCents(quote.discount.savingMonthlyCents)}/mo</dd>
+                </div>
+              </dl>
+            ) : null}
             <div className="flex items-baseline justify-between">
               <span className="text-[13px] text-fg-subtle">Monthly</span>
-              <span className="font-display text-[1.6rem] font-semibold tabular-nums text-fg">{formatCents(selectedPlan && selectedPlan.priceMonthlyCents !== null ? selectedPlan.priceMonthlyCents + licenseCents : null)}</span>
+              <span className="flex items-baseline gap-1.5">
+                {priceLoading ? <Loader2 className="size-3.5 animate-spin self-center text-fg-subtle" aria-label="Updating price" /> : null}
+                <span className="font-display text-[1.6rem] font-semibold tabular-nums text-fg">{formatCents(monthlyCents)}</span>
+              </span>
             </div>
-            <div className="text-right text-[12px] text-fg-subtle">{selectedPlan?.hourlyNano ? `${formatHourly(selectedPlan.hourlyNano)} per hour, capped at the monthly price` : null}</div>
+            <div className="text-right text-[12px] text-fg-subtle">{hourly ? `${formatHourly(hourly)} per hour, capped at the monthly price` : null}</div>
+            {quote?.discount ? (
+              <p className="mt-2 text-[12px] text-fg-muted" data-testid="discount-note">
+                {discountTerms(quote.discount)}
+                {quote.discount.endsAt ? `, ${discountUntil(quote.discount.endsAt)}. Then ${formatCents(quote.listMonthlyCents)}/mo` : ""}.
+                {quote.discount.source === "offer" ? " Applied automatically; a coupon code replaces it." : ""}
+              </p>
+            ) : null}
+            {quote && quote.licenseMonthlyCents > 0 ? (
+              <p className="mt-1 text-[12px] text-fg-subtle">Includes the Windows licence, {formatCents(quote.licenseMonthlyCents)}/mo{quote.discount ? ", which is never discounted" : ""}.</p>
+            ) : null}
             <div className={cn("mt-4 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-[12.5px]", enough ? "border-border bg-surface-2 text-fg-muted" : "border-amber/30 bg-amber-soft text-amber")}>
               {enough ? <Wallet className="mt-0.5 size-3.5 shrink-0" /> : <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />}
               <span>
                 Wallet balance <strong className="font-semibold">{rupees(balance)}</strong>.{" "}
-                {enough ? "Paid from the same wallet as your AI usage." : <>You need at least {rupees(deposit)} (one day of this server). <Link href="/dashboard/billing" className="underline underline-offset-2">Add credits</Link></>}
+                {enough ? "Paid from the same wallet as your AI usage." : <>You need at least {rupees(deposit)} (one day of this server{quote?.discount ? " at its list price" : ""}). <Link href="/dashboard/billing" className="underline underline-offset-2">Add credits</Link></>}
               </span>
             </div>
             <Button className="mt-4 w-full" size="lg" disabled={!ready || pending} onClick={submit}>
@@ -443,6 +723,11 @@ export function CreateServer({
                   : "It is usually running within a minute. Save the root password now — it is shown only once and INRENT does not keep a readable copy."}
             </DialogDescription>
           </DialogHeader>
+          {created?.discount ? (
+            <p className="flex items-start gap-2 rounded-md border border-accent/30 bg-accent-soft px-3 py-2 text-[12.5px] text-fg-muted">
+              <Tag className="mt-0.5 size-3.5 shrink-0 text-accent" /> {created.discount}
+            </p>
+          ) : null}
           {created?.rootPassword ? (
             <SecretReveal secret={created.rootPassword} label={windows ? `${loginUser} password` : "Root password"} hashedOnly={false} />
           ) : null}

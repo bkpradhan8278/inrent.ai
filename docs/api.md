@@ -42,7 +42,7 @@ Endpoints that are not available yet (for example audio and fine-tuning) return 
 
 ## Cloud VPS
 
-`/v1/compute/*` manages Cloud VPS servers with an API key. It covers the same things as the console: ordering, power, reinstall, rename, delete, metrics, firewall, snapshots, backups, resize and SSH keys. Servers are paid hourly from the same wallet as the AI API. Code: `apps/gateway/src/routes/compute.ts`, which calls only the exported functions of `@inrent/services/vps`.
+`/v1/compute/*` manages Cloud VPS servers with an API key. It covers the same things as the console: ordering (a plan or a custom size, with a coupon or automatic offer), price quotes, power, reinstall, rename, delete, metrics, firewall, snapshots, backups, resize and SSH keys. Servers are paid hourly from the same wallet as the AI API. Code: `apps/gateway/src/routes/compute.ts`, which calls only the exported functions of `@inrent/services/vps`.
 
 ### Who a key acts as
 
@@ -71,7 +71,7 @@ Consequences:
 
 ### Billing and key limits
 
-Servers belong to the organization, not to the key's project, and are billed hourly to the organization wallet (`packages/services/src/vps/billing.ts`). The key's spend limit, model allowlist and project budget are inference checks (`pipeline/preflight.ts`) and do not apply to Cloud VPS. So that a capped key cannot run up uncapped charges, a key **with a spend limit** (`ApiKey.spendLimitNano` set) is refused with `403 key_spend_limit_not_supported` on the three operations that add charges: `POST /servers`, `POST /servers/{id}/resize` and `PUT /servers/{id}/backups` with `enabled: true` (`refuseSpendLimitedKey` in `compute.ts`). Every other operation works with such a key, including turning backups off and deleting servers. Project budgets are not checked here: servers are not scoped to a project.
+Servers belong to the organization, not to the key's project, and are billed hourly to the organization wallet (`packages/services/src/vps/billing.ts`). The key's spend limit, model allowlist and project budget are inference checks (`pipeline/preflight.ts`) and do not apply to Cloud VPS. So that a capped key cannot run up uncapped charges, a key **with a spend limit** (`ApiKey.spendLimitNano` set) is refused with `403 key_spend_limit_not_supported` on the three operations that add charges: `POST /servers`, `POST /servers/{id}/resize` and `PUT /servers/{id}/backups` with `enabled: true` (`refuseSpendLimitedKey` in `compute.ts`), whether the order or resize is for a plan or a custom size. Every other operation works with such a key, including the price quotes, turning backups off and deleting servers. Project budgets are not checked here: servers are not scoped to a project.
 
 ### Conventions
 
@@ -80,6 +80,13 @@ Servers belong to the organization, not to the key's project, and are billed hou
 - Operations are asynchronous. `POST /servers` returns `201` with `status: "provisioning"`; actions, snapshots, backups, resize and delete return `202`. Poll `GET /servers/{id}` until `pending_action` is `null`, or poll `GET /servers/{id}/actions/{action_id}`. Only one operation runs at a time per server; a second one gets `409 conflict`.
 - Prices are strings in Indian rupees (`"529.00"`, hourly `"0.980000"`).
 - `simulated: true` marks servers and regions on the simulator driver (development and staging only): no real machine exists.
+
+### Custom sizes, coupons and offers
+
+- **Custom size.** `POST /servers` and `POST /servers/{id}/resize` take either `plan` (a slug) or `custom: {vcpu, ram_gb, disk_gb}`, never both (`400`, `param: "plan"`). `GET /custom-sizes` returns whether custom sizes are on sale (`available`), the limits (`vcpu_min`…`disk_gb_step`) and the smallest size's monthly price. Custom sizes are shared CPU and Linux only. The price comes from the owner's formula, worked out by the services (`packages/services/src/vps/orderPrice.ts`); the formula's parameters are never returned, and a price sent by the client is never used. A custom server has `plan: null` and `custom: true`.
+- **Quotes.** `GET /quote?plan=…` or `?vcpu=&ram_gb=&disk_gb=`, plus optional `image`, `region` and `coupon`, returns what `POST /servers` would cost now: `list_monthly_inr`, `windows_license_monthly_inr`, the billed `monthly_inr` and `hourly_inr`, `deposit_inr` (one day at the list price, which the wallet must hold whatever the discount), the `discount` that would apply and `fits_region`. A coupon that cannot be used comes back as `coupon_error: {code, message}` with the price without it (not an error). `GET /servers/{id}/resize/quote` does the same for a resize, with the server's running discount re-applied and `fits` (room on its machine). Both are reads (`compute:read`).
+- **Coupons and offers.** `coupon` on `POST /servers` applies a coupon code. Without one, the automatic offer with the largest monthly saving that fits the order applies by itself (`GET /offers` lists the open offers; coupon codes are never listed). One discount per server; it never applies to the Windows licence. A coupon that cannot be used is `400 invalid_request_error` with `param: "coupon"` and one of these codes: `coupon_not_found`, `coupon_inactive`, `coupon_not_started`, `coupon_expired`, `coupon_not_applicable` (not for this plan or for custom sizes), `coupon_used_up`, `coupon_already_used` (by your organization, or by the person ordering in any organization), `coupon_new_customers_only` (neither the organization, the person ordering nor any other organization they belong to ever had a server), `coupon_rate_limited` (too many different failing codes: 10 per 10 minutes per organization and per person; repeating the same code does not count again), `coupon_unavailable` (codes cannot be checked right now).
+- **Prices on a server.** `price.monthly_inr` and `plan_monthly_inr` are what is billed now, after any discount. `price.list_monthly_inr` is the price before it, and `price.discount` (`name`, `percent_off`, `saving_monthly_inr`, `ends_at`) describes the running discount, or is `null`. After `ends_at` the server is billed at the list price (`ends_at: null` = for the life of the server). A resize keeps a running discount until it ends, unless the coupon is not valid for the new size (not one of its plans, or a custom size it does not allow): the discount then ends with the resize. Resize options carry the same `list_monthly_inr` and `discount`; `GET /servers/{id}/resize` also returns `custom` (the custom sizes this server can move to, with `min` and `unavailable_reason`), or `null` while custom sizes are not on sale.
 
 ### Secrets
 
@@ -91,35 +98,39 @@ Cloud VPS requests have their own per-minute request buckets, separate from infe
 
 ### Endpoints
 
-| Method | Path                                               | Permission | Notes                                                                                     |
-| ------ | -------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------- |
-| GET    | `/v1/compute/regions`                              | read       | Enabled regions; `available_plans` is what can be ordered there now (empty = no capacity) |
-| GET    | `/v1/compute/images`                               | read       | OS images                                                                                 |
-| GET    | `/v1/compute/plans`                                | read       | Active plans; `on_sale: false` means no price yet                                         |
-| GET    | `/v1/compute/servers`                              | read       |                                                                                           |
-| POST   | `/v1/compute/servers`                              | write      | `{name, region, image, plan, ssh_keys?}`. Needs one day of use in the wallet              |
-| GET    | `/v1/compute/servers/{id}`                         | read       |                                                                                           |
-| PATCH  | `/v1/compute/servers/{id}`                         | write      | `{name}`: rename (the hostname inside the server does not change)                         |
-| DELETE | `/v1/compute/servers/{id}`                         | write      | Charges hours used, destroys the server, its disk and snapshots                           |
-| GET    | `/v1/compute/servers/{id}/actions`                 | read       | 20 most recent operations                                                                 |
-| GET    | `/v1/compute/servers/{id}/actions/{action_id}`     | read       | One operation's status                                                                    |
-| POST   | `/v1/compute/servers/{id}/actions`                 | write      | `{type: start\|stop\|reboot\|force_stop}` or `{type: "reinstall", image, ssh_keys?}`      |
-| GET    | `/v1/compute/servers/{id}/metrics?range=`          | read       | `1h` (default), `6h`, `24h`, `7d`                                                         |
-| GET    | `/v1/compute/servers/{id}/firewall`                | read       | Also returns `outbound_smtp`: `blocked` (outbound TCP 25) unless support opened it        |
-| PUT    | `/v1/compute/servers/{id}/firewall`                | write      | `{enabled, rules: [{protocol, port_range?, source_cidr?, note?}]}` replaces all rules     |
-| GET    | `/v1/compute/servers/{id}/snapshots`               | read       | Snapshots and backups                                                                     |
-| POST   | `/v1/compute/servers/{id}/snapshots`               | write      | `{name?}`; the per-server snapshot limit is set by INRENT (403 when reached)              |
-| POST   | `/v1/compute/servers/{id}/snapshots/{sid}/restore` | write      | Rolls the disk back; works for backups too                                                |
-| DELETE | `/v1/compute/servers/{id}/snapshots/{sid}`         | write      | Deletes a snapshot or backup                                                              |
-| PUT    | `/v1/compute/servers/{id}/backups`                 | write      | `{enabled}`; returns the new monthly price                                                |
-| POST   | `/v1/compute/servers/{id}/backups`                 | write      | Back up now (backups on; one manual backup per hour)                                      |
-| GET    | `/v1/compute/servers/{id}/resize`                  | read       | Plans the server can move to                                                              |
-| POST   | `/v1/compute/servers/{id}/resize`                  | write      | `{plan}`; the server must be stopped; disks only grow                                     |
-| GET    | `/v1/compute/ssh-keys`                             | read       |                                                                                           |
-| POST   | `/v1/compute/ssh-keys`                             | write      | `{name?, public_key}`                                                                     |
-| DELETE | `/v1/compute/ssh-keys/{id}`                        | write      | Servers that already have the key keep it                                                 |
+| Method | Path                                               | Permission | Notes                                                                                                                    |
+| ------ | -------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/v1/compute/regions`                              | read       | Enabled regions; `available_plans` is what can be ordered there now (empty = no capacity); `custom_available`            |
+| GET    | `/v1/compute/images`                               | read       | OS images                                                                                                                |
+| GET    | `/v1/compute/plans`                                | read       | Active plans; `on_sale: false` means no price yet                                                                        |
+| GET    | `/v1/compute/custom-sizes`                         | read       | Whether custom sizes are on sale, their limits and the smallest one's price                                              |
+| GET    | `/v1/compute/offers`                               | read       | Automatic offers open now (no coupon codes)                                                                              |
+| GET    | `/v1/compute/quote`                                | read       | `?plan=` or `?vcpu=&ram_gb=&disk_gb=`, plus `image?`, `region?`, `coupon?`: the price of an order                        |
+| GET    | `/v1/compute/servers`                              | read       |                                                                                                                          |
+| POST   | `/v1/compute/servers`                              | write      | `{name, region, image, plan \| custom: {vcpu, ram_gb, disk_gb}, coupon?, ssh_keys?}`. Needs one day of use in the wallet |
+| GET    | `/v1/compute/servers/{id}`                         | read       |                                                                                                                          |
+| PATCH  | `/v1/compute/servers/{id}`                         | write      | `{name}`: rename (the hostname inside the server does not change)                                                        |
+| DELETE | `/v1/compute/servers/{id}`                         | write      | Charges hours used, destroys the server, its disk and snapshots                                                          |
+| GET    | `/v1/compute/servers/{id}/actions`                 | read       | 20 most recent operations                                                                                                |
+| GET    | `/v1/compute/servers/{id}/actions/{action_id}`     | read       | One operation's status                                                                                                   |
+| POST   | `/v1/compute/servers/{id}/actions`                 | write      | `{type: start\|stop\|reboot\|force_stop}` or `{type: "reinstall", image, ssh_keys?}`                                     |
+| GET    | `/v1/compute/servers/{id}/metrics?range=`          | read       | `1h` (default), `6h`, `24h`, `7d`                                                                                        |
+| GET    | `/v1/compute/servers/{id}/firewall`                | read       | Also returns `outbound_smtp`: `blocked` (outbound TCP 25) unless support opened it                                       |
+| PUT    | `/v1/compute/servers/{id}/firewall`                | write      | `{enabled, rules: [{protocol, port_range?, source_cidr?, note?}]}` replaces all rules                                    |
+| GET    | `/v1/compute/servers/{id}/snapshots`               | read       | Snapshots and backups                                                                                                    |
+| POST   | `/v1/compute/servers/{id}/snapshots`               | write      | `{name?}`; the per-server snapshot limit is set by INRENT (403 when reached)                                             |
+| POST   | `/v1/compute/servers/{id}/snapshots/{sid}/restore` | write      | Rolls the disk back; works for backups too                                                                               |
+| DELETE | `/v1/compute/servers/{id}/snapshots/{sid}`         | write      | Deletes a snapshot or backup                                                                                             |
+| PUT    | `/v1/compute/servers/{id}/backups`                 | write      | `{enabled}`; returns the new monthly price                                                                               |
+| POST   | `/v1/compute/servers/{id}/backups`                 | write      | Back up now (backups on; one manual backup per hour)                                                                     |
+| GET    | `/v1/compute/servers/{id}/resize`                  | read       | Plans the server can move to, and `custom` (custom sizes it can move to, or `null`)                                      |
+| GET    | `/v1/compute/servers/{id}/resize/quote`            | read       | `?plan=` or `?vcpu=&ram_gb=&disk_gb=`: the price after resizing and whether it fits now                                  |
+| POST   | `/v1/compute/servers/{id}/resize`                  | write      | `{plan}` or `{custom: {vcpu, ram_gb, disk_gb}}`; the server must be stopped; disks only grow                             |
+| GET    | `/v1/compute/ssh-keys`                             | read       |                                                                                                                          |
+| POST   | `/v1/compute/ssh-keys`                             | write      | `{name?, public_key}`                                                                                                    |
+| DELETE | `/v1/compute/ssh-keys/{id}`                        | write      | Servers that already have the key keep it                                                                                |
 
-Service errors map onto the envelope: `400 validation_error`, `402 insufficient_credits`, `403 permission_denied`, `403 server_limit_reached` (the organization is at a server limit; by default 2 servers until its first payment, 10 in all, and 10 created per rolling 24 hours, deleted ones included. The message says which limit applies; support can raise it), `404 not_found`, `409 conflict` (busy, or wrong state such as resizing a running server), `503 capacity_unavailable` (no capacity or public IPv4 left in the region).
+Service errors map onto the envelope: `400 validation_error`, `400 coupon_*` (see above; `param: "coupon"`), `402 insufficient_credits`, `403 permission_denied`, `403 server_limit_reached` (the organization is at a server limit; by default 2 servers until its first payment, 10 in all, and 10 created per rolling 24 hours, deleted ones included. The message says which limit applies; support can raise it), `404 not_found`, `409 conflict` (busy, or wrong state such as resizing a running server), `503 capacity_unavailable` (no capacity or public IPv4 left in the region).
 
 ### Examples
 
@@ -130,6 +141,11 @@ API=https://api.inrent.ai/v1/compute
 # What can be ordered
 curl -s $API/regions -H "Authorization: Bearer $INRENT_API_KEY"
 curl -s $API/plans   -H "Authorization: Bearer $INRENT_API_KEY"
+curl -s $API/custom-sizes -H "Authorization: Bearer $INRENT_API_KEY"
+curl -s $API/offers  -H "Authorization: Bearer $INRENT_API_KEY"
+
+# Price a custom size (2 vCPU, 4 GB, 50 GB SSD) with a coupon before ordering
+curl -s "$API/quote?vcpu=2&ram_gb=4&disk_gb=50&image=ubuntu-24.04&region=REGION_SLUG&coupon=CODE" -H "Authorization: Bearer $INRENT_API_KEY"
 
 # Add an SSH key, then order a server with it (by id or SHA256 fingerprint)
 curl -s $API/ssh-keys -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" \
@@ -138,6 +154,10 @@ curl -s $API/ssh-keys -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Typ
 curl -s $API/servers -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" \
   -d '{"name":"web-1","region":"REGION_SLUG","image":"ubuntu-24.04","plan":"PLAN_SLUG","ssh_keys":["SHA256:…"]}'
 # 201 {"data":{"id":"…","status":"provisioning","pending_action":"instance.provision",…,"root_password":"…"},"warning":"Store the root password now…"}
+
+# Or a custom size, with a coupon code (without one, the best automatic offer applies)
+curl -s $API/servers -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name":"web-2","region":"REGION_SLUG","image":"ubuntu-24.04","custom":{"vcpu":2,"ram_gb":4,"disk_gb":50},"coupon":"CODE"}'
 
 # Wait until it is running
 curl -s $API/servers/SERVER_ID -H "Authorization: Bearer $INRENT_API_KEY"
@@ -158,6 +178,7 @@ curl -s "$API/servers/SERVER_ID/metrics?range=24h" -H "Authorization: Bearer $IN
 # Resize (stop first), then delete
 curl -s $API/servers/SERVER_ID/actions -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" -d '{"type":"stop"}'
 curl -s $API/servers/SERVER_ID/resize  -H "Authorization: Bearer $INRENT_API_KEY" -H "Content-Type: application/json" -d '{"plan":"PLAN_SLUG"}'
+# or to a custom size: -d '{"custom":{"vcpu":4,"ram_gb":8,"disk_gb":160}}'
 curl -s -X DELETE $API/servers/SERVER_ID -H "Authorization: Bearer $INRENT_API_KEY"
 ```
 

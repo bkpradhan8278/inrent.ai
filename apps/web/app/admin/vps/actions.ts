@@ -16,27 +16,35 @@ import {
   cancelVpsJob,
   createVpsNode,
   createVpsPlan,
+  createVpsCoupon,
   createVpsRegion,
+  deactivateVpsCoupon,
   getOrgVpsPolicy,
+  listVpsCouponRedemptions,
   removeFreeVpsIps,
   retryVpsJob,
   setOrgVpsPolicy,
   setSuspendedDeleteDays,
   setVpsBackupPolicy,
   setVpsCreateCaps,
+  setVpsCustomPricing,
   setVpsImageEnabled,
   setVpsMaxSnapshots,
   setVpsNodeTemplate,
   setWindowsCustomerEnabled,
   setVpsRegionEnabled,
   testVpsNode,
+  updateVpsCoupon,
   updateVpsNode,
   updateVpsPlan,
   type NodeInput,
+  type VpsCouponInput,
+  type VpsCouponUpdate,
+  type VpsCustomPricingInput,
   type OrgVpsPolicyInput,
   type VpsCreateCaps,
 } from "@inrent/services/vps";
-import type { VpsPlanLimits } from "@inrent/core";
+import type { VpsCustomSpec, VpsPlanLimits } from "@inrent/core";
 import type { VpsCategory } from "@inrent/db";
 import { reauthFlag, requireRecentAuth } from "@/lib/reauth";
 import { requireAdmin } from "@/lib/session";
@@ -168,7 +176,9 @@ export async function createTestServerAction(input: {
   name: string;
   region: string;
   image: string;
-  plan: string;
+  /** A plan slug, or a custom size (exactly one): free, with any image, even while custom sizes are off. */
+  plan?: string;
+  custom?: VpsCustomSpec;
   /** A blank test server installed from this library ISO. */
   iso?: string;
 }) {
@@ -239,4 +249,31 @@ export async function cancelJobAction(jobId: string) {
     await cancelVpsJob(a, jobId);
     return true;
   });
+}
+
+// ── Custom sizes, coupons and offers ─────────────────────────────────────────
+
+/**
+ * The custom-size formula (L, I, r, A, m, N) and the sizes customers may choose. Saving it while
+ * custom sizes are on changes what customers pay: that needs a recent re-authentication.
+ */
+export async function setCustomPricingAction(input: VpsCustomPricingInput) {
+  return run(true, async (a) => {
+    if (input.enabled) await requireRecentAuth();
+    return setVpsCustomPricing(a, input);
+  });
+}
+export async function createCouponAction(input: VpsCouponInput) {
+  return run(true, (a) => createVpsCoupon(a, input));
+}
+/** Discount terms and the code are refused by the service once the coupon has been used. */
+export async function updateCouponAction(id: string, patch: VpsCouponUpdate) {
+  return run(true, (a) => updateVpsCoupon(a, id, patch));
+}
+/** Stops new orders using it; servers that already have it keep their discount. */
+export async function deactivateCouponAction(id: string) {
+  return run(true, (a) => deactivateVpsCoupon(a, id));
+}
+export async function listCouponRedemptionsAction(couponId: string) {
+  return run(false, (a) => listVpsCouponRedemptions(a, couponId));
 }

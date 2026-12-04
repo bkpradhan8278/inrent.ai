@@ -18,6 +18,8 @@ const vps = vi.hoisted(() => ({
   backupNow: vi.fn(),
   createInstance: vi.fn(),
   createSnapshot: vi.fn(),
+  customResizeOptions: vi.fn(),
+  customServerOffer: vi.fn(),
   deleteInstance: vi.fn(),
   deleteSnapshot: vi.fn(),
   deleteSshKey: vi.fn(),
@@ -26,11 +28,14 @@ const vps = vi.hoisted(() => ({
   instanceActivity: vi.fn(),
   instanceMetrics: vi.fn(),
   listInstances: vi.fn(),
+  listPublicVpsOffers: vi.fn(),
   listSnapshots: vi.fn(),
   listSshKeys: vi.fn(),
   loadInstance: vi.fn(),
   orderCatalog: vi.fn(),
   powerAction: vi.fn(),
+  previewVpsOrderPrice: vi.fn(),
+  previewVpsResizePrice: vi.fn(),
   reinstallInstance: vi.fn(),
   renameInstance: vi.fn(),
   resizeInstance: vi.fn(),
@@ -91,8 +96,11 @@ const server = {
   },
   staffTest: false,
   plan: { slug: "nano", name: "Nano" },
+  custom: false,
   firewallEnabled: true,
   priceMonthlyCents: 400,
+  listPriceMonthlyCents: 400,
+  discount: null as null | { name: string; percentOff: number | null; savingMonthlyCents: number; endsAt: string | null },
   backupsEnabled: false,
   effectiveMonthlyCents: 400,
   hourlyNano: "5479453",
@@ -101,6 +109,54 @@ const server = {
   simulated: true,
   createdAt: "2026-11-01T00:00:00.000Z",
   billedThrough: "2026-11-01T00:00:00.000Z",
+};
+
+const CUSTOM_LIMITS = { vcpuMin: 1, vcpuMax: 8, ramGbMin: 1, ramGbMax: 32, diskGbMin: 25, diskGbMax: 400, diskGbStep: 5 };
+
+const OFFER = {
+  id: "77777777-7777-4777-8777-777777777777",
+  name: "Launch offer",
+  description: "20% off your first 3 months",
+  kind: "PERCENT" as const,
+  percentOff: 20,
+  amountOffCents: null,
+  durationMonths: 3,
+  endsAt: null,
+  planSlugs: [],
+  allowCustom: true,
+  newCustomersOnly: true,
+};
+
+const QUOTE = {
+  custom: false,
+  name: "Nano",
+  vcpu: 1,
+  ramMb: 1024,
+  diskGb: 20,
+  bandwidthGb: 1000,
+  listMonthlyCents: 40000,
+  listHourlyCents: null,
+  licenseMonthlyCents: 0,
+  monthlyCents: 32000,
+  hourlyCents: null,
+  hourlyNano: "438356165",
+  depositNano: "10520547960",
+  discount: {
+    source: "code" as const,
+    couponId: "88888888-8888-4888-8888-888888888888",
+    code: "SAVE20",
+    name: "Save 20%",
+    description: "",
+    kind: "PERCENT" as const,
+    percentOff: 20,
+    amountOffCents: null,
+    durationMonths: null,
+    savingMonthlyCents: 8000,
+    endsAt: null,
+  },
+  couponError: null,
+  couponErrorCode: null,
+  fitsRegion: true,
 };
 
 function auth(permissions: string[], extra: Record<string, unknown> = {}) {
@@ -375,6 +431,125 @@ describe("actions, snapshots and keys", () => {
   });
 });
 
+describe("custom sizes, coupons and quotes", () => {
+  beforeEach(() => authMock.authenticate.mockResolvedValue(auth(["compute:read", "compute:write"])));
+
+  it("orders a custom size with a coupon, passing the size in the services' units", async () => {
+    vps.createInstance.mockResolvedValue({ instance: { ...server, plan: null, custom: true }, rootPassword: "pw" });
+    const res = await gateway().request("/v1/compute/servers", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ name: "web-1", region: "in-lab-1", image: "ubuntu-24.04", custom: { vcpu: 2, ram_gb: 4, disk_gb: 50 }, coupon: " save20 " }),
+    });
+    expect(res.status).toBe(201);
+    expect((await res.json()).data).toMatchObject({ plan: null, custom: true });
+    expect(vps.createInstance).toHaveBeenCalledWith(
+      CREATOR,
+      ORG,
+      { name: "web-1", region: "in-lab-1", image: "ubuntu-24.04", custom: { vcpu: 2, ramGb: 4, diskGb: 50 }, coupon: "save20", sshKeyIds: undefined },
+      expect.any(Object),
+    );
+  });
+
+  it("needs exactly one of plan and custom, with whole-number sizes", async () => {
+    const app = gateway();
+    const order = (extra: Record<string, unknown>) =>
+      app.request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "a", region: "r", image: "i", ...extra }) });
+    for (const extra of [{}, { plan: "nano", custom: { vcpu: 2, ram_gb: 4, disk_gb: 50 } }]) {
+      const res = await order(extra);
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatchObject({ type: "invalid_request_error", param: "plan" });
+    }
+    const half = await order({ custom: { vcpu: 2.5, ram_gb: 4, disk_gb: 50 } });
+    expect((await half.json()).error.param).toBe("custom.vcpu");
+    const missing = await order({ custom: { vcpu: 2, ram_gb: 4 } });
+    expect((await missing.json()).error.param).toBe("custom.disk_gb");
+    expect(vps.createInstance).not.toHaveBeenCalled();
+  });
+
+  it("returns coupon errors with their code and points at the coupon field", async () => {
+    // The services' CouponError: a 400 ServiceError with a coupon_* code.
+    vps.createInstance.mockRejectedValueOnce(new ServiceError("coupon_used_up", "Coupon SAVE20 has been used up.", 400));
+    const res = await gateway().request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "a", region: "r", image: "i", plan: "nano", coupon: "SAVE20" }) });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toEqual(expect.objectContaining({ type: "invalid_request_error", code: "coupon_used_up", param: "coupon", message: "Coupon SAVE20 has been used up." }));
+  });
+
+  it("shows a server's list price and running discount", async () => {
+    vps.loadInstance.mockResolvedValue({
+      ...server,
+      priceMonthlyCents: 320,
+      listPriceMonthlyCents: 400,
+      effectiveMonthlyCents: 320,
+      discount: { name: "Launch offer", percentOff: 20, savingMonthlyCents: 80, endsAt: "2027-02-01T00:00:00.000Z" },
+    });
+    const body = await (await gateway().request(`/v1/compute/servers/${SERVER}`, { headers: H })).json();
+    expect(body.data.price).toEqual({
+      currency: "INR",
+      monthly_inr: "3.20",
+      hourly_inr: "0.005479",
+      plan_monthly_inr: "3.20",
+      list_monthly_inr: "4.00",
+      discount: { name: "Launch offer", percent_off: 20, saving_monthly_inr: "0.80", ends_at: "2027-02-01T00:00:00.000Z" },
+    });
+  });
+
+  it("quotes a plan or a custom size, and reports an unusable coupon without failing", async () => {
+    vps.previewVpsOrderPrice.mockResolvedValue({ ...QUOTE, discount: null, couponError: "There is no coupon \"NOPE\".", couponErrorCode: "coupon_not_found", monthlyCents: 40000 });
+    const app = gateway();
+    const res = await app.request("/v1/compute/quote?vcpu=2&ram_gb=4&disk_gb=50&coupon=NOPE", { headers: H });
+    expect(res.status).toBe(200);
+    const data = (await res.json()).data;
+    expect(data.coupon_error).toEqual({ code: "coupon_not_found", message: 'There is no coupon "NOPE".' });
+    expect(data.price).toMatchObject({ list_monthly_inr: "400.00", monthly_inr: "400.00", deposit_inr: "10.520548" });
+    expect(vps.previewVpsOrderPrice).toHaveBeenCalledWith(CREATOR, ORG, { custom: { vcpu: 2, ramGb: 4, diskGb: 50 }, image: undefined, region: undefined, coupon: "NOPE" });
+
+    for (const [qs, param] of [
+      ["", "plan"],
+      ["?plan=nano&vcpu=2", "plan"],
+      ["?vcpu=2&ram_gb=4", "disk_gb"],
+      ["?vcpu=two&ram_gb=4&disk_gb=50", "vcpu"],
+      ["?vcpu=0&ram_gb=4&disk_gb=50", "vcpu"],
+    ] as const) {
+      const bad = await app.request(`/v1/compute/quote${qs}`, { headers: H });
+      expect(bad.status, qs).toBe(400);
+      expect((await bad.json()).error.param, qs).toBe(param);
+    }
+    expect(vps.previewVpsOrderPrice).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists offers without coupon codes and the custom size limits without the formula", async () => {
+    vps.listPublicVpsOffers.mockResolvedValue([OFFER]);
+    vps.customServerOffer.mockResolvedValue({ enabled: true, limits: CUSTOM_LIMITS, fromMonthlyCents: 39900 });
+    const app = gateway();
+    const offers = (await (await app.request("/v1/compute/offers", { headers: H })).json()).data;
+    expect(offers[0]).toMatchObject({ name: "Launch offer", kind: "percent", percent_off: 20, duration_months: 3, custom_sizes: true, new_customers_only: true });
+    expect(offers[0]).not.toHaveProperty("code");
+    const sizes = (await (await app.request("/v1/compute/custom-sizes", { headers: H })).json()).data;
+    expect(sizes).toEqual({
+      available: true,
+      category: "shared",
+      limits: { vcpu_min: 1, vcpu_max: 8, ram_gb_min: 1, ram_gb_max: 32, disk_gb_min: 25, disk_gb_max: 400, disk_gb_step: 5 },
+      price: { currency: "INR", from_monthly_inr: "399.00" },
+    });
+  });
+
+  it("resizes to a custom size and quotes it first", async () => {
+    vps.resizeInstance.mockResolvedValue(undefined);
+    vps.previewVpsResizePrice.mockResolvedValue({ name: "Custom", custom: true, vcpu: 4, ramMb: 8192, diskGb: 160, bandwidthGb: 3000, listMonthlyCents: 200000, priceMonthlyCents: 200000, effectiveMonthlyCents: 240000, hourlyNano: "1", discountCents: 0, discountEndsAt: null, fits: false });
+    const app = gateway();
+    const quote = await app.request(`/v1/compute/servers/${SERVER}/resize/quote?vcpu=4&ram_gb=8&disk_gb=160`, { headers: H });
+    expect((await quote.json()).data).toMatchObject({ custom: true, fits: false, price: { monthly_inr: "2400.00", list_monthly_inr: "2000.00", discount: null } });
+    expect(vps.previewVpsResizePrice).toHaveBeenCalledWith(ORG, SERVER, { custom: { vcpu: 4, ramGb: 8, diskGb: 160 } });
+    const res = await app.request(`/v1/compute/servers/${SERVER}/resize`, { method: "POST", headers: H, body: JSON.stringify({ custom: { vcpu: 4, ram_gb: 8, disk_gb: 160 } }) });
+    expect(res.status).toBe(202);
+    expect(vps.resizeInstance).toHaveBeenCalledWith(CREATOR, ORG, SERVER, { custom: { vcpu: 4, ramGb: 8, diskGb: 160 } }, expect.any(Object));
+    const both = await app.request(`/v1/compute/servers/${SERVER}/resize`, { method: "POST", headers: H, body: JSON.stringify({ plan: "micro", custom: { vcpu: 4, ram_gb: 8, disk_gb: 160 } }) });
+    expect(both.status).toBe(400);
+    expect(vps.resizeInstance).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("rate limits", () => {
   it("limits Cloud VPS requests per key with standard headers", async () => {
     authMock.authenticate.mockResolvedValue(auth(["compute:read"], { keyRpm: 2 }));
@@ -402,6 +577,11 @@ describe("keys with a spend limit", () => {
     expect(err.message).toContain("AI requests only");
     const resize = await app.request(`/v1/compute/servers/${SERVER}/resize`, { method: "POST", headers: H, body: JSON.stringify({ plan: "xl" }) });
     expect(resize.status).toBe(403);
+    const custom = { vcpu: 2, ram_gb: 4, disk_gb: 50 };
+    const customOrder = await app.request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "web-2", region: "in-lab-1", image: "ubuntu-24.04", custom, coupon: "SAVE20" }) });
+    expect((await customOrder.json()).error.code).toBe("key_spend_limit_not_supported");
+    const customResize = await app.request(`/v1/compute/servers/${SERVER}/resize`, { method: "POST", headers: H, body: JSON.stringify({ custom }) });
+    expect((await customResize.json()).error.code).toBe("key_spend_limit_not_supported");
     const backupsOn = await app.request(`/v1/compute/servers/${SERVER}/backups`, { method: "PUT", headers: H, body: JSON.stringify({ enabled: true }) });
     expect(backupsOn.status).toBe(403);
     expect(vps.createInstance).not.toHaveBeenCalled();
@@ -488,7 +668,7 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
   beforeEach(() => {
     authMock.authenticate.mockResolvedValue(auth(["compute:write"], { keySpendLimitNano: null }));
     vps.orderCatalog.mockResolvedValue({
-      regions: [{ slug: "in-lab-1", name: "Lab", city: "Simulator", country: "IN", simulated: true, freeIps: 3, availablePlans: ["nano"], images: ["ubuntu-24.04"] }],
+      regions: [{ slug: "in-lab-1", name: "Lab", city: "Simulator", country: "IN", simulated: true, freeIps: 3, availablePlans: ["nano"], customAvailable: true, images: ["ubuntu-24.04"] }],
       images: [{ slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", os: "linux", version: "24.04", minDiskGb: 10, minRamMb: 0, defaultUser: "root" }],
       plans: [
         { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramMb: 1024, diskGb: 20, bandwidthGb: 1000, tagline: "Small sites", priceMonthlyCents: 400, hourlyNano: "5479453" },
@@ -501,6 +681,11 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
         status: "PROVISIONING",
         ipv4: null,
         plan: null,
+        custom: true,
+        priceMonthlyCents: 839,
+        listPriceMonthlyCents: 1049,
+        effectiveMonthlyCents: 839,
+        discount: { name: "Launch offer", percentOff: 20, savingMonthlyCents: 210, endsAt: "2027-02-01T00:00:00.000Z" },
         provision: {
           stage: "QUEUED",
           kind: "create",
@@ -530,7 +715,30 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
     vps.createSnapshot.mockResolvedValue({ id: SNAP });
     vps.backupNow.mockResolvedValue({ id: SNAP });
     vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 480 });
-    vps.resizeOptions.mockResolvedValue([{ slug: "micro", name: "Micro", vcpu: 2, ramMb: 2048, diskGb: 40, bandwidthGb: 2000, priceMonthlyCents: 800, effectiveMonthlyCents: 960, hourlyNano: "13150685" }]);
+    vps.resizeOptions.mockResolvedValue([
+      { slug: "micro", name: "Micro", vcpu: 2, ramMb: 2048, diskGb: 40, bandwidthGb: 2000, listMonthlyCents: 800, priceMonthlyCents: 800, effectiveMonthlyCents: 960, priceHourlyCents: null, hourlyNano: "13150685", discountCents: 0, discountEndsAt: null },
+      { slug: "small", name: "Small", vcpu: 2, ramMb: 4096, diskGb: 50, bandwidthGb: 2000, listMonthlyCents: 1000, priceMonthlyCents: 800, effectiveMonthlyCents: 800, priceHourlyCents: null, hourlyNano: "10958905", discountCents: 200, discountEndsAt: null },
+    ]);
+    vps.customResizeOptions.mockResolvedValue({ limits: CUSTOM_LIMITS, min: { vcpu: 1, ramGb: 1, diskGb: 25 }, unavailable: null });
+    vps.previewVpsResizePrice.mockResolvedValue({
+      name: "Custom (2 vCPU · 4 GB · 50 GB SSD)",
+      custom: true,
+      vcpu: 2,
+      ramMb: 4096,
+      diskGb: 50,
+      bandwidthGb: 2000,
+      listMonthlyCents: 104900,
+      priceMonthlyCents: 83920,
+      priceHourlyCents: null,
+      effectiveMonthlyCents: 83920,
+      hourlyNano: "1149589041",
+      discountCents: 20980,
+      discountEndsAt: "2027-02-01T00:00:00.000Z",
+      fits: true,
+    });
+    vps.customServerOffer.mockResolvedValue({ enabled: true, limits: CUSTOM_LIMITS, fromMonthlyCents: 39900 });
+    vps.listPublicVpsOffers.mockResolvedValue([OFFER]);
+    vps.previewVpsOrderPrice.mockResolvedValue(QUOTE);
     vps.listSshKeys.mockResolvedValue([{ id: SSH, name: "laptop", fingerprint: "SHA256:abc", type: "ssh-ed25519", servers: 2, createdAt: T }]);
     vps.addSshKey.mockResolvedValue({ id: SSH, name: "laptop", fingerprint: "SHA256:abc" });
   });
@@ -559,6 +767,10 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
     backupServerNow: { method: "POST", url: `${S}/backups`, status: 202 },
     listServerResizeOptions: { url: `${S}/resize`, status: 200 },
     resizeServer: { method: "POST", url: `${S}/resize`, body: { plan: "micro" }, status: 202 },
+    quoteServerResize: { url: `${S}/resize/quote?vcpu=2&ram_gb=4&disk_gb=50`, status: 200 },
+    getComputeCustomSizes: { url: "/v1/compute/custom-sizes", status: 200 },
+    listComputeOffers: { url: "/v1/compute/offers", status: 200 },
+    quoteServer: { url: "/v1/compute/quote?plan=nano&image=ubuntu-24.04&region=in-lab-1&coupon=SAVE20", status: 200 },
     listSshKeys: { url: "/v1/compute/ssh-keys", status: 200 },
     addSshKey: { method: "POST", url: "/v1/compute/ssh-keys", body: { name: "laptop", public_key: "ssh-ed25519 AAAA laptop" }, status: 201 },
     deleteSshKey: { method: "DELETE", url: `/v1/compute/ssh-keys/${SSH}`, status: 200 },

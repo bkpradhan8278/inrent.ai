@@ -12,5 +12,12 @@ describe("resizeUnavailableReason", () => {
 
   it("allows customers' servers", () => {
     expect(resizeUnavailableReason({ staffTest: false, priceMonthlyCents: 87_900 })).toBeNull();
+    // Free only because of a 100% discount: the list price is what counts.
+    expect(
+      resizeUnavailableReason({ staffTest: false, priceMonthlyCents: 0, listPriceMonthlyCents: 104_900 }),
+    ).toBeNull();
+    expect(
+      resizeUnavailableReason({ staffTest: true, priceMonthlyCents: 0, listPriceMonthlyCents: 104_900 }),
+    ).not.toBeNull();
   });
 });

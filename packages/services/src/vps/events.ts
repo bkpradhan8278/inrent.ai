@@ -17,7 +17,10 @@ export interface ServerEventServer {
   hostname: string;
   status: string;
   region: string;
+  /** Null for a custom size. */
   plan: string | null;
+  /** A custom size (the customer chose vCPU, memory and SSD): no plan. */
+  custom: boolean;
   image: string;
   ipv4: string | null;
   vcpu: number;
@@ -39,6 +42,7 @@ export async function serverEventServer(instanceId: string): Promise<ServerEvent
       ramMb: true,
       diskGb: true,
       backupsEnabled: true,
+      planId: true,
       region: { select: { slug: true } },
       plan: { select: { slug: true } },
       image: { select: { slug: true } },
@@ -53,6 +57,7 @@ export async function serverEventServer(instanceId: string): Promise<ServerEvent
     status: s.status.toLowerCase(),
     region: s.region.slug,
     plan: s.plan?.slug ?? null,
+    custom: s.planId === null,
     // A blank server (installed from an ISO) has no image: "custom".
     image: s.image?.slug ?? CUSTOM_OS_IMAGE.slug,
     ipv4: s.ips[0]?.address ?? null,

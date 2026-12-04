@@ -47,6 +47,9 @@ A server's `provisioning` object follows its last build (a new server or a reins
 curl {{API_BASE_URL}}/compute/regions -H "Authorization: Bearer $INRENT_API_KEY"
 curl {{API_BASE_URL}}/compute/images  -H "Authorization: Bearer $INRENT_API_KEY"
 curl {{API_BASE_URL}}/compute/plans   -H "Authorization: Bearer $INRENT_API_KEY"
+curl {{API_BASE_URL}}/compute/custom-sizes -H "Authorization: Bearer $INRENT_API_KEY"
+curl {{API_BASE_URL}}/compute/offers -H "Authorization: Bearer $INRENT_API_KEY"
+curl "{{API_BASE_URL}}/compute/quote?vcpu=2&ram_gb=4&disk_gb=50&image=ubuntu-24.04&coupon=CODE" -H "Authorization: Bearer $INRENT_API_KEY"
 ```
 
 ```bash tab="Create"
@@ -78,7 +81,14 @@ curl -X PUT {{API_BASE_URL}}/compute/servers/SERVER_ID/firewall \
 curl -X DELETE {{API_BASE_URL}}/compute/servers/SERVER_ID -H "Authorization: Bearer $INRENT_API_KEY"
 ```
 
-Use the slugs from `GET /compute/regions` and `GET /compute/plans`: a region's `available_plans` lists what can be ordered there right now. An empty list means there is no capacity in that region at the moment. Creating a server needs at least one day of its price in the wallet.
+Use the slugs from `GET /compute/regions` and `GET /compute/plans`: a region's `available_plans` lists what can be ordered there right now. An empty list means no plan fits there at the moment; `custom_available` says whether a custom size does. Creating a server needs at least one day of its list price in the wallet, whatever the discount.
+
+### Custom sizes, coupons and quotes
+
+- **Custom size.** Instead of `plan`, `POST /compute/servers` takes `custom: {vcpu, ram_gb, disk_gb}` (one or the other, never both). `GET /compute/custom-sizes` says whether custom sizes are on sale (`available`), the sizes allowed and the smallest size's monthly price. Custom sizes are shared CPU and Linux only. A custom server has `plan: null` and `custom: true`; it resizes the same way, with `{plan}` or `{custom}` on `POST /compute/servers/{id}/resize`.
+- **Quotes.** `GET /compute/quote?plan=PLAN_SLUG` or `?vcpu=2&ram_gb=4&disk_gb=50`, with optional `image`, `region` and `coupon`, returns what the order would cost now: the list price, the discount that would apply, the billed monthly and hourly price, the deposit and whether the size fits in the region. A coupon that cannot be used is reported in `coupon_error` with the price without it. `GET /compute/servers/{id}/resize/quote` does the same for a resize.
+- **Coupons and offers.** Send `coupon` with `POST /compute/servers` to apply a coupon code. Without one, the automatic offer with the largest monthly saving applies by itself; `GET /compute/offers` lists the offers open now. One discount per server, and never on the Windows licence. A coupon that cannot be used returns `400` with `param: "coupon"` and a code such as `coupon_not_found`, `coupon_expired`, `coupon_not_applicable`, `coupon_used_up`, `coupon_already_used`, `coupon_new_customers_only` or `coupon_rate_limited` (too many different codes tried; wait a few minutes).
+- **Discounts on a server.** `price.list_monthly_inr` is the price before the discount and `price.discount` describes the running one (`ends_at: null` = for the life of the server). After `ends_at` the server is billed at its list price. A resize keeps the discount until it ends, unless the coupon is not valid for the new size; the resize quote shows the price either way.
 
 > [!WARNING]
 > The root password is returned once, in the response to creating a server and to a `reinstall` action. Store it then: it cannot be retrieved later. No other secret is returned by the Cloud VPS API.

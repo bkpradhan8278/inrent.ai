@@ -190,6 +190,7 @@ export default async function PricingPage() {
                     <span className="font-display text-4xl font-semibold tracking-tight">{formatCents(vpsFrom.priceMonthlyCents)}</span>
                     <span className="text-sm text-fg-subtle"> / month</span>
                   </div>
+                  {vps.custom ? <div className="text-[12px] text-fg-subtle">or build a custom size</div> : null}
                 </div>
               ) : (
                 <p className="max-w-xs text-sm text-fg-subtle">Ordering opens as capacity comes online. Sizes and prices are published on the Cloud VPS page.</p>

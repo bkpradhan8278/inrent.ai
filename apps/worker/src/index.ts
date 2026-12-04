@@ -4,7 +4,7 @@ import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { backfillInvoices, getServerEnv } from "@inrent/services";
-import { checkGuestSetup, claimVpsJob, collectVpsMetrics, enforceVpsBalances, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
+import { checkGuestSetup, claimVpsJob, collectVpsMetrics, enforceVpsBalances, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, sweepVpsDiscounts, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -112,6 +112,13 @@ const workers = [
         if (changes.length) logger.info({ changes: changes.length }, "vps storage levels changed");
         break;
       }
+      case "vps-discounts": {
+        // Coupon and offer discounts that have run their course: the hours up to the end are
+        // charged at the discounted price, then the server goes back to its list price.
+        const discounts = await sweepVpsDiscounts();
+        if (discounts.ended) logger.info(discounts, "vps discounts ended");
+        break;
+      }
       case "vps-backups": {
         const queued = await scheduleDailyBackups();
         if (queued) logger.info({ queued }, "vps daily backups queued");
@@ -154,6 +161,8 @@ async function schedule() {
   await vps.upsertJobScheduler("vps-backups", every(5 * 60_000), { name: "vps-backups" });
   // Every 3 minutes: storage levels come from the per-minute metrics; staff are emailed on a change.
   await vps.upsertJobScheduler("vps-storage-alerts", every(3 * 60_000), { name: "vps-storage-alerts" });
+  // Every 15 minutes: ends coupon and offer discounts whose time is up (billing also ends them).
+  await vps.upsertJobScheduler("vps-discounts", every(15 * 60_000), { name: "vps-discounts" });
   await vps.close();
 }
 

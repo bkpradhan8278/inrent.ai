@@ -1,4 +1,5 @@
 import {
+  applyVpsDiscount,
   CUSTOMER_ISO_MAX_BYTES,
   formatIsoSize,
   guestOsOf,
@@ -22,6 +23,7 @@ import { expireCustomerIsos, type BootMediaPayload } from "./iso";
 import { loadDriversIso } from "./isoAccess";
 import { IsoUrlError, resolveIsoUrl } from "./isoUrl";
 import { nameserversOf } from "./instances";
+import { activeDiscountTerms } from "./orderPrice";
 import { getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
 import { nodeStorageOf, STORAGE_FULL_BACKUP_SKIPPED, STORAGE_FULL_SNAPSHOT } from "./storage";
@@ -77,11 +79,20 @@ async function limitsOfPlan(planId: string | null | undefined): Promise<VmLimits
   return planLimitsOf(plan);
 }
 
+/**
+ * The disk and network limits a server is built with: its plan's, or for a custom server its
+ * profile plan's (VpsInstance.limitsPlanId).
+ */
+function limitsOfInstance(inst: Pick<Loaded, "plan" | "limitsPlan">): VmLimits {
+  return planLimitsOf(inst.plan ?? inst.limitsPlan);
+}
+
 const loadInclude = {
   node: true,
   image: { select: { name: true, family: true, defaultUser: true } },
   iso: { select: { id: true, name: true, family: true } },
   plan: { select: LIMIT_SELECT },
+  limitsPlan: { select: LIMIT_SELECT },
   ips: { where: { isPrimary: true }, take: 1 },
   organization: { select: { suspendedAt: true } },
 } satisfies Prisma.VpsInstanceInclude;
@@ -198,7 +209,7 @@ async function buildSpec(inst: Loaded, rootPassword: string): Promise<VmSpec> {
     os: guestOsOf(inst.image),
     user: inst.image?.defaultUser,
     rootPassword,
-    limits: planLimitsOf(inst.plan),
+    limits: limitsOfInstance(inst),
     // A blank server: an empty disk booting its ISO (no template, no cloud-init).
     ...(inst.imageId
       ? {}
@@ -330,8 +341,89 @@ async function restoreSize(driver: VirtDriver, inst: Loaded) {
   await driver.resizeVm(
     inst.driverRef,
     { vcpu: inst.vcpu, ramMb: inst.ramMb, diskGb: inst.diskGb },
-    planLimitsOf(inst.plan),
+    limitsOfInstance(inst),
   );
+}
+
+/**
+ * Switches a resized server to its new plan (or custom size) and price, in one transaction with
+ * the job's `applied` mark (a failed job that has it is not rolled back). A running discount is
+ * re-applied to the new list price: a percentage to the new base price, a fixed amount up to the
+ * new base price; never to the Windows licence. A discount whose end has passed but that billing
+ * has not ended yet is kept: endVpsDiscount still charges the hours up to its end at the
+ * discounted price, then switches to the new list price. A discount whose coupon is not valid for
+ * the new size (not one of its plans, or a custom size it does not allow) ends with the resize.
+ */
+async function applyResizePrice(job: VpsJobRow, instanceId: string, to: ResizePayload["to"]) {
+  // Jobs queued before prices were split into parts: the list price, all of it discountable.
+  const parts = to.parts ?? {
+    baseMonthlyCents: to.priceMonthlyCents,
+    baseHourlyCents: to.priceHourlyCents,
+    licenseMonthlyCents: 0,
+  };
+  const payload = { ...job.payload, applied: true };
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${instanceId}::uuid FOR UPDATE`;
+    const row = await tx.vpsInstance.findUniqueOrThrow({
+      where: { id: instanceId },
+      select: {
+        id: true,
+        organizationId: true,
+        couponId: true,
+        discountCents: true,
+        discountPct: true,
+        discountEndsAt: true,
+      },
+    });
+    // Jobs queued before the payload named the plan's slug: look it up.
+    const planSlug =
+      to.planSlug !== undefined
+        ? to.planSlug
+        : to.planId
+          ? ((await tx.vpsPlan.findUnique({ where: { id: to.planId }, select: { slug: true } }))
+              ?.slug ?? null)
+          : null;
+    const terms = await activeDiscountTerms(tx, row, { planSlug }, null);
+    const price = applyVpsDiscount(parts, terms);
+    const dropped = !terms && row.discountCents !== null;
+    await tx.vpsInstance.update({
+      where: { id: instanceId },
+      data: {
+        planId: to.planId,
+        limitsPlanId: to.planId ? null : (to.limitsPlanId ?? null),
+        bandwidthGb: to.bandwidthGb,
+        priceMonthlyCents: price.monthlyCents,
+        priceHourlyCents: price.hourlyCents,
+        listPriceMonthlyCents: price.listMonthlyCents,
+        listPriceHourlyCents: price.listHourlyCents,
+        ...(terms ? { discountCents: price.discountCents } : {}),
+        ...(dropped ? { discountPct: null, discountCents: null, discountEndsAt: null } : {}),
+        lastError: null,
+      },
+    });
+    if (dropped)
+      await recordAudit(
+        {
+          organizationId: row.organizationId,
+          actorType: "SYSTEM",
+          action: "vps.discount_ended",
+          targetType: "vps_instance",
+          targetId: row.id,
+          metadata: {
+            reason: "resize_not_eligible",
+            couponId: row.couponId,
+            to: { plan: planSlug ?? "custom", priceMonthlyCents: price.monthlyCents },
+          },
+        },
+        tx,
+      );
+    await tx.vpsJob.update({
+      where: { id: job.id },
+      data: { payload: payload as Prisma.InputJsonValue },
+    });
+  });
+  // Only once committed: the failure handler reads this mark from the same job object.
+  job.payload = payload;
 }
 
 /**
@@ -780,26 +872,18 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // The server row already holds the new size (reserved when the resize was requested, so no
     // order could take that headroom); the plan and price change only once the VM has it.
     const { to } = job.payload as Partial<ResizePayload>;
-    // The new plan's disk and network limits come with its size.
+    // The new plan's disk and network limits come with its size (a custom size: its profile plan's).
     if (inst.driverRef)
       await driver.resizeVm(
         inst.driverRef,
         { vcpu: inst.vcpu, ramMb: inst.ramMb, diskGb: inst.diskGb },
-        to ? await limitsOfPlan(to.planId) : planLimitsOf(inst.plan),
+        to ? await limitsOfPlan(to.planId ?? to.limitsPlanId) : limitsOfInstance(inst),
       );
-    if (to) {
-      // Hours so far are charged at the old price; the new one applies from now.
+    if (to && !job.payload.applied) {
+      // Hours so far are charged at the old price (and an ended discount is ended); the new one
+      // applies from now.
       await settleInstance(inst.id);
-      await prisma.vpsInstance.update({
-        where: { id: inst.id },
-        data: {
-          planId: to.planId,
-          bandwidthGb: to.bandwidthGb,
-          priceMonthlyCents: to.priceMonthlyCents,
-          priceHourlyCents: to.priceHourlyCents,
-          lastError: null,
-        },
-      });
+      await applyResizePrice(job, inst.id, to);
       const from = (job.payload as Partial<ResizePayload>).from;
       const previous = from?.planId
         ? await prisma.vpsPlan.findUnique({ where: { id: from.planId }, select: { slug: true } })
@@ -808,6 +892,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         previous: from
           ? {
               plan: previous?.slug ?? null,
+              custom: from.planId === null,
               vcpu: from.vcpu,
               memory_mb: from.ramMb,
               disk_gb: from.diskGb,
@@ -1122,11 +1207,18 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
     // The customer never got a server and billing never started. Release the address only when no
     // VM was made: a half-built VM is configured with it, and handing it to another customer would
     // put two machines on one IP. That address is released when this server is deleted.
+    // A coupon or offer it was ordered with is given back: it does not count against the
+    // coupon's limits, and the server no longer has the discount.
     await prisma.$transaction([
       prisma.vpsInstance.update({
         where: { id: inst.id },
         data: { status: "ERROR", lastError: message },
       }),
+      prisma.vpsCouponRedemption.deleteMany({ where: { instanceId: inst.id } }),
+      prisma.$executeRaw`
+        UPDATE "VpsInstance" SET "priceMonthlyCents" = "listPriceMonthlyCents", "priceHourlyCents" = "listPriceHourlyCents",
+          "discountPct" = NULL, "discountCents" = NULL, "discountEndsAt" = NULL, "couponId" = NULL
+        WHERE id = ${inst.id}::uuid AND "couponId" IS NOT NULL AND "listPriceMonthlyCents" IS NOT NULL`,
       ...(inst.driverRef
         ? []
         : [
@@ -1166,14 +1258,19 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
     return;
   }
   if (job.kind === "instance.resize") {
-    const { from, to } = job.payload as Partial<ResizePayload>;
+    const { from, to, applied } = job.payload as Partial<ResizePayload>;
     const row = await prisma.vpsInstance.findUnique({
       where: { id: inst.id },
       select: { planId: true, driverRef: true, node: true },
     });
     // The handler got through the VM and the price switch, and its worker died before the job
     // closed: the resize is done. Rolling back now would leave the old size at the new price.
-    if (to && row?.planId === to.planId) {
+    // `applied` is written with the price switch; jobs queued before it existed are recognised by
+    // the plan having changed (never for a custom size, which has no plan on either side).
+    const done =
+      applied === true ||
+      (to?.planId != null && row?.planId === to.planId && from?.planId !== to.planId);
+    if (done) {
       await prisma.vpsInstance.update({ where: { id: inst.id }, data: { lastError: null } });
       return;
     }
@@ -1194,8 +1291,8 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
         const actual = await driverFor(row.node).resizeVm(
           row.driverRef,
           { vcpu: from.vcpu, ramMb: from.ramMb, diskGb: from.diskGb },
-          // The old plan's limits go back with its size.
-          await limitsOfPlan(from.planId),
+          // The old plan's limits go back with its size (a custom size: its profile plan's).
+          await limitsOfPlan(from.planId ?? from.limitsPlanId),
         );
         actualDiskGb = Math.max(from.diskGb, actual.diskGb);
       } catch (e) {
@@ -1211,7 +1308,12 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
           action: "vps.resize_partial",
           targetType: "vps_instance",
           targetId: inst.id,
-          metadata: { from, to: to ?? null, error: message, undoError: why.slice(0, 500) },
+          metadata: {
+            from,
+            to: to ?? null,
+            error: message,
+            undoError: why.slice(0, 500),
+          } as unknown as Prisma.InputJsonValue,
         }).catch(() => undefined);
         await prisma.vpsInstance.update({
           where: { id: inst.id },

@@ -517,6 +517,7 @@ describe("Server and backup webhooks", () => {
       status: "running",
       region: "in-test-1",
       plan: "small",
+      custom: false,
       image: "ubuntu-24-04",
       ipv4: "203.0.113.10",
       vcpu: 1,
