@@ -168,6 +168,13 @@ export class SimulatorDriver implements VirtDriver {
     return out;
   }
 
+  /** No counters: simulated servers never use up their transfer. */
+  async vmTraffic(): Promise<Map<string, { inBytes: bigint; outBytes: bigint }>> {
+    return new Map();
+  }
+
+  async setNetRate(): Promise<void> {}
+
   async createSnapshot(ref: string, name: string): Promise<{ ref: string; sizeGb: number }> {
     await delay(2500 / speed());
     return { ref: `${ref}@${name}`, sizeGb: round(1.5 + 6 * unit(`${ref}:${name}`)) };

@@ -1,3 +1,4 @@
+import { VPS_TRAFFIC_INCLUDED_GB, VPS_TRAFFIC_SLOW_MBPS, VPS_TRAFFIC_WARN_PCT } from "@inrent/core";
 import { Activity, ArrowRight, Camera, DatabaseBackup, Gift, Globe, Maximize2, Power, Shield, SlidersHorizontal, SquareTerminal, Terminal, Wallet } from "lucide-react";
 import type { Metadata } from "next";
 import { BACKUP_SURCHARGE_PCT, BACKUPS_KEPT, MAX_FIREWALL_RULES } from "@inrent/services/vps";
@@ -63,6 +64,7 @@ export default async function VpsMarketingPage() {
     ["Virtualisation", "KVM on INRENT-operated hardware. Your own kernel, your own root, your own firewall rules."],
     ["Images", `${imageList(catalog)} Your SSH keys are added at first boot.`],
     ["Network", "One public IPv4 address per server. Inbound traffic is filtered by the server's firewall. Outbound is open except port 25 (SMTP), which is blocked to stop spam and opened on request through support."],
+    ["Transfer", `${formatTransfer(VPS_TRAFFIC_INCLUDED_GB)} transfer/month with every size, inbound and outbound together, at up to 200 Mbit/s. We email you at ${VPS_TRAFFIC_WARN_PCT}%. Past the allowance the server slows down to ${VPS_TRAFFIC_SLOW_MBPS} Mbit/s until the next month: no extra charge, and it stays online.`],
     ["Billing", `Hourly from your wallet, capped at the monthly price. Billing starts when the server first runs; a powered-off server is still billed because its disk and address stay reserved.`],
     ["Low balance", "Creating a server needs one day of its price in your wallet. If the wallet runs well below zero, servers are powered off with their disks kept, and come back when you add credits."],
     ["Management", "Create, power, reinstall, resize and delete from the INRENT console. Every action is in your organization's audit log."],
@@ -143,7 +145,7 @@ export default async function VpsMarketingPage() {
                     <span>vCPU</span>
                     <span>Memory</span>
                     <span>Disk</span>
-                    <span>Transfer / mo</span>
+                    <span>Transfer</span>
                     <span className="text-right">Price</span>
                   </div>
                   <ul className="divide-y divide-border">
@@ -163,8 +165,7 @@ export default async function VpsMarketingPage() {
                             {p.diskGb} GB<span className="text-fg-subtle md:hidden"> disk</span>
                           </span>
                           <span>
-                            {formatTransfer(p.bandwidthGb)}
-                            <span className="text-fg-subtle md:hidden"> transfer</span>
+                            {formatTransfer(p.bandwidthGb)} <span className="text-fg-subtle">transfer/month</span>
                           </span>
                         </div>
                         <div className="col-start-2 row-start-1 text-right md:col-start-auto md:row-start-auto">
@@ -189,7 +190,7 @@ export default async function VpsMarketingPage() {
                   <div>
                     <h3 className="text-[15px] font-semibold text-fg">Custom size</h3>
                     <p className="mt-1 text-[13.5px] leading-relaxed text-fg-muted">
-                      None of these fit? Choose {custom.limits.vcpuMin}–{custom.limits.vcpuMax} shared vCPU, {custom.limits.ramGbMin}–{custom.limits.ramGbMax} GB of memory and {custom.limits.diskGbMin}–{custom.limits.diskGbMax} GB of SSD. The console shows the exact price as you choose, and you can resize to a plan or another custom size later. Linux images only.
+                      None of these fit? Choose {custom.limits.vcpuMin}–{custom.limits.vcpuMax} shared vCPU, {custom.limits.ramGbMin}–{custom.limits.ramGbMax} GB of memory and {custom.limits.diskGbMin}–{custom.limits.diskGbMax} GB of SSD, with {formatTransfer(VPS_TRAFFIC_INCLUDED_GB)} transfer/month included. The console shows the exact price as you choose, and you can resize to a plan or another custom size later. Linux images only.
                     </p>
                   </div>
                 </div>

@@ -287,6 +287,17 @@ export interface VirtDriver {
    * trustworthy to report yet (its first sample, or its counters just reset): skip it this pass.
    */
   vmUsageAll(vms: Array<{ ref: string; size: VmSize }>): Promise<Map<string, VmUsage>>;
+  /**
+   * Network bytes of every running VM on this node since it last started, keyed by ref (one call).
+   * A stopped VM is missing.
+   */
+  vmTraffic(): Promise<Map<string, { inBytes: bigint; outBytes: bigint }>>;
+  /**
+   * Sets a VM's network speed in Mbit/s, live, without touching anything else; null = the node's
+   * own rate, if it has one. Writes nothing when the VM already has it. Refuses (not retryable)
+   * when the VM is not `instanceId`'s.
+   */
+  setNetRate(ref: string, instanceId: string, mbps: number | null): Promise<void>;
 
   createSnapshot(ref: string, name: string): Promise<{ ref: string; sizeGb: number }>;
   /**

@@ -459,10 +459,10 @@ export function CreateServer({
                       <MemoryStick className="size-3.5 text-fg-subtle" /> {formatRam(p.ramMb)} RAM
                     </li>
                     <li className="flex items-center gap-1.5">
-                      <HardDrive className="size-3.5 text-fg-subtle" /> {p.diskGb} GB NVMe
+                      <HardDrive className="size-3.5 text-fg-subtle" /> {p.diskGb} GB SSD
                     </li>
                     <li className="flex items-center gap-1.5">
-                      <Globe2 className="size-3.5 text-fg-subtle" /> {formatTransfer(p.bandwidthGb)} transfer
+                      <Globe2 className="size-3.5 text-fg-subtle" /> {formatTransfer(p.bandwidthGb)} transfer/month
                     </li>
                   </ul>
                   {unfitFor(p) ? (
@@ -510,7 +510,7 @@ export function CreateServer({
               </div>
               <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-3" aria-live="polite">
                 <span className="text-[12.5px] text-fg-muted">
-                  {spec.vcpu} shared vCPU · {spec.ramGb} GB memory · {spec.diskGb} GB NVMe{quote ? ` · ${formatTransfer(quote.bandwidthGb)} transfer` : ""}
+                  {spec.vcpu} shared vCPU · {spec.ramGb} GB memory · {spec.diskGb} GB SSD{quote ? ` · ${formatTransfer(quote.bandwidthGb)} transfer/month` : ""}
                 </span>
                 <span className="flex items-baseline gap-1">
                   {priceLoading ? <Loader2 className="size-3.5 animate-spin self-center text-fg-subtle" aria-label="Updating price" /> : null}

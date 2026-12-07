@@ -474,12 +474,12 @@ const VPS_IMAGES = [
 // Launch catalogue, priced by the owner in paise (₹1 = 100). Prices can be changed later in
 // Admin → Cloud VPS → Plans; this seed only creates plans that are missing.
 const VPS_PLANS = [
-  { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramGb: 2, diskGb: 25, bandwidthTb: 1, tagline: "A sandbox, a bot, a staging box.", monthlyPaise: 52_900, hourlyPaise: 98 },
-  { slug: "starter", name: "Starter", category: "SHARED", vcpu: 2, ramGb: 2, diskGb: 50, bandwidthTb: 2, tagline: "Small sites and personal projects.", monthlyPaise: 87_900, hourlyPaise: 163 },
-  { slug: "basic", name: "Basic", category: "SHARED", vcpu: 2, ramGb: 4, diskGb: 50, bandwidthTb: 3, tagline: "Production apps with a database alongside.", monthlyPaise: 104_900, hourlyPaise: 194 },
-  { slug: "standard", name: "Standard", category: "SHARED", vcpu: 4, ramGb: 8, diskGb: 100, bandwidthTb: 5, tagline: "Busy APIs, CI runners, small clusters.", monthlyPaise: 209_900, hourlyPaise: 388 },
-  { slug: "business", name: "Business", category: "SHARED", vcpu: 4, ramGb: 16, diskGb: 200, bandwidthTb: 8, tagline: "Databases and memory-hungry services.", monthlyPaise: 349_900, hourlyPaise: 647 },
-  { slug: "performance", name: "Performance", category: "SHARED", vcpu: 8, ramGb: 32, diskGb: 400, bandwidthTb: 12, tagline: "Analytics, search, inference on CPU.", monthlyPaise: 699_900, hourlyPaise: 1294 },
+  { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramGb: 2, diskGb: 25, tagline: "A sandbox, a bot, a staging box.", monthlyPaise: 52_900, hourlyPaise: 98 },
+  { slug: "starter", name: "Starter", category: "SHARED", vcpu: 2, ramGb: 2, diskGb: 50, tagline: "Small sites and personal projects.", monthlyPaise: 87_900, hourlyPaise: 163 },
+  { slug: "basic", name: "Basic", category: "SHARED", vcpu: 2, ramGb: 4, diskGb: 50, tagline: "Production apps with a database alongside.", monthlyPaise: 104_900, hourlyPaise: 194 },
+  { slug: "standard", name: "Standard", category: "SHARED", vcpu: 4, ramGb: 8, diskGb: 100, tagline: "Busy APIs, CI runners, small clusters.", monthlyPaise: 209_900, hourlyPaise: 388 },
+  { slug: "business", name: "Business", category: "SHARED", vcpu: 4, ramGb: 16, diskGb: 200, tagline: "Databases and memory-hungry services.", monthlyPaise: 349_900, hourlyPaise: 647 },
+  { slug: "performance", name: "Performance", category: "SHARED", vcpu: 8, ramGb: 32, diskGb: 400, tagline: "Analytics, search, inference on CPU.", monthlyPaise: 699_900, hourlyPaise: 1294 },
 ] as const;
 
 async function seedVpsCatalog() {
@@ -489,7 +489,7 @@ async function seedVpsCatalog() {
   for (const [i, p] of VPS_PLANS.entries()) {
     await prisma.vpsPlan.upsert({
       where: { slug: p.slug },
-      create: { slug: p.slug, name: p.name, category: p.category, vcpu: p.vcpu, ramMb: p.ramGb * 1024, diskGb: p.diskGb, bandwidthGb: p.bandwidthTb * 1000, priceMonthlyCents: p.monthlyPaise, priceHourlyCents: p.hourlyPaise, tagline: p.tagline, sortOrder: i },
+      create: { slug: p.slug, name: p.name, category: p.category, vcpu: p.vcpu, ramMb: p.ramGb * 1024, diskGb: p.diskGb, bandwidthGb: 1000, netRateMbps: 200, priceMonthlyCents: p.monthlyPaise, priceHourlyCents: p.hourlyPaise, tagline: p.tagline, sortOrder: i },
       update: {},
     });
   }

@@ -1096,6 +1096,36 @@ describe("ProxmoxDriver", () => {
     expect(vms.get(Number(ref))!.config).toMatchObject({ memory: "2048", balloon: "2048" });
   });
 
+  it("reads lifetime network bytes in one listing, and changes only the network speed of a VM", async () => {
+    const d = new ProxmoxDriver(node());
+    nextIds = [105, 106];
+    const a = await d.createVm(spec);
+    const b = await d.createVm({ ...spec, instanceId: "7a1b2c3d-0000-4000-8000-000000000002", hostname: "web-2" });
+    await d.startVm(a.ref);
+    await d.stopVm(b.ref);
+    netCounters.set(Number(a.ref), { netin: 5_000_000_000, netout: 7_000_000_000 });
+    const traffic = await d.vmTraffic();
+    expect(traffic.get(a.ref)).toEqual({ inBytes: 5_000_000_000n, outBytes: 7_000_000_000n });
+    expect(traffic.has(b.ref)).toBe(false);
+
+    const config = vms.get(Number(a.ref))!.config;
+    const before = { ...config };
+    await d.setNetRate(a.ref, spec.instanceId, 200);
+    expect(config.net0).toBe(`${before.net0},rate=25`);
+    await d.setNetRate(a.ref, spec.instanceId, 10);
+    expect(config.net0).toBe(`${before.net0},rate=1.3`);
+    expect({ ...config, net0: before.net0 }).toEqual(before);
+    // Already at that speed: nothing is written.
+    calls = [];
+    await d.setNetRate(a.ref, spec.instanceId, 10);
+    expect(calls.some((c) => c.method !== "GET")).toBe(false);
+    // Another customer's VM is never touched.
+    await expect(d.setNetRate(a.ref, "7a1b2c3d-0000-4000-8000-000000000099", 200)).rejects.toThrow();
+    expect(config.net0).toContain("rate=1.3");
+    await d.setNetRate(a.ref, spec.instanceId, null);
+    expect(config.net0).toBe(before.net0);
+  });
+
   it("reads the usage of every VM on a node with one listing, rating traffic between passes", async () => {
     const d = new ProxmoxDriver(node());
     nextIds = [105, 106];

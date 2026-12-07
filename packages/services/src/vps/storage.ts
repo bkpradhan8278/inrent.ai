@@ -230,8 +230,8 @@ export interface VpsStorageLevelChange {
   emailed: number;
 }
 
-/** Active staff who receive storage alerts: SUPER_ADMIN and ADMIN with a verified, real address. */
-async function staffRecipients(): Promise<string[]> {
+/** Active staff who receive Cloud VPS alerts: SUPER_ADMIN and ADMIN with a verified, real address. */
+export async function vpsStaffRecipients(): Promise<string[]> {
   const users = await prisma.user.findMany({
     where: {
       platformRole: { in: ["SUPER_ADMIN", "ADMIN"] },
@@ -319,7 +319,7 @@ export async function notifyVpsStorageAlerts(
         totalGb: r.totalGb,
         pct: r.pct,
       };
-      recipients ??= await staffRecipients();
+      recipients ??= await vpsStaffRecipients();
       const email = levelEmail(change);
       let emailed = 0;
       for (const to of recipients) {

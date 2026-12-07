@@ -33,6 +33,7 @@ import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } f
 import { settleInstance } from "./billing";
 import { startProvisionData, trackOf } from "./provision";
 import { nodeStorageHealth, STORAGE_FULL_PLACEMENT } from "./storage";
+import { serializeTraffic } from "./traffic";
 import { generateWindowsPassword, getWindowsCustomerEnabled, templateAllowed } from "./windows";
 
 /**
@@ -66,6 +67,7 @@ export const instanceInclude = {
   plan: true,
   coupon: { select: { name: true } },
   iso: { select: { id: true, name: true, family: true } },
+  traffic: { select: { month: true, usedBytes: true, slowedAt: true } },
   node: { select: { name: true, driver: true, driverConfig: true } },
   ips: { where: { isPrimary: true }, take: 1 },
   jobs: {
@@ -102,6 +104,8 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     ramMb: row.ramMb,
     diskGb: row.diskGb,
     bandwidthGb: row.bandwidthGb,
+    /** Transfer used this month (inbound and outbound), against bandwidthGb. */
+    traffic: serializeTraffic(row.traffic),
     ipv4: row.ips[0]?.address ?? null,
     region: { slug: row.region.slug, name: row.region.name, city: row.region.city },
     // Licence-safe: never the template's licence mode or its hypervisor reference.

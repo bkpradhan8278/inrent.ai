@@ -959,6 +959,37 @@ export class ProxmoxDriver implements VirtDriver {
     return out;
   }
 
+  async vmTraffic(): Promise<Map<string, { inBytes: bigint; outBytes: bigint }>> {
+    const list = await this.request<
+      Array<{ vmid: number | string; status: string; netin?: number; netout?: number }>
+    >("GET", `${this.n}/qemu`);
+    const bytes = (v: number | undefined) => BigInt(Math.trunc(Number(v ?? 0)));
+    return new Map(
+      list
+        .filter((v) => v.status === "running")
+        .map((v) => [String(v.vmid), { inBytes: bytes(v.netin), outBytes: bytes(v.netout) }]),
+    );
+  }
+
+  async setNetRate(ref: string, instanceId: string, mbps: number | null): Promise<void> {
+    await this.assertOwned(ref, instanceId);
+    const vm = `${this.n}/qemu/${ref}`;
+    const { net0 } = await this.request<{ net0?: string }>("GET", `${vm}/config`);
+    if (!net0) return;
+    const want = mbps ?? this.cfg.rateMbps;
+    const rate = want ? `rate=${round(want / 8)}` : undefined;
+    const options = net0.split(",");
+    if (options.find((o) => o.startsWith("rate=")) === rate) return;
+    const kept = options.filter((o) => !o.startsWith("rate="));
+    // Proxmox changes the rate of a running VM in place (the link stays up).
+    await this.task(
+      await this.request<string | null>("POST", `${vm}/config`, {
+        net0: [...kept, ...(rate ? [rate] : [])].join(","),
+      }),
+      "Changing the network speed",
+    );
+  }
+
   // ── Snapshots and backups ────────────────────────────────────────────────────
 
   async createSnapshot(ref: string, name: string): Promise<{ ref: string; sizeGb: number }> {

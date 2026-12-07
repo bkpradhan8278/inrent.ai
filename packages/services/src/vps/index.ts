@@ -16,6 +16,7 @@ export * from "./iso";
 export * from "./isoAccess";
 export * from "./provision";
 export * from "./storage";
+export * from "./traffic";
 export * from "./customPricing";
 export * from "./orderPrice";
 export * from "./coupons";

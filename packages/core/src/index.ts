@@ -14,6 +14,7 @@ export * from "./vpsLifecycle";
 export * from "./vpsLimits";
 export * from "./vpsBackups";
 export * from "./vpsPlanLimits";
+export * from "./vpsTraffic";
 export * from "./vpsWindows";
 export * from "./vpsProvision";
 export * from "./vpsIso";

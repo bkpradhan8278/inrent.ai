@@ -1546,6 +1546,7 @@ model VpsInstance {
   metrics          VpsInstanceMetric[]
   snapshots        VpsSnapshot[]
   couponRedemption VpsCouponRedemption?
+  traffic          VpsInstanceTraffic?
 
   @@index([organizationId, deletedAt])
   @@index([nodeId])
@@ -1776,6 +1777,27 @@ model VpsJob {
 
   @@index([status, priority, runAt])
   @@index([instanceId, status])
+}
+
+/// Transfer of a server in the current billing month (UTC), counted from the hypervisor's counters
+/// every minute (packages/services/src/vps/traffic.ts). The allowance is VpsInstance.bandwidthGb.
+model VpsInstanceTraffic {
+  instanceId String      @id @db.Uuid
+  instance   VpsInstance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  /// "2026-12". A row of an earlier month means nothing was counted yet this month.
+  month      String
+  /// Inbound and outbound together.
+  usedBytes  BigInt      @default(0)
+  // The hypervisor's counters at the last reading (they start at zero when the VM restarts).
+  counterIn  BigInt      @default(0)
+  counterOut BigInt      @default(0)
+  // The last notice sent this month (80%, then allowance used up), and when the allowance ran out
+  // (the server is slowed down until the month ends).
+  warnedAt   DateTime?
+  slowedAt   DateTime?
+  /// False while the hypervisor still has to get the server's current speed.
+  rateSynced Boolean     @default(true)
+  updatedAt  DateTime    @updatedAt
 }
 
 model VpsInstanceMetric {

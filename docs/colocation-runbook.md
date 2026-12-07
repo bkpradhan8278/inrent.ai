@@ -20,6 +20,34 @@ cd /opt/inrent/app
 dc() { docker compose -p inrent-prod --env-file ../.env.production -f docker-compose.yml -f docker-compose.prod.yml --profile tunnel "$@"; }
 ```
 
+## Network at Atfenix (since 7 Dec 2026)
+
+This is how the live host is set up. The network parts of the table and sections 1.5, 3.2, 3.3 and
+3.5 below describe the old office site and the original plan; do not apply them to the live host.
+
+- **Uplink:** `nic0` = `203.174.23.96/24`, gateway `203.174.23.1`. A plain NIC, not a bridge.
+- **Website:** `vmbr0` (`192.168.1.16` and `192.168.1.1`) holds VM 110. Internal only, NAT out `nic0`.
+- **Host firewall:** `inrent-edge.service` runs `/usr/local/sbin/inrent-edge.sh`. From the internet
+  only ping and Tailscale (UDP 41641) reach the host; SSH and 8006 answer only over Tailscale.
+- **Customer servers:** `vmbr1`, a bridge without a physical port. Public addresses are routed to it
+  and the host answers ARP for exactly those addresses on `nic0`, so the Atfenix switch port sees one
+  MAC address. A server uses a normal configuration (its address, `/24`, gateway `203.174.23.1`).
+  Node `pve-01` uses bridge `vmbr1`.
+- **Isolation** (nftables tables `inrent_cust`): customer servers cannot reach the host (except ping
+  to `.96`), VM 110, private ranges or Tailscale, cannot send from an address that is not on the
+  list, and reach each other only through the host, under each server's own firewall. VM 110 cannot
+  open connections to customer addresses either.
+
+**Add addresses you bought:** ask Atfenix to deliver them on the same port, then on pve add them to
+`/etc/inrent/customer-ips` (one address or block per line), run `inrent-customer-net apply`, and add
+the same range in **Admin → Cloud VPS → Regions & IPs** with the gateway and prefix Atfenix gives.
+
+The script is [`infrastructure/proxmox/inrent-customer-net`](../infrastructure/proxmox/inrent-customer-net).
+`inrent-edge.service` loads its firewall before the network starts; `vmbr1` and a 30-second timer keep
+routes and ARP answers in place. Proxmox's network tool switches forwarding off on a bridge without an
+address, and the script switches it back on. To undo everything:
+`/root/inrent-net-backup-20261207/rollback.sh` (customer servers lose their network).
+
 ## How things are set up today
 
 Read from the host on 2 Dec 2026. Re-check them the week before the move (the commands are in

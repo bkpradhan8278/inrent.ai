@@ -22,7 +22,14 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
-import { backupsPurgeAt, formatLifecycleDate, scheduledDeletionAt } from "@inrent/core";
+import {
+  backupsPurgeAt,
+  formatLifecycleDate,
+  formatTrafficBytes,
+  scheduledDeletionAt,
+  VPS_TRAFFIC_SLOW_MBPS,
+  VPS_TRAFFIC_WARN_PCT,
+} from "@inrent/core";
 import type { MetricsRange, SerializedInstance } from "@inrent/services/vps";
 import {
   ConfirmDialog,
@@ -143,6 +150,7 @@ export function ServerDetail({
   const [password, setPassword] = React.useState<{ value: string; user: string } | null>(null);
   const [confirmReset, setConfirmReset] = React.useState(false);
   const s = state.server;
+  const trafficPct = s.bandwidthGb ? Math.min(100, s.traffic.usedBytes / (s.bandwidthGb * 1e7)) : 0;
   const windows = s.image.os === "windows";
   const loginUser = s.image.defaultUser;
   // Installed from an ISO by the customer: INRENT knows no login and set no password.
@@ -440,10 +448,29 @@ export function ServerDetail({
                   <dd className="mt-0.5 text-fg">{s.region.name}</dd>
                 </div>
                 <div>
-                  <dt className="text-fg-subtle">Transfer</dt>
-                  <dd className="mt-0.5 text-fg">{formatTransfer(s.bandwidthGb)} / month</dd>
+                  <dt className="text-fg-subtle">Included</dt>
+                  <dd className="mt-0.5 text-fg">{formatTransfer(s.bandwidthGb)} transfer/month</dd>
                 </div>
               </dl>
+              <div className="mt-4 grid gap-1.5 text-[13px]" data-testid="traffic">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="text-fg-subtle">Used this month</span>
+                  <span className="tabular-nums text-fg">
+                    {formatTrafficBytes(s.traffic.usedBytes)} of {formatTransfer(s.bandwidthGb)}
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+                  <div
+                    className={`h-full rounded-full ${trafficPct >= VPS_TRAFFIC_WARN_PCT ? "bg-amber" : "bg-accent"}`}
+                    style={{ width: `${trafficPct}%` }}
+                  />
+                </div>
+                <p className={s.traffic.slowed ? "text-amber" : "text-fg-subtle"}>
+                  {s.traffic.slowed
+                    ? `This server has used its transfer and runs at ${VPS_TRAFFIC_SLOW_MBPS} Mbit/s until ${formatLifecycleDate(new Date(s.traffic.resetsAt))}. It stays online and nothing extra is charged.`
+                    : `Inbound and outbound together. Past ${formatTransfer(s.bandwidthGb)} the server slows down to ${VPS_TRAFFIC_SLOW_MBPS} Mbit/s until ${formatLifecycleDate(new Date(s.traffic.resetsAt))}; it stays online and nothing extra is charged.`}
+                </p>
+              </div>
             </Section>
             <FirewallPanel
               key={JSON.stringify(firewall)}
@@ -681,8 +708,8 @@ export function ServerDetail({
                         `${s.vcpu} ${s.category === "DEDICATED" ? "dedicated" : "shared"} vCPU`,
                       ],
                       [MemoryStick, "Memory", formatRam(s.ramMb)],
-                      [HardDrive, "Disk", `${s.diskGb} GB NVMe`],
-                      [Globe2, "Transfer", `${formatTransfer(s.bandwidthGb)} / month`],
+                      [HardDrive, "Disk", `${s.diskGb} GB SSD`],
+                      [Globe2, "Transfer", `${formatTransfer(s.bandwidthGb)} transfer/month`],
                     ] as const
                   ).map(([Icon, k, v]) => (
                     <div key={k} className="flex items-center justify-between gap-3">

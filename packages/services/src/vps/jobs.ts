@@ -34,6 +34,7 @@ import {
   firstBootData,
   sendInstallerNotice,
 } from "./provision";
+import { withTrafficLimit } from "./traffic";
 import {
   driverFor,
   DriverError,
@@ -81,10 +82,11 @@ async function limitsOfPlan(planId: string | null | undefined): Promise<VmLimits
 
 /**
  * The disk and network limits a server is built with: its plan's, or for a custom server its
- * profile plan's (VpsInstance.limitsPlanId).
+ * profile plan's (VpsInstance.limitsPlanId). A server that used up its transfer stays slowed down
+ * through a reinstall, restore or resize.
  */
-function limitsOfInstance(inst: Pick<Loaded, "plan" | "limitsPlan">): VmLimits {
-  return planLimitsOf(inst.plan ?? inst.limitsPlan);
+function limitsOfInstance(inst: Pick<Loaded, "plan" | "limitsPlan" | "traffic">): VmLimits {
+  return withTrafficLimit(planLimitsOf(inst.plan ?? inst.limitsPlan), inst.traffic);
 }
 
 const loadInclude = {
@@ -93,6 +95,7 @@ const loadInclude = {
   iso: { select: { id: true, name: true, family: true } },
   plan: { select: LIMIT_SELECT },
   limitsPlan: { select: LIMIT_SELECT },
+  traffic: { select: { month: true, slowedAt: true } },
   ips: { where: { isPrimary: true }, take: 1 },
   organization: { select: { suspendedAt: true } },
 } satisfies Prisma.VpsInstanceInclude;
@@ -877,7 +880,9 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       await driver.resizeVm(
         inst.driverRef,
         { vcpu: inst.vcpu, ramMb: inst.ramMb, diskGb: inst.diskGb },
-        to ? await limitsOfPlan(to.planId ?? to.limitsPlanId) : limitsOfInstance(inst),
+        to
+          ? withTrafficLimit(await limitsOfPlan(to.planId ?? to.limitsPlanId), inst.traffic)
+          : limitsOfInstance(inst),
       );
     if (to && !job.payload.applied) {
       // Hours so far are charged at the old price (and an ended discount is ended); the new one
@@ -1261,7 +1266,12 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
     const { from, to, applied } = job.payload as Partial<ResizePayload>;
     const row = await prisma.vpsInstance.findUnique({
       where: { id: inst.id },
-      select: { planId: true, driverRef: true, node: true },
+      select: {
+        planId: true,
+        driverRef: true,
+        node: true,
+        traffic: { select: { month: true, slowedAt: true } },
+      },
     });
     // The handler got through the VM and the price switch, and its worker died before the job
     // closed: the resize is done. Rolling back now would leave the old size at the new price.
@@ -1292,7 +1302,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
           row.driverRef,
           { vcpu: from.vcpu, ramMb: from.ramMb, diskGb: from.diskGb },
           // The old plan's limits go back with its size (a custom size: its profile plan's).
-          await limitsOfPlan(from.planId ?? from.limitsPlanId),
+          withTrafficLimit(await limitsOfPlan(from.planId ?? from.limitsPlanId), row.traffic),
         );
         actualDiskGb = Math.max(from.diskGb, actual.diskGb);
       } catch (e) {

@@ -1,0 +1,95 @@
+#!/bin/bash
+# INRENT customer network, added 2026-12-07 (owner approved).
+# Public customer addresses are routed to the portless bridge vmbr1. The host answers ARP for
+# exactly those addresses on nic0, so the Atfenix switch port only ever sees the host's MAC.
+# Servers use a normal config: their address, the provider's prefix and gateway, bridge vmbr1.
+#   /etc/inrent/customer-ips   one address or CIDR block per line, # for comments
+#   inrent-customer-net fw     load the firewall (boot: from inrent-edge.service, before the network)
+#   inrent-customer-net up     routes and ARP answers (vmbr1 post-up, and a timer every 30 s)
+#   inrent-customer-net apply  both; run this after editing customer-ips
+set -u
+W=nic0 B=vmbr1 L=/etc/inrent/customer-ips
+mapfile -t NETS < <(sed 's/#.*//; s/[[:space:]]//g; /^$/d' "$L")
+for n in "${NETS[@]}"; do
+  [[ $n =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/(2[4-9]|3[0-2]))?$ ]] || { echo "bad line in $L: $n" >&2; exit 1; }
+done
+[ ${#NETS[@]} -gt 0 ] || { echo "$L is empty" >&2; exit 1; }
+SET=$(IFS=,; echo "${NETS[*]}")
+hosts() { python3 -c 'import ipaddress,sys
+for n in sys.argv[1:]:
+  for a in ipaddress.ip_network(n): print(a)' "${NETS[@]}"; }
+
+fw() {
+  nft -f - <<N || return 1
+table inet inrent_cust
+delete table inet inrent_cust
+table inet inrent_cust {
+  set cust { type ipv4_addr; flags interval; auto-merge; elements = { $SET } }
+  chain input {
+    type filter hook input priority -10; policy accept;
+    iifname != "$B" accept
+    meta nfproto ipv6 drop
+    ct state established,related accept
+    ip daddr 203.174.23.96 icmp type echo-request limit rate 50/second accept
+    drop
+  }
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    iifname "$B" meta nfproto ipv6 drop
+    iifname "$B" ip saddr != @cust drop
+    iifname "$B" oifname != { "$W", "$B" } drop
+    iifname "$B" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 203.174.23.0/32 } drop
+    oifname "$B" iifname != { "$W", "$B" } drop
+    oifname "$B" ip daddr != @cust drop
+  }
+  chain output {
+    type filter hook output priority -10; policy accept;
+    oifname "$B" icmp type redirect drop
+  }
+}
+table bridge inrent_cust
+delete table bridge inrent_cust
+table bridge inrent_cust {
+  chain forward {
+    type filter hook forward priority -200; policy accept;
+    meta ibrname "$B" drop
+  }
+}
+N
+  # New connections from the internet may be forwarded to customer addresses only. Built in a
+  # fresh chain and swapped in, so the drop is never missing.
+  local c=PUBFWD o=PUBFWD2 j="-i $W -m conntrack --ctstate NEW -j"
+  iptables -C FORWARD $j PUBFWD 2>/dev/null && { c=PUBFWD2; o=PUBFWD; }
+  iptables -N $c 2>/dev/null; iptables -F $c
+  for n in "${NETS[@]}"; do iptables -A $c -d "$n" -j RETURN || return 1; done
+  iptables -A $c -j DROP || return 1
+  iptables -I FORWARD 1 $j $c || return 1
+  while iptables -D FORWARD $j $o 2>/dev/null; do :; done
+  iptables -F $o 2>/dev/null; iptables -X $o 2>/dev/null
+  while iptables -D FORWARD $j DROP 2>/dev/null; do :; done
+  return 0
+}
+
+up() {
+  [ -d /sys/class/net/$B ] && [ -d /sys/class/net/$W ] || return 0
+  # ifupdown2 switches forwarding off on a bridge without an address, so it is switched back on below.
+  # Never route customer addresses without the firewall in place.
+  nft list table inet inrent_cust >/dev/null 2>&1 && nft list table bridge inrent_cust >/dev/null 2>&1 || fw || return 1
+  sysctl -qw net.ipv4.conf.$B.forwarding=1 net.ipv6.conf.$B.disable_ipv6=1 net.ipv4.conf.$B.proxy_arp=1 net.ipv4.conf.$B.proxy_arp_pvlan=1 \
+    net.ipv4.neigh.$B.proxy_delay=0 net.ipv4.neigh.$W.proxy_delay=0
+  local want a
+  want=$(hosts) || return 1
+  for a in $want; do
+    ip route replace "$a/32" dev $B src 203.174.23.96 && ip neigh replace proxy "$a" dev $W || return 1
+  done
+  # Drop addresses that were taken off the list.
+  for a in $(ip -4 route show dev $B | awk '{print $1}'); do grep -qxF "$a" <<<"$want" || ip route del "$a" dev $B; done
+  for a in $(ip -4 neigh show proxy dev $W | awk '{print $1}'); do grep -qxF "$a" <<<"$want" || ip neigh del proxy "$a" dev $W; done
+}
+
+case "${1:-}" in
+  fw) fw ;;
+  up) up ;;
+  apply) fw && up ;;
+  *) echo "usage: $0 fw|up|apply" >&2; exit 2 ;;
+esac
