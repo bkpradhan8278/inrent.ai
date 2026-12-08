@@ -2,6 +2,9 @@ import { randomBytes } from "node:crypto";
 import {
   applyVpsDiscount,
   CUSTOM_OS_IMAGE,
+  customMinFor,
+  customPriceCents,
+  customWindowsAddonCents,
   defaultFirewallRules,
   effectiveLicense,
   formatMoney,
@@ -25,7 +28,7 @@ import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "..
 import { aad, encrypt } from "../secrets";
 import { emitServerEvent } from "./events";
 import { blankInstallNodes, ISO_PAID_ONLY, isoFeaturesAllowed, loadDriversIso, usableIso } from "./isoAccess";
-import { customServerOffer } from "./customPricing";
+import { customServerOffer, getVpsCustomPricing } from "./customPricing";
 import { busyVpsJobWhere } from "./lanes";
 import { chooseDiscount, resolveOrderSize, sizeChoiceOf, type OrderDiscountContext } from "./orderPrice";
 import { assertCanCreateServer } from "./limits";
@@ -404,6 +407,15 @@ export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
   // A Windows image nobody may build here is not shown at all; Linux images stay listed as before.
   const usable = new Set([...imagesByNode.values()].flatMap((set) => [...set]));
   const images = allImages.filter((i) => !isWindowsImage(i) || usable.has(i.id));
+  const customPricing = await getVpsCustomPricing();
+  const customStart = (i: (typeof images)[number]) => {
+    const min = custom.enabled ? customMinFor(i, custom.limits) : null;
+    if (!min) return null;
+    const licence = isWindowsImage(i)
+      ? customWindowsAddonCents(plans.filter((p) => p.category === "SHARED" && p.priceMonthlyCents !== null), min.vcpu)
+      : 0;
+    return { ...min, monthlyCents: customPriceCents(customPricing, min) + licence };
+  };
   return {
     regions: regions.map((r) => {
       const nodes = capacity.filter((n) => n.regionId === r.id);
@@ -450,6 +462,8 @@ export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
       minDiskGb: i.minDiskGb,
       minRamMb: i.minRamMb,
       defaultUser: i.defaultUser,
+      /** The smallest custom size for this image and its monthly price; null when none is on sale. */
+      customMin: customStart(i),
     })),
     plans: plans.map((p) => ({
       slug: p.slug,
@@ -536,7 +550,7 @@ export interface CreateInstanceInput {
   /**
    * ... a custom size (exactly one of the two): vCPU, memory in GB and SSD in GB, inside the
    * limits of the "vps.custom_pricing" setting, priced by the owner's formula (customPricing.ts).
-   * Shared CPU; never Windows for a customer.
+   * Shared CPU; Windows from 2 vCPU / 2 GB.
    */
   custom?: VpsCustomSpec;
   /**

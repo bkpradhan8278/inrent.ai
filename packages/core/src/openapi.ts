@@ -588,10 +588,10 @@ const computeSchemas = {
         required: ["available", "unavailable_reason", "limits", "min"],
         additionalProperties: false,
         properties: {
-          available: { type: "boolean", description: "False for dedicated-CPU and Windows servers, or a disk bigger than the largest custom size" },
+          available: { type: "boolean", description: "False for dedicated-CPU servers, or when no custom size is big enough for the disk and image" },
           unavailable_reason: nullableStr,
           limits: ref("CustomSizeLimits"),
-          min: { ...obj({ vcpu: int, ram_gb: int, disk_gb: int }), description: "The smallest size allowed for this server (its disk cannot shrink)" },
+          min: { ...obj({ vcpu: int, ram_gb: int, disk_gb: int }), description: "The smallest size allowed for this server (its disk cannot shrink; Windows starts at 2 vCPU and 2 GB)" },
         },
       },
     },

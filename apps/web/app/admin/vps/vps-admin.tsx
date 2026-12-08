@@ -7,6 +7,7 @@ import {
   customSpecProblem,
   formatLifecycleDate,
   formatPlanLimits,
+  customImageProblem,
   planImageProblem,
   planLimitsProblem,
   VPS_MAX_BACKUP_CONCURRENCY,
@@ -1910,7 +1911,7 @@ function TestServerDialog({
   const chosenPlan = data.plans.find((p) => p.slug === f.plan);
   const planProblem = customSize
     ? (customSpecProblem(spec, customLimits) ??
-      (image ? planImageProblem({ diskGb: spec.diskGb, ramMb: spec.ramGb * 1024 }, image) : null))
+      customImageProblem(spec, image ?? null))
     : chosenPlan
       ? unfit(chosenPlan)
       : null;

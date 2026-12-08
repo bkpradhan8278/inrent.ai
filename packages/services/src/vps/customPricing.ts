@@ -3,6 +3,8 @@ import {
   customPriceCents,
   customPricingProblem,
   customPricingReady,
+  customWindowsAddonCents,
+  isWindowsImage,
   parseCustomPricing,
   VPS_CUSTOM_BENCHMARK,
   VPS_CUSTOM_PRICING_SETTING,
@@ -171,6 +173,19 @@ export async function customServerOffer(): Promise<CustomServerOffer> {
       ? customPriceCents(p, { vcpu: l.vcpuMin, ramGb: l.ramGbMin, diskGb: l.diskGbMin })
       : null,
   };
+}
+
+/** The Windows licence add-on of a custom size, from the shared plans on sale (0 for Linux). */
+export async function customLicenseCents(
+  image: { family: string } | null,
+  vcpu: number,
+): Promise<number> {
+  if (!isWindowsImage(image)) return 0;
+  const plans = await prisma.vpsPlan.findMany({
+    where: { active: true, category: "SHARED", priceMonthlyCents: { not: null } },
+    select: { vcpu: true, windowsLicenseMonthlyCents: true },
+  });
+  return customWindowsAddonCents(plans, vcpu);
 }
 
 export interface ProfilePlan {

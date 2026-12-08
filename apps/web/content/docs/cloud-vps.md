@@ -14,7 +14,7 @@ Cloud VPS servers are KVM virtual machines on hardware operated by INRENT. They 
 
 - **Region.** Where the server runs. A region that is full is shown but cannot be picked.
 - **Image.** The operating system to install. Workspaces that have made a payment can also choose **Install from ISO** to install their own operating system on an empty disk: see [Boot from ISO and rescue mode](/docs/cloud-vps-iso).
-- **Size.** vCPUs, memory and disk, with the hourly and monthly price. When custom sizes are on sale, **Custom size** lets you choose the vCPUs, memory and SSD yourself (shared CPU, Linux images only); the price updates as you choose.
+- **Size.** vCPUs, memory and disk, with the hourly and monthly price. When custom sizes are on sale, **Custom size** lets you choose the vCPUs, memory and SSD yourself (shared CPU; Windows, where offered, starts at 2 vCPU and 2 GB); the price updates as you choose.
 - **Authentication.** SSH keys from your workspace (recommended). A root password is always generated as well.
 - **Hostname.** Letters a–z, digits and hyphens.
 
@@ -100,7 +100,7 @@ Restoring a snapshot rolls the disk back and restarts the server. Restoring a ba
 
 ## Resize
 
-The **Resize** tab moves a server to another size of the same CPU type, or to a custom size when they are on sale (shared CPU, not Windows). Shut the server down first. A running discount carries over to the new price until it ends. CPU and memory change; the disk grows and can never shrink. The new price applies once the resize has finished, usually within a minute. If the resize fails, the server keeps its previous size and price and the server page says why.
+The **Resize** tab moves a server to another size of the same CPU type, or to a custom size when they are on sale (shared CPU). Shut the server down first. A running discount carries over to the new price until it ends. CPU and memory change; the disk grows and can never shrink. The new price applies once the resize has finished, usually within a minute. If the resize fails, the server keeps its previous size and price and the server page says why.
 
 ## Billing
 

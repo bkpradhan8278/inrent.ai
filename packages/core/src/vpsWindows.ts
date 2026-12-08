@@ -9,6 +9,7 @@
  * is customer-visible only when the platform setting "vps.windows.customer_enabled" is "true".
  * Plans may add a separate Windows licence charge; without one, the licence is included in the plan price.
  */
+import { customDiskAtLeast, type VpsCustomLimits, type VpsCustomSpec } from "./vpsCustomPricing";
 
 /** VpsImage.family of Windows Server images. */
 export const WINDOWS_FAMILY = "windows";
@@ -107,6 +108,49 @@ export function windowsLicenseAddonCents(
 ): number {
   if (!isWindowsImage(image) || opts.staffTest) return 0;
   return plan.windowsLicenseMonthlyCents ?? 0;
+}
+
+// ── Custom sizes ─────────────────────────────────────────────────────────────
+
+/** The smallest custom size sold with Windows (owner decision); the image's disk minimum also applies. */
+export const WINDOWS_CUSTOM_MIN = { vcpu: 2, ramGb: 2 } as const;
+
+/** Why a custom size cannot run an image, or null when it can (a blank server has no minimums). */
+export function customImageProblem(spec: VpsCustomSpec, image: ImageShape | null): string | null {
+  if (!image) return null;
+  if (isWindowsImage(image) && (spec.vcpu < WINDOWS_CUSTOM_MIN.vcpu || spec.ramGb < WINDOWS_CUSTOM_MIN.ramGb))
+    return `${image.name} custom sizes start at ${WINDOWS_CUSTOM_MIN.vcpu} vCPU and ${WINDOWS_CUSTOM_MIN.ramGb} GB of memory.`;
+  return planImageProblem({ diskGb: spec.diskGb, ramMb: spec.ramGb * 1024 }, image)?.replace("this plan", "this size") ?? null;
+}
+
+/**
+ * The smallest custom size inside the limits that runs an image (and keeps a disk of at least
+ * `diskGb`, for a resize), or null when none does.
+ */
+export function customMinFor(image: ImageShape | null, l: VpsCustomLimits, diskGb = 0): VpsCustomSpec | null {
+  const floor = isWindowsImage(image) ? WINDOWS_CUSTOM_MIN : { vcpu: 0, ramGb: 0 };
+  const vcpu = Math.max(l.vcpuMin, floor.vcpu);
+  const ramGb = Math.max(l.ramGbMin, floor.ramGb, Math.ceil((image?.minRamMb ?? 0) / 1024));
+  const disk = customDiskAtLeast(Math.max(diskGb, image?.minDiskGb ?? 0), l);
+  if (disk === null || vcpu > l.vcpuMax || ramGb > l.ramGbMax) return null;
+  return { vcpu, ramGb, diskGb: disk };
+}
+
+/**
+ * The Windows licence add-on of a custom size, in paise: what the plans charge for that many vCPUs
+ * (the smallest plan with an add-on and at least as many vCPUs, else the biggest one with an
+ * add-on), so a custom size never gets round a charge set on the plans. 0 when no plan has one:
+ * the licence is then included in the custom price.
+ */
+export function customWindowsAddonCents(
+  plans: Array<{ vcpu: number; windowsLicenseMonthlyCents: number | null }>,
+  vcpu: number,
+): number {
+  const priced = plans.filter((p) => p.windowsLicenseMonthlyCents !== null);
+  if (!priced.length) return 0;
+  const enough = priced.filter((p) => p.vcpu >= vcpu).map((p) => p.vcpu);
+  const match = enough.length ? Math.min(...enough) : Math.max(...priced.map((p) => p.vcpu));
+  return Math.max(...priced.filter((p) => p.vcpu === match).map((p) => p.windowsLicenseMonthlyCents!));
 }
 
 // ── Passwords ────────────────────────────────────────────────────────────────

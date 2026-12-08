@@ -340,7 +340,7 @@ describe("custom servers", () => {
     const cap = (await nodeCapacity()).find((n) => n.id === node.id)!;
     expect(cap.ramMb.used).toBe(4096 + 8192);
 
-    // Sizes outside the limits, Windows, and no room are refused.
+    // Sizes outside the limits, too small for Windows, and no room are refused.
     await expect(
       createInstance(
         user.id,
@@ -371,10 +371,10 @@ describe("custom servers", () => {
         order({
           name: "x4",
           image: "windows-server-2022",
-          custom: { vcpu: 2, ramGb: 4, diskGb: 50 },
+          custom: { vcpu: 1, ramGb: 2, diskGb: 40 },
         }),
       ),
-    ).rejects.toThrow(/not sold on custom sizes/);
+    ).rejects.toThrow(/start at 2 vCPU and 2 GB/);
     await prisma.vpsNode.update({ where: { id: node.id }, data: { ramMb: 16384 } });
     await expect(
       createInstance(
@@ -383,6 +383,27 @@ describe("custom servers", () => {
         order({ name: "x5", custom: { vcpu: 2, ramGb: 32, diskGb: 50 } }),
       ),
     ).rejects.toThrow(/no capacity/);
+  });
+
+  it("sells Windows on custom sizes from 2 vCPU / 2 GB, with the plans' licence add-on if they have one", async () => {
+    const { admin, user, org } = await setup();
+    await setVpsCustomPricing(admin.id, pricingInput());
+    const custom = { vcpu: 2, ramGb: 2, diskGb: 40 };
+    // Closed to customers: as if the image did not exist.
+    await expect(
+      createInstance(user.id, org.id, order({ name: "w0", image: "windows-server-2022", custom })),
+    ).rejects.toThrow(/Unknown image/);
+    await prisma.platformSetting.create({ data: { key: WINDOWS_CUSTOMER_SETTING, value: "true" } });
+    invalidateWindowsSettingCache();
+    const linux = await previewVpsOrderPrice(user.id, org.id, { custom, image: "ubuntu-24-04" });
+    const start = (await orderCatalog()).images.find((i) => i.slug === "windows-server-2022")!.customMin;
+    expect(start).toEqual({ ...custom, monthlyCents: linux.listMonthlyCents + 73_000 });
+    const addon = await createInstance(user.id, org.id, order({ name: "w1", image: "windows-server-2022", custom }));
+    expect(addon.instance.priceMonthlyCents).toBe(linux.listMonthlyCents + 73_000);
+    await prisma.vpsPlan.updateMany({ data: { windowsLicenseMonthlyCents: null } });
+    const included = await createInstance(user.id, org.id, order({ name: "w2", image: "windows-server-2022", custom }));
+    expect(included.instance.priceMonthlyCents).toBe(linux.listMonthlyCents);
+    expect(await customResizeOptions(org.id, included.instance.id)).toMatchObject({ min: custom, unavailable: null });
   });
 
   it("checks the image's minimums against a custom size", async () => {

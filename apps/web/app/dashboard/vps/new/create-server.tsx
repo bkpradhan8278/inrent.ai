@@ -3,7 +3,7 @@
 import { AlertTriangle, Check, Cpu, Disc3, FlaskConical, Gift, Globe2, HardDrive, KeyRound, Loader2, Lock, MapPin, MemoryStick, Monitor, Plus, Server, SlidersHorizontal, Tag, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
-import { customDiskAtLeast, normalizeCouponCode, planImageProblem, type VpsCustomSpec } from "@inrent/core";
+import { customDiskAtLeast, customImageProblem, normalizeCouponCode, planImageProblem, type VpsCustomSpec } from "@inrent/core";
 import type { OrderCatalog, PublicVpsOffer, VpsOrderPricePreview } from "@inrent/services/vps";
 import { SecretReveal, useAction } from "@/components/dashboard/client-kit";
 import { Badge } from "@/components/ui/badge";
@@ -183,8 +183,10 @@ export function CreateServer({
     const img = catalog.images.find((i) => i.slug === slug);
     const current = catalog.plans.find((p) => p.slug === plan);
     if (!current || !canOrder(current, img)) setPlan(catalog.plans.find((p) => p.category === category && canOrder(p, img))?.slug ?? "");
-    // Windows is not sold on custom sizes: back to a plan.
-    if (img?.os === "windows") setCustomOn(false);
+    // A custom size grows to the image's smallest one (Windows: 2 vCPU, 2 GB).
+    const min = img?.customMin;
+    if (min) setSpec((s) => ({ vcpu: Math.max(s.vcpu, min.vcpu), ramGb: Math.max(s.ramGb, min.ramGb), diskGb: Math.max(s.diskGb, min.diskGb) }));
+    else setCustomOn(false);
   }
 
   const selectedPlan = catalog.plans.find((p) => p.slug === plan);
@@ -192,13 +194,13 @@ export function CreateServer({
   const windows = !fromIso && selectedImage?.os === "windows";
   const loginUser = selectedImage?.defaultUser ?? "root";
   const licenseCents = windows && !customOn ? (selectedPlan?.windowsLicenseMonthlyCents ?? 0) : 0;
-  // Custom sizes: on sale, shared CPU only, never Windows, and the image's minimums.
+  // Custom sizes: on sale, shared CPU only, from the image's smallest size (a blank server has no minimums).
   const customShown = customSale.enabled && category === "SHARED";
-  const customUnfit = windows
-    ? "Windows is not sold on custom sizes."
-    : imageInfo
-      ? (planImageProblem({ diskGb: spec.diskGb, ramMb: spec.ramGb * 1024 }, imageInfo)?.replace("this plan", "this size") ?? null)
-      : null;
+  const customMin = imageInfo
+    ? imageInfo.customMin
+    : { vcpu: lim.vcpuMin, ramGb: lim.ramGbMin, diskGb: lim.diskGbMin, monthlyCents: customSale.fromMonthlyCents };
+  const sliderMin = customMin ?? { vcpu: lim.vcpuMin, ramGb: lim.ramGbMin, diskGb: lim.diskGbMin };
+  const customUnfit = customImageProblem(spec, imageInfo ?? null);
 
   // The live price, worked out on the server (createInstance works it out again): list price, the
   // coupon or best automatic offer, the final price and the deposit.
@@ -479,7 +481,7 @@ export function CreateServer({
             {customShown ? (
               <Choice
                 selected={customOn}
-                disabled={windows || !regionInfo?.customAvailable}
+                disabled={!customMin || !regionInfo?.customAvailable}
                 onClick={() => setCustomOn(true)}
                 className="border-dashed p-4"
               >
@@ -488,14 +490,14 @@ export function CreateServer({
                 </div>
                 <div className="mt-1 flex items-baseline gap-1">
                   <span className="text-[12px] text-fg-subtle">from</span>
-                  <span className="font-display text-[1.4rem] font-semibold tabular-nums text-fg">{formatCents(customSale.fromMonthlyCents)}</span>
+                  <span className="font-display text-[1.4rem] font-semibold tabular-nums text-fg">{formatCents(customMin?.monthlyCents ?? customSale.fromMonthlyCents)}</span>
                   <span className="text-[12px] text-fg-subtle">/mo</span>
                 </div>
                 <p className="mt-3 text-[12.5px] text-fg-muted">
-                  Choose your own vCPU ({lim.vcpuMin}–{lim.vcpuMax}), memory ({lim.ramGbMin}–{lim.ramGbMax} GB) and SSD ({lim.diskGbMin}–{lim.diskGbMax} GB).
+                  Choose your own vCPU ({sliderMin.vcpu}–{lim.vcpuMax}), memory ({sliderMin.ramGb}–{lim.ramGbMax} GB) and SSD ({sliderMin.diskGb}–{lim.diskGbMax} GB).
                 </p>
-                {windows ? (
-                  <div className="mt-2 text-[11.5px] text-amber">Windows is not sold on custom sizes</div>
+                {!customMin ? (
+                  <div className="mt-2 text-[11.5px] text-amber">No custom size is big enough for {imageInfo?.name}</div>
                 ) : !regionInfo?.customAvailable ? (
                   <div className="mt-2 text-[11.5px] text-amber">No room in this region</div>
                 ) : null}
@@ -505,9 +507,9 @@ export function CreateServer({
           {customOn ? (
             <div className="mt-4 grid gap-4 rounded-lg border border-border bg-surface-2 p-4" data-testid="custom-size">
               <div className="grid gap-4 sm:grid-cols-3">
-                <SpecSlider id="custom-vcpu" label="vCPU" unit="vCPU" value={spec.vcpu} min={lim.vcpuMin} max={lim.vcpuMax} step={1} onChange={(v) => setSpec((x) => ({ ...x, vcpu: v }))} />
-                <SpecSlider id="custom-ram" label="Memory" unit="GB" value={spec.ramGb} min={lim.ramGbMin} max={lim.ramGbMax} step={1} onChange={(v) => setSpec((x) => ({ ...x, ramGb: v }))} />
-                <SpecSlider id="custom-disk" label="SSD" unit="GB" value={spec.diskGb} min={lim.diskGbMin} max={lim.diskGbMax} step={lim.diskGbStep} onChange={(v) => setSpec((x) => ({ ...x, diskGb: v }))} />
+                <SpecSlider id="custom-vcpu" label="vCPU" unit="vCPU" value={spec.vcpu} min={sliderMin.vcpu} max={lim.vcpuMax} step={1} onChange={(v) => setSpec((x) => ({ ...x, vcpu: v }))} />
+                <SpecSlider id="custom-ram" label="Memory" unit="GB" value={spec.ramGb} min={sliderMin.ramGb} max={lim.ramGbMax} step={1} onChange={(v) => setSpec((x) => ({ ...x, ramGb: v }))} />
+                <SpecSlider id="custom-disk" label="SSD" unit="GB" value={spec.diskGb} min={sliderMin.diskGb} max={lim.diskGbMax} step={lim.diskGbStep} onChange={(v) => setSpec((x) => ({ ...x, diskGb: v }))} />
               </div>
               <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-3" aria-live="polite">
                 <span className="text-[12.5px] text-fg-muted">
@@ -698,7 +700,7 @@ export function CreateServer({
               <p className="mt-1 text-[12px] text-fg-subtle">
                 {quote.licenseMonthlyCents > 0
                   ? `Includes the Windows licence, ${formatCents(quote.licenseMonthlyCents)}/mo${quote.discount ? ", which is never discounted" : ""}.`
-                  : "Windows licence included in the plan price; discounts apply to the plan price as usual."}
+                  : "Windows licence included in the price."}
               </p>
             ) : null}
             <div className={cn("mt-4 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-[12.5px]", enough ? "border-border bg-surface-2 text-fg-muted" : "border-amber/30 bg-amber-soft text-amber")}>

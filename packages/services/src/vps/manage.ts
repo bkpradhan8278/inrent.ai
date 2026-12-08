@@ -3,6 +3,8 @@ import {
   applyVpsDiscount,
   backupDue,
   customDiskAtLeast,
+  customImageProblem,
+  customMinFor,
   customPriceCents,
   customSpecProblem,
   formatCustomSpec,
@@ -20,7 +22,7 @@ import { requireOrgPermission } from "../authz";
 import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
 import { settleInstance } from "./billing";
-import { getVpsCustomPricing, profilePlanFor } from "./customPricing";
+import { customLicenseCents, getVpsCustomPricing, profilePlanFor } from "./customPricing";
 import {
   ConflictError,
   HOSTNAME,
@@ -728,7 +730,7 @@ type ResizeTo = ResizePayload["to"];
 /**
  * Checks a resize target for this server and prices it (list price, before any discount): same
  * CPU type, a disk that does not shrink, and the image's minimums. A separately configured Windows
- * licence charge follows the plan; Windows remains unavailable on custom sizes.
+ * licence charge follows the plan, also on custom sizes (customLicenseCents).
  */
 async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Promise<ResizeTo> {
   const t = typeof target === "string" ? { plan: target } : target;
@@ -769,10 +771,6 @@ async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Prom
   if (!pricing.enabled) throw new UnavailableError("Custom sizes are not on sale right now. Choose a plan instead.");
   if (row.category !== "SHARED")
     throw new ValidationError("Custom sizes are shared-CPU only: dedicated servers resize between dedicated plans.");
-  if (isWindowsImage(row.image))
-    throw new ValidationError(
-      "Windows servers cannot move to a custom size (there is no Windows licence price for them). Choose a plan instead.",
-    );
   const problem = customSpecProblem(spec, pricing.limits);
   if (problem) throw new ValidationError(problem);
   if (spec.diskGb < row.diskGb)
@@ -782,11 +780,16 @@ async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Prom
   const ramMb = spec.ramGb * 1024;
   if (row.planId === null && spec.vcpu === row.vcpu && ramMb === row.ramMb && spec.diskGb === row.diskGb)
     throw new ValidationError("That is the server's current size.");
-  const unfit = planImageProblem({ diskGb: spec.diskGb, ramMb }, row.image)?.replace("this plan", "this size");
+  const unfit = customImageProblem(spec, row.image);
   if (unfit) throw new ValidationError(unfit);
   const listCents = customPriceCents(pricing, spec);
   const profile = await profilePlanFor(listCents);
   if (!profile) throw new UnavailableError("Custom sizes cannot be ordered right now. Choose a plan instead.");
+  const parts: VpsPriceParts = {
+    baseMonthlyCents: listCents,
+    baseHourlyCents: null,
+    licenseMonthlyCents: await customLicenseCents(row.image, spec.vcpu),
+  };
   return {
     planId: null,
     planSlug: null,
@@ -796,9 +799,9 @@ async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Prom
     ramMb,
     diskGb: spec.diskGb,
     bandwidthGb: profile.bandwidthGb,
-    priceMonthlyCents: listCents,
+    priceMonthlyCents: applyVpsDiscount(parts, null).listMonthlyCents,
     priceHourlyCents: null,
-    parts: { baseMonthlyCents: listCents, baseHourlyCents: null, licenseMonthlyCents: 0 },
+    parts,
   };
 }
 
@@ -901,7 +904,7 @@ export interface CustomResizeOption {
 /**
  * Custom sizes this server can move to: null while custom sizes are not on sale or the server
  * cannot be resized at all; otherwise the limits, the smallest allowed size, and a reason when this
- * server cannot use them (dedicated CPU, Windows, a disk bigger than the largest custom size).
+ * server cannot use them (dedicated CPU, or no custom size big enough for its disk and image).
  */
 export async function customResizeOptions(organizationId: string, id: string): Promise<CustomResizeOption | null> {
   const row = await loadInstance(id, { organizationId });
@@ -909,20 +912,20 @@ export async function customResizeOptions(organizationId: string, id: string): P
   const pricing = await getVpsCustomPricing();
   if (!pricing.enabled) return null;
   const l = pricing.limits;
-  const minDisk = customDiskAtLeast(row.diskGb, l);
+  const min = customMinFor(row.image, l, row.diskGb);
   return {
     limits: { ...l },
-    min: { vcpu: l.vcpuMin, ramGb: l.ramGbMin, diskGb: minDisk ?? l.diskGbMax },
+    min: min ?? { vcpu: l.vcpuMin, ramGb: l.ramGbMin, diskGb: l.diskGbMax },
     unavailable:
       // A custom size takes its limits from a shared plan on sale (resolveResizeTarget).
       (await profilePlanFor(null)) === null
         ? "Custom sizes cannot be ordered right now."
         : row.category !== "SHARED"
         ? "Custom sizes are shared-CPU only."
-        : isWindowsImage(row.image)
-          ? "Windows servers cannot move to a custom size (there is no Windows licence price for them)."
-          : minDisk === null
-            ? `This server's disk (${row.diskGb} GB) is bigger than the largest custom size.`
+        : customDiskAtLeast(row.diskGb, l) === null
+          ? `This server's disk (${row.diskGb} GB) is bigger than the largest custom size.`
+          : min === null
+            ? `No custom size is big enough for ${row.image?.name ?? "this server"}.`
             : null,
   };
 }

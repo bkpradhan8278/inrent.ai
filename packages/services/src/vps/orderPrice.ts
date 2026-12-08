@@ -1,12 +1,12 @@
 import {
   applyVpsDiscount,
   addMonthsUtc,
+  customImageProblem,
   customPriceCents,
   customPricingReady,
   customSpecProblem,
   formatCustomSpec,
   formatLifecycleDate,
-  isWindowsImage,
   normalizeCouponCode,
   planImageProblem,
   VPS_COUPON_CODE,
@@ -22,7 +22,7 @@ import {
 import { prisma, type TransactionClient, type VpsCategory, type VpsCoupon } from "@inrent/db";
 import { requireOrgPermission } from "../authz";
 import { ServiceError, ValidationError } from "../errors";
-import { getVpsCustomPricing, profilePlanFor } from "./customPricing";
+import { customLicenseCents, getVpsCustomPricing, profilePlanFor } from "./customPricing";
 import { customerMayOrder, nodeCapacity, UnavailableError } from "./instances";
 import { hourlyNano, orderDepositNano } from "./pricing";
 import { RedisRateLimitStore } from "../redis";
@@ -70,8 +70,8 @@ export function sizeChoiceOf(input: {
 /**
  * Validates a size for an image and prices it (before discounts). Plans: active, on sale (staff
  * test servers may use unpriced ones), fit for the image. Custom sizes: on sale, inside the size
- * limits, fit for the image, never Windows for a customer (there is no licence price for custom
- * sizes), and a shared plan on sale to take limits from. Staff test servers may use custom sizes
+ * limits, fit for the image (Windows starts at 2 vCPU / 2 GB, with the licence add-on the plans
+ * charge, if any), and a shared plan on sale to take limits from. Staff test servers may use custom sizes
  * while they are off, with any image; they are free.
  */
 export async function resolveOrderSize(
@@ -114,14 +114,8 @@ export async function resolveOrderSize(
     throw new UnavailableError("Custom sizes are not on sale right now. Choose a plan instead.");
   const problem = customSpecProblem(spec, pricing.limits);
   if (problem) throw new ValidationError(problem);
-  if (!staffTest && isWindowsImage(image))
-    throw new ValidationError(
-      `${image!.name} is not sold on custom sizes (there is no Windows licence price for them). Choose a plan that offers Windows.`,
-    );
   const ramMb = spec.ramGb * 1024;
-  const unfit = image
-    ? planImageProblem({ diskGb: spec.diskGb, ramMb }, image)?.replace("this plan", "this size")
-    : null;
+  const unfit = customImageProblem(spec, image);
   if (unfit) throw new ValidationError(unfit);
   const ready = customPricingReady(pricing);
   const listCents = ready ? customPriceCents(pricing, spec) : null;
@@ -139,7 +133,11 @@ export async function resolveOrderSize(
     diskGb: spec.diskGb,
     bandwidthGb: profile.bandwidthGb,
     limitsPlanId: profile.id,
-    parts: { baseMonthlyCents: listCents ?? 0, baseHourlyCents: null, licenseMonthlyCents: 0 },
+    parts: {
+      baseMonthlyCents: listCents ?? 0,
+      baseHourlyCents: null,
+      licenseMonthlyCents: staffTest ? 0 : await customLicenseCents(image, spec.vcpu),
+    },
   };
 }
 
@@ -485,7 +483,7 @@ export async function activeDiscountTerms(
 export interface VpsOrderPriceInput {
   plan?: string | null;
   custom?: VpsCustomSpec | null;
-  /** The image slug (Windows adds its licence; custom sizes refuse Windows). Omit for a blank server. */
+  /** The image slug (Windows adds its licence charge, if any). Omit for a blank server. */
   image?: string | null;
   /** A coupon code the customer typed. */
   coupon?: string | null;

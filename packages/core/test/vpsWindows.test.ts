@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { VPS_CUSTOM_DEFAULT_LIMITS } from "../src/vpsCustomPricing";
 import {
   customerMayUseTemplate,
+  customImageProblem,
+  customMinFor,
+  customWindowsAddonCents,
   defaultFirewallRules,
   effectiveLicense,
   guestOsOf,
@@ -53,6 +57,32 @@ describe("Windows licence gate", () => {
     expect(windowsCustomerEnabledValue("true")).toBe(true);
     expect(windowsCustomerEnabledValue(true)).toBe(true);
     for (const v of [undefined, null, "", "false", "TRUE", "1", "yes", 1]) expect(windowsCustomerEnabledValue(v)).toBe(false);
+  });
+});
+
+describe("custom sizes for an image", () => {
+  const win = { name: "Windows Server 2022", family: "windows", minDiskGb: 40, minRamMb: 2048 };
+  const linux = { name: "Ubuntu", family: "ubuntu", minDiskGb: 10, minRamMb: 0 };
+  const l = VPS_CUSTOM_DEFAULT_LIMITS;
+
+  it("start at 2 vCPU / 2 GB / 40 GB for Windows and at the limits for Linux", () => {
+    expect(customMinFor(win, l)).toEqual({ vcpu: 2, ramGb: 2, diskGb: 40 });
+    expect(customMinFor(linux, l)).toEqual({ vcpu: 1, ramGb: 1, diskGb: 25 });
+    expect(customMinFor(win, l, 101)).toEqual({ vcpu: 2, ramGb: 2, diskGb: 105 });
+    expect(customMinFor(win, { ...l, vcpuMax: 1 })).toBeNull();
+    expect(customImageProblem({ vcpu: 1, ramGb: 2, diskGb: 40 }, win)).toMatch(/start at 2 vCPU/);
+    expect(customImageProblem({ vcpu: 2, ramGb: 1, diskGb: 40 }, win)).toMatch(/start at 2 vCPU/);
+    expect(customImageProblem({ vcpu: 2, ramGb: 2, diskGb: 35 }, win)).toMatch(/40 GB of disk \(this size has 35 GB\)/);
+    expect(customImageProblem({ vcpu: 2, ramGb: 2, diskGb: 40 }, win)).toBeNull();
+    expect(customImageProblem({ vcpu: 1, ramGb: 1, diskGb: 25 }, linux)).toBeNull();
+    expect(customImageProblem({ vcpu: 1, ramGb: 1, diskGb: 25 }, null)).toBeNull();
+  });
+
+  it("pay the licence add-on of a plan with as many vCPUs, else the biggest, else nothing", () => {
+    const plan = (vcpu: number, windowsLicenseMonthlyCents: number | null) => ({ vcpu, windowsLicenseMonthlyCents });
+    const plans = [plan(1, null), plan(2, 100), plan(4, 200), plan(4, 250)];
+    expect([2, 3, 4, 8].map((v) => customWindowsAddonCents(plans, v))).toEqual([100, 250, 250, 250]);
+    expect(customWindowsAddonCents([plan(2, null)], 2)).toBe(0);
   });
 });
 
