@@ -24,7 +24,7 @@ import {
   type VmUsage,
   type VncConsole,
 } from "./types";
-import { guestCommand } from "./guestNetwork";
+import { guestCommand, windowsSetupDoneCommand } from "./guestNetwork";
 
 /**
  * Connections to pinned Proxmox APIs. TLS session resumption is OFF: on a resumed session Node
@@ -1563,7 +1563,7 @@ export class ProxmoxDriver implements VirtDriver {
   }
 
   /** How long the script in the guest may take (PowerShell starts slowly on a small server). */
-  private static readonly GUEST_NETWORK_MS = { linux: 60_000, windows: 120_000 };
+  private static readonly GUEST_COMMAND_MS = { linux: 60_000, windows: 120_000 };
 
   async setGuestAddresses(
     ref: string,
@@ -1571,8 +1571,17 @@ export class ProxmoxDriver implements VirtDriver {
     os: VpsGuestOs,
     extra: string[],
   ): Promise<GuestNetworkResult> {
-    const { command, input } = guestCommand(os, extra);
+    const command = guestCommand(os, extra);
     await this.assertOwned(ref, instanceId);
+    return this.runInGuest(ref, command, ProxmoxDriver.GUEST_COMMAND_MS[os]);
+  }
+
+  /** Runs a command as root/SYSTEM through the guest agent and waits for it. */
+  private async runInGuest(
+    ref: string,
+    { command, input }: { command: string[]; input?: string },
+    timeoutMs: number,
+  ): Promise<GuestNetworkResult> {
     const agent = `${this.n}/qemu/${ref}/agent`;
     // What a failed call says about the guest; a failure of the hypervisor itself is thrown again.
     const refused = (e: unknown): GuestNetworkResult => {
@@ -1590,7 +1599,7 @@ export class ProxmoxDriver implements VirtDriver {
     } catch (e) {
       return refused(e);
     }
-    const deadline = Date.now() + ProxmoxDriver.GUEST_NETWORK_MS[os];
+    const deadline = Date.now() + timeoutMs;
     const interval = Number(process.env.PVE_POLL_MS ?? 1500);
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, interval));
@@ -1613,6 +1622,10 @@ export class ProxmoxDriver implements VirtDriver {
   async forgetCloudInitPassword(ref: string): Promise<void> {
     const cfg = await this.vmConfig(ref);
     if (!cfg || cfg.cipassword === undefined) return;
+    // First inside Windows: without this, the next start would set a random password.
+    const done = await this.runInGuest(ref, { command: windowsSetupDoneCommand() }, ProxmoxDriver.GUEST_COMMAND_MS.windows);
+    if (done.state !== "applied")
+      throw new DriverError(`Cloudbase-Init could not be told that setup is done (${done.state === "failed" ? done.detail : done.state}).`);
     await this.task(
       await this.request<string | null>("POST", `${this.n}/qemu/${ref}/config`, {
         delete: "cipassword",

@@ -1296,8 +1296,19 @@ describe("ProxmoxDriver", () => {
     const d = new ProxmoxDriver(node());
     const { ref } = await d.createVm(windowsSpec);
     expect(vms.get(Number(ref))!.config.cipassword).toBe(windowsSpec.rootPassword);
+    // Removing it makes the next start a first boot for Cloudbase-Init (a random password), so it
+    // stays until the guest confirmed that setup will not run again.
+    execResult = { exited: 1, exitcode: 1, "err-data": "Access denied" };
+    await expect(d.forgetCloudInitPassword(ref)).rejects.toThrow(/setup is done \(Access denied\)/);
+    noAgent.add(Number(ref));
+    await expect(d.forgetCloudInitPassword(ref)).rejects.toThrow(/no_agent/);
+    noAgent.delete(Number(ref));
+    expect(vms.get(Number(ref))!.config.cipassword).toBe(windowsSpec.rootPassword);
+    execResult = { exited: 1, exitcode: 0 };
     await d.forgetCloudInitPassword(ref);
     expect(vms.get(Number(ref))!.config.cipassword).toBeUndefined();
+    const told = calls.filter((c) => c.path.endsWith("/agent/exec")).at(-1)!.form.getAll("command");
+    expect(Buffer.from(told.at(-1)!, "base64").toString("utf16le")).toContain("$only = 'plugins=cloudbaseinit.plugins.windows.extendvolumes.ExtendVolumesPlugin'");
     const del = calls.find((c) => c.method === "POST" && c.form.get("delete") === "cipassword")!;
     expect(del.path).toBe(`/nodes/pve1/qemu/${ref}/config`);
     // Again (a retried check) or for a VM that is gone: nothing to do, no error.

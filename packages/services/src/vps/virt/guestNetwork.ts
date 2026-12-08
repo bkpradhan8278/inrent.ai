@@ -294,17 +294,45 @@ try {
 /** The command that runs a script in the guest, and what it gets on its standard input. */
 export function guestCommand(os: "linux" | "windows", addresses: string[]): { command: string[]; input?: string } {
   if (os === "linux") return { command: ["/bin/sh", "-s"], input: linuxGuestScript(addresses) };
-  // Base64 of UTF-16: nothing in the script meets a command-line parser.
-  const encoded = Buffer.from(windowsGuestScript(addresses), "utf16le").toString("base64");
-  return {
-    command: [
-      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-EncodedCommand",
-      encoded,
-    ],
-  };
+  return { command: powershell(windowsGuestScript(addresses)) };
+}
+
+function powershell(script: string): string[] {
+  return [
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-EncodedCommand",
+    // Base64 of UTF-16: nothing in the script meets a command-line parser.
+    Buffer.from(script, "utf16le").toString("base64"),
+  ];
+}
+
+/**
+ * Leaves Cloudbase-Init only the job it has at every boot (growing C: into the disk). Any change to
+ * Proxmox's cloud-init settings, removing the password included, gives the server a new instance
+ * id, and the next start would run the first-boot plugins again: a random Administrator password
+ * nobody knows, and a network card without its extra addresses.
+ */
+export function windowsSetupDoneCommand(): string[] {
+  return powershell(String.raw`$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try {
+  $conf = 'C:\Program Files\Cloudbase Solutions\Cloudbase-Init\conf\cloudbase-init.conf'
+  # Removed by the customer: nothing can run again.
+  if (-not (Test-Path -LiteralPath $conf)) { exit 0 }
+  $only = 'plugins=cloudbaseinit.plugins.windows.extendvolumes.ExtendVolumesPlugin'
+  $text = [IO.File]::ReadAllText($conf)
+  $new = [regex]::Replace($text, '(?m)^plugins[ \t]*=[^\r\n]*', $only)
+  if (-not $new.Contains($only)) { throw 'Cloudbase-Init has no plugins setting.' }
+  if ($new -cne $text) { [IO.File]::WriteAllText($conf, $new) }
+  if ([IO.File]::ReadAllText($conf) -cne $new) { throw 'The Cloudbase-Init settings were not saved.' }
+  exit 0
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+}
+`);
 }

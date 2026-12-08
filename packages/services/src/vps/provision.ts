@@ -234,7 +234,7 @@ export async function sendInstallerNotice(
     organizationId: inst.organizationId,
     type: "vps.ready",
     title: `${inst.name} is booting ${o.isoName}`,
-    body: `Your server started from ${o.isoName}. Open the Screen console on the server page to run the installer; you set the password there. Billing started when it was switched on.${o.simulated ? " (Simulated server — no real machine.)" : ""}`,
+    body: `Your server started from ${o.isoName}. Open the Screen console on the server page to run the installer; you set the password there.${o.simulated ? " (Simulated server — no real machine.)" : ""}`,
     link: `/dashboard/vps/${inst.id}/console?view=screen`,
     dedupeKey: `vps-ready:${inst.id}:installer`,
     email: {
@@ -483,7 +483,7 @@ async function sendReadyNotice(
       ? confirmed
         ? `Windows finished setting up${on}. Connect with Remote Desktop as ${user}.`
         : `Windows is running${on}. Connect with Remote Desktop as ${user} once its setup has finished.`
-      : `${what}${o.reinstall ? "" : " Billing started when it was switched on."}`;
+      : what;
   await notify({
     organizationId: inst.organizationId,
     type: "vps.ready",

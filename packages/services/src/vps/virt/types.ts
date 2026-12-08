@@ -402,8 +402,9 @@ export interface VirtDriver {
   /**
    * Removes the cloud-init password from the hypervisor's VM configuration once the guest has
    * applied it. Proxmox keeps a Windows cloud-init password in plain text (Cloudbase-Init cannot
-   * use a hash); the next start writes a cloud-init drive without it. Doing nothing is fine for a
-   * VM that no longer exists.
+   * use a hash); the next start writes a cloud-init drive without it. Cloudbase-Init is first told,
+   * inside the guest, not to run its first-boot setup again; throws, and keeps the password, while
+   * the guest does not confirm that. Doing nothing is fine for a VM that no longer exists.
    */
   forgetCloudInitPassword(ref: string): Promise<void>;
 }
