@@ -9,6 +9,7 @@ import {
   setPaymentProvider,
   startCreditPurchase,
   type PaymentProvider,
+  type CheckoutInput,
   type PaymentWebhookEvent,
 } from "../../src/payments";
 import { createOrg, createUser, resetDatabase } from "../../src/testing";
@@ -18,7 +19,9 @@ class FakeProvider implements PaymentProvider {
   readonly name = "STRIPE" as const;
   readonly supportsAutoRecharge = false;
   counter = 0;
-  async createCheckout() {
+  lastInput: CheckoutInput | null = null;
+  async createCheckout(input: CheckoutInput) {
+    this.lastInput = input;
     return { kind: "redirect" as const, url: "https://pay.example/checkout", providerPaymentId: `cs_test_${++this.counter}` };
   }
   async parseWebhook(rawBody: string, headers: Headers): Promise<PaymentWebhookEvent> {
@@ -61,6 +64,20 @@ describe("payments", () => {
     await prisma.membership.create({ data: { organizationId: org.id, userId: viewer.id, role: "VIEWER" } });
     await expect(startCreditPurchase(owner.id, org.id, { amountPaise: 5_000, provider: "STRIPE" })).rejects.toThrow(/between/);
     await expect(startCreditPurchase(viewer.id, org.id, { amountPaise: 100_000, provider: "STRIPE" })).rejects.toThrow(/permission/);
+  });
+
+  it("returns from a redirect checkout to Billing or a Cloud VPS page, and nowhere else", async () => {
+    const user = await createUser();
+    const { org } = await createOrg(user.id);
+    const back = async (returnTo?: string) => {
+      await startCreditPurchase(user.id, org.id, { amountPaise: 10_000, provider: "STRIPE", returnTo });
+      return provider.lastInput!;
+    };
+    expect((await back()).successUrl).toMatch(/\/dashboard\/billing\?payment=success$/);
+    expect((await back("/dashboard/vps/new")).successUrl).toMatch(/\/dashboard\/vps\/new\?payment=success$/);
+    expect((await back(`/dashboard/vps/${org.id}`)).cancelUrl.endsWith(`/dashboard/vps/${org.id}?payment=cancelled`)).toBe(true);
+    for (const bad of ["https://evil.example", "//evil.example", "/dashboard/vps/../admin", "@evil.example/dashboard/vps/new", "/dashboard/vps/new?x=1"])
+      expect((await back(bad)).successUrl).toMatch(/\/dashboard\/billing\?payment=success$/);
   });
 
   it("cannot duplicate credits — repeated, concurrent and re-sent webhooks grant once", async () => {

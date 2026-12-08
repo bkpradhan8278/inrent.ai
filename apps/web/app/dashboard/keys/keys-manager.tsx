@@ -198,9 +198,9 @@ function KeyForm({
           aria-describedby="key-limit-hint"
         />
         <FieldHint id="key-limit-hint">
-          The spend limit and allowed models apply to AI requests only. Cloud VPS is billed hourly
-          to the workspace wallet, so a key with a spend limit cannot order servers, resize them or
-          turn on backups.
+          The spend limit and allowed models apply to AI requests only. Cloud VPS is paid monthly
+          from the workspace wallet, so a key with a spend limit cannot order servers, resize them or
+          add IP addresses or turn on backups.
         </FieldHint>
       </div>
       <div className="grid grid-cols-2 gap-4">

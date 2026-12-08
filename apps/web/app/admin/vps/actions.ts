@@ -23,6 +23,7 @@ import {
   listVpsCouponRedemptions,
   removeFreeVpsIps,
   retryVpsJob,
+  setIpv4MonthlyCents,
   setOrgVpsPolicy,
   setSuspendedDeleteDays,
   setVpsBackupPolicy,
@@ -164,6 +165,10 @@ export async function serverAction(id: string, action: "suspend" | "unsuspend" |
     if (action === "delete") await requireRecentAuth();
     return adminVpsInstanceAction(a, id, action);
   });
+}
+/** The monthly price of a public IPv4 (paise); null = extra addresses are not for sale. */
+export async function setIpv4MonthlyCentsAction(cents: number | null) {
+  return run(true, (a) => setIpv4MonthlyCents(a, cents));
 }
 /** Lowering the period can delete servers sooner, so it needs a recent re-authentication too. */
 export async function setSuspendedDeleteDaysAction(days: number) {

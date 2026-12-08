@@ -881,7 +881,8 @@ function CouponDialog({
                 aria-describedby="coupon-months-hint"
               />
               <FieldHint id="coupon-months-hint">
-                From the order, 1–36. Empty: the life of the server.
+                Paid months from the order, 1–36. Empty: the life of the server. A discount covers the server and its included
+                IPv4, never extra IPv4 addresses.
               </FieldHint>
             </div>
             <div className="grid gap-1.5">

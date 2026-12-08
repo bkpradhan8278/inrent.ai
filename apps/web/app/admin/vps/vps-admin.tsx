@@ -4,6 +4,8 @@ import { AlertTriangle, FlaskConical, Plus, RefreshCw, Server } from "lucide-rea
 import * as React from "react";
 import { toast } from "sonner";
 import {
+  deletionDelayText,
+  VPS_MIN_SUSPENDED_DELETE_DAYS,
   customSpecProblem,
   formatLifecycleDate,
   formatPlanLimits,
@@ -76,6 +78,7 @@ import {
   updateNodeAction,
   updatePlanAction,
 } from "./actions";
+import { Ipv4Price } from "./ipv4-price";
 import { IsoLibrary } from "./iso-library";
 import { CouponsSection, CustomPricingCard } from "./pricing-offers";
 
@@ -234,7 +237,10 @@ export function VpsAdmin({
                         </div>
                       ) : null}
                     </TD>
-                    <TD className="font-mono text-[12.5px]">{i.ipv4 ?? "—"}</TD>
+                    <TD className="font-mono text-[12.5px]">
+                      {i.ipv4 ?? "—"}
+                      {i.ips.length > 1 ? <span className="text-fg-subtle" title={i.ips.map((x) => x.address).join(", ")}> +{i.ips.length - 1}</span> : null}
+                    </TD>
                     <TD className="text-[12.5px] text-fg-muted">
                       {i.node}{" "}
                       {i.driverRef ? (
@@ -501,20 +507,21 @@ export function VpsAdmin({
           </Table>
         </div>
         <p className="mt-3 text-[12.5px] text-fg-subtle">
-          Released addresses rest in quarantine for 24 hours before reuse, so a new customer never
-          inherits someone else&apos;s traffic.
+          Released addresses are free again as soon as the old server can no longer use them. New
+          servers get never-used addresses first, then the one released longest ago. Quarantine holds an
+          address for 24 hours when INRENT could not check that the old server is gone.
         </p>
       </TabsContent>
 
       {/* ── Plans ── */}
       <TabsContent value="plans">
         <p className="mb-4 text-[13px] text-fg-muted">
-          Prices are in rupees and charged hourly from the customer&apos;s wallet at the hourly price
-          (or monthly ÷ 730 when no hourly price is set), never more than the monthly price in a
-          calendar month. Existing servers keep the price they were ordered at. Disk and network
+          Prices are in rupees a month, without the public IPv4: its price below is added to what
+          customers see. Customers pay each month in advance from their wallet. Existing servers keep the price they were ordered at. Disk and network
           limits are enforced by the hypervisor on servers built, reinstalled or resized after a
-          change; empty means unlimited.
+          change; empty means no limit.
         </p>
+        <Ipv4Price key={data.ipv4MonthlyCents} cents={data.ipv4MonthlyCents} canWrite={canWrite} />
         <div className="panel overflow-x-auto rounded-xl">
           <Table>
             <THead>
@@ -804,12 +811,12 @@ export function VpsAdmin({
         }
         description={
           confirm?.action === "delete"
-            ? "Destroys the customer's VM and disk. The customer is charged for hours used up to now. This cannot be undone."
+            ? "Destroys the customer's VM and disk. A server that was never built is refunded; otherwise there is no refund for the rest of the paid month. This cannot be undone."
             : confirm?.hold
               ? "The server stays off, now as a staff suspension: adding credits no longer starts it, and it is not deleted automatically. Resume it yourself when it should run again."
               : confirm?.action === "suspend"
-              ? "Powers the VM off and stops billing. The disk is kept."
-              : "Powers the VM on and restarts billing."
+              ? "Powers the VM off. The disk is kept and the paid month keeps running; no new month is charged while it is held."
+              : "Starts the VM if its month is still paid, or if the wallet covers a new one. Otherwise it stays off until the customer adds credits, and the customer is told."
         }
         confirmLabel={confirm?.action === "delete" ? "Delete server" : "Confirm"}
         phrase={confirm?.action === "delete" ? confirm.name : undefined}
@@ -822,7 +829,7 @@ export function VpsAdmin({
               const r = await serverAction(confirm.id, confirm.action);
               return r.ok ? { ok: true as const, data: true } : r;
             },
-            { success: confirm.hold ? "Held by staff" : "Queued" },
+            { success: confirm.hold ? "Held by staff" : confirm.action === "unsuspend" ? "Done. It starts now, or once the wallet covers a new month" : "Queued" },
           );
           if (ok) setConfirm(null);
         }}
@@ -832,14 +839,14 @@ export function VpsAdmin({
 }
 
 const SHORTER_WARNING =
-  "Changes apply to servers already suspended: lowering it can bring a server's deletion forward to one day after a final reminder, even if an earlier email gave a later date.";
+  "Changes apply to servers already suspended: lowering it can bring a server's deletion forward to 24 hours after a new notice, even if an earlier email gave a later date.";
 
 /** How long servers suspended for an empty wallet are kept before they are deleted. */
 function SuspendedPolicy({ days, canWrite, parked }: { days: number; canWrite: boolean; parked: number }) {
   const { pending, run } = useAction();
   const [value, setValue] = React.useState(String(days));
   const n = Number(value);
-  const valid = /^\d{1,2}$/.test(value.trim()) && (n === 0 || (n >= 3 && n <= 90));
+  const valid = /^\d{1,2}$/.test(value.trim()) && (n === 0 || (n >= VPS_MIN_SUSPENDED_DELETE_DAYS && n <= 90));
   return (
     <form
       className="panel mb-4 grid gap-2 rounded-xl p-4"
@@ -856,7 +863,7 @@ function SuspendedPolicy({ days, canWrite, parked }: { days: number; canWrite: b
         )
           return;
         void run(() => setSuspendedDeleteDaysAction(n), {
-          success: n ? `Suspended servers are deleted after ${n} days` : "Suspended servers are kept",
+          success: n ? `Suspended servers are deleted after ${deletionDelayText(n)}` : "Suspended servers are kept",
         });
       }}
     >
@@ -878,14 +885,15 @@ function SuspendedPolicy({ days, canWrite, parked }: { days: number; canWrite: b
             Save
           </Button>
         ) : null}
-        <Badge variant={days ? "amber" : "neutral"}>{days ? `On · ${days} days` : "Off"}</Badge>
+        <Badge variant={days ? "amber" : "neutral"}>{days ? `On · ${deletionDelayText(days)}` : "Off"}</Badge>
       </div>
       <FieldHint id="suspended-days-hint">
-        3 to 90 days, or 0 to keep them until staff act. Billing contacts are emailed 1, 3 and 7 days
-        into the suspension (those that fall before the deletion day) and the day before deletion; a
-        server is never deleted less than a day after that last reminder. {SHORTER_WARNING} Servers
-        suspended for a workspace suspension or by staff (Hold) are never deleted this way. The
-        customer docs state 14 days: update them if you change this.
+        {VPS_MIN_SUSPENDED_DELETE_DAYS} to 90 days, or 0 to keep them until staff act. A server is powered
+        off as soon as its paid month ends and the wallet does not cover the next one. Billing contacts
+        and staff are told then, with the exact deletion time; a server is never deleted less than 24
+        hours after that notice. {SHORTER_WARNING} Servers suspended for a workspace suspension or by
+        staff (Hold) are never deleted this way. The terms and customer docs state 24 hours: update them
+        if you change this.
       </FieldHint>
     </form>
   );
@@ -1042,11 +1050,9 @@ function PlanRow({ plan, canWrite }: { plan: Data["plans"][number]; canWrite: bo
   const toText = (paise: number | null) => (paise === null ? "" : (paise / 100).toFixed(2));
   const toPaise = (text: string) => (text.trim() === "" ? null : Math.round(Number(text) * 100));
   const [price, setPrice] = React.useState(toText(plan.priceMonthlyCents));
-  const [hourly, setHourly] = React.useState(toText(plan.priceHourlyCents));
   const cents = toPaise(price);
-  const hourlyCents = toPaise(hourly);
-  const valid = (cents === null || Number.isFinite(cents)) && (hourlyCents === null || Number.isFinite(hourlyCents));
-  const dirty = valid && (cents !== plan.priceMonthlyCents || hourlyCents !== plan.priceHourlyCents);
+  const valid = cents === null || Number.isFinite(cents);
+  const dirty = valid && cents !== plan.priceMonthlyCents;
   const [limitsOpen, setLimitsOpen] = React.useState(false);
   return (
     <TR>
@@ -1071,23 +1077,13 @@ function PlanRow({ plan, canWrite }: { plan: Data["plans"][number]; canWrite: bo
             disabled={!canWrite}
             aria-label={`${plan.name} monthly price in rupees`}
           />
-          <span className="text-[12px] text-fg-subtle">/mo · ₹</span>
-          <Input
-            value={hourly}
-            onChange={(e) => setHourly(e.target.value)}
-            placeholder="÷ 730"
-            inputMode="decimal"
-            className="h-8 w-20"
-            disabled={!canWrite}
-            aria-label={`${plan.name} hourly price in rupees`}
-          />
-          <span className="text-[12px] text-fg-subtle">/h</span>
+          <span className="text-[12px] text-fg-subtle">/mo</span>
           {canWrite && dirty ? (
             <Button
               size="sm"
               disabled={pending}
               onClick={() =>
-                run(() => updatePlanAction(plan.id, { priceMonthlyCents: cents, priceHourlyCents: hourlyCents }), {
+                run(() => updatePlanAction(plan.id, { priceMonthlyCents: cents }), {
                   success: "Price saved",
                 })
               }

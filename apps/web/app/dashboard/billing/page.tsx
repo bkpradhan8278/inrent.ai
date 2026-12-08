@@ -40,7 +40,7 @@ interface ActivityRow {
 /**
  * The wallet ledger for the last 90 days, labelled by product. AI API usage is written per request,
  * so it is rolled up into one row per UTC day (per-request detail lives in Logs); Cloud VPS charges
- * (a few hours each) and wallet entries are listed one by one.
+ * (a month each) and wallet entries are listed one by one.
  */
 function walletActivity(organizationId: string, filter: ActivityFilter, limit: number): Promise<ActivityRow[]> {
   return prisma.$queryRaw<ActivityRow[]>(walletActivitySql(organizationId, filter, new Date(Date.now() - ACTIVITY_DAYS * 86_400_000), limit + 1));
@@ -104,7 +104,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
     <>
       <PageHeader
         title="Billing"
-        description="One prepaid wallet in Indian rupees for every INRENT product. AI API usage is charged per request at the listed model price; Cloud VPS servers are charged by the hour, never more than their monthly price."
+        description="One prepaid wallet in Indian rupees for every INRENT product. AI API usage is charged per request at the listed model price; Cloud VPS servers are paid a month in advance."
         actions={<ExportMenu kinds={[{ kind: "billing", label: "Credit ledger" }, { kind: "invoices", label: "Invoices" }]} />}
       />
 
@@ -195,8 +195,8 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
             amount={formatMoney(vpsNano)}
             detail={
               vps.servers
-                ? `${vps.servers} ${vps.servers === 1 ? "server" : "servers"} · run-rate ${formatCents(vps.monthlyRunRateCents)}/mo · charged hourly`
-                : "No servers · charged hourly, capped at the monthly price"
+                ? `${vps.servers} ${vps.servers === 1 ? "server" : "servers"} · run-rate ${formatCents(vps.monthlyRunRateCents)}/mo · paid monthly`
+                : "No servers · paid monthly in advance"
             }
             href="/dashboard/vps"
             cta={vps.servers ? "Manage servers" : "Open Cloud VPS"}
@@ -240,7 +240,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
               <TBody>
                 {rows.map((r) => {
                   const product = (r.product in PRODUCT_LABEL ? r.product : null) as LedgerProduct | null;
-                  // Cloud VPS charges read "Cloud VPS · <server> · <hours>"; the product badge already says which product.
+                  // Cloud VPS charges read "Cloud VPS · <server> · <period>"; the product badge already says which product.
                   const text = product === "vps" ? r.description?.replace(/^Cloud VPS · /, "") : r.description;
                   const description = r.id.startsWith("ai-") ? (
                     <>

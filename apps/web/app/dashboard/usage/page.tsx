@@ -248,7 +248,7 @@ async function VpsMonitoring({ organizationId, canCreate }: { organizationId: st
         <EmptyState
           icon={Server}
           title="No Cloud VPS servers"
-          description="Linux servers with root access, paid by the hour from the same wallet as your AI usage. Once you have one, its status, spend and health show up here."
+          description="Linux servers with root access, paid monthly from the same wallet as your AI usage. Once you have one, its status, spend and health show up here."
           action={
             canCreate ? (
               <Button asChild>

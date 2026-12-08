@@ -141,7 +141,7 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
             href={serverCount ? "/dashboard/vps" : "/dashboard/vps/new"}
             icon={Server}
             name="Cloud VPS"
-            body="Linux servers with root access and a public IPv4, billed by the hour."
+            body="Linux servers with root access and a public IPv4, paid monthly."
             status={<Badge variant="success">Live</Badge>}
             meta={`${formatNumber(serverCount)} ${serverCount === 1 ? "server" : "servers"} · same wallet and team`}
             cta={serverCount ? "Open servers" : "Create a server"}
