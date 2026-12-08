@@ -33,7 +33,7 @@ const VPS_POINTS = [
   "Daily backups, the last seven kept",
   "Resize CPU, memory and disk",
   "Your SSH keys added at first boot",
-  "Hourly billing from your wallet, capped at the monthly price",
+  "One monthly price, public IPv4 included",
 ];
 
 export default async function HomePage() {
@@ -296,7 +296,7 @@ export default async function HomePage() {
               Servers, <span className="text-gradient">next to your AI.</span>
             </h2>
             <p className="relative max-w-xl text-[15px] leading-relaxed text-fg-muted">
-              KVM Linux servers with root access and a public IPv4 address, in the same console, team and wallet as the AI API. Billed by the hour, never more than the monthly price.
+              KVM Linux servers with root access and a public IPv4 address, in the same console, team and wallet as the AI API. Paid a month in advance, one price with the address included.
             </p>
             <ul className="relative grid gap-x-6 gap-y-2.5 text-[14px] text-fg-muted sm:grid-cols-2">
               {VPS_POINTS.map((t) => (

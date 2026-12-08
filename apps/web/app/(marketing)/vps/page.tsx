@@ -1,10 +1,10 @@
-import { VPS_TRAFFIC_INCLUDED_GB, VPS_TRAFFIC_SLOW_MBPS, VPS_TRAFFIC_WARN_PCT } from "@inrent/core";
+import { deletionDelayText, VPS_RENEWAL_REMINDER_DAYS, VPS_TRAFFIC_INCLUDED_GB, VPS_TRAFFIC_SLOW_MBPS, VPS_TRAFFIC_WARN_PCT } from "@inrent/core";
 import { Activity, ArrowRight, Camera, DatabaseBackup, Gift, Globe, Maximize2, Power, Shield, SlidersHorizontal, SquareTerminal, Terminal, Wallet } from "lucide-react";
 import type { Metadata } from "next";
 import { BACKUP_SURCHARGE_PCT, BACKUPS_KEPT, MAX_FIREWALL_RULES } from "@inrent/services/vps";
 import Link from "@/components/ui/link";
 import { PageHero } from "@/components/marketing/page-hero";
-import { safeVpsCatalog, safeVpsOffers, type PublicVpsCatalog } from "@/components/marketing/vps-catalog";
+import { safeSuspendedDeleteDays, safeVpsCatalog, safeVpsOffers, type PublicVpsCatalog } from "@/components/marketing/vps-catalog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SectionHeading } from "@/components/ui/misc";
@@ -16,12 +16,12 @@ export const revalidate = 300;
 export const metadata: Metadata = {
   title: "Cloud VPS — Linux servers on your INRENT wallet",
   description:
-    "KVM Linux servers with root access, a public IPv4 address, cloud firewall, snapshots, daily backups, resizing and a browser console — billed by the hour from the same wallet as the INRENT AI API.",
+    "KVM Linux servers with root access, a public IPv4 address, cloud firewall, snapshots, daily backups, resizing and a browser console — paid monthly from the same wallet as the INRENT AI API.",
   alternates: { canonical: "/vps" },
 };
 
 const FACTS = [
-  { n: "Hourly", label: "billing", body: "Each size has an hourly price, shown below. A calendar month never costs more than the monthly price. Delete a server and billing stops." },
+  { n: "Monthly", label: "price", body: "One price a month for each size, with a public IPv4 address included. Paid in advance from your wallet, and renewed every month until you delete the server." },
   { n: "1", label: "wallet", body: "Paid from the same prepaid credits as your AI usage. Every charge appears in your wallet's transactions." },
   { n: "Root", label: "access", body: "A real KVM machine with its own kernel. Log in with your SSH key, or open the console in your browser." },
 ];
@@ -35,7 +35,7 @@ const FEATURES = [
   { icon: Maximize2, title: "Resize", body: "Move to another size while the server is off. CPU and memory change; the disk only grows." },
   { icon: Power, title: "Power & reinstall", body: "Power on, shut down, restart or force off. Reinstall any image to start fresh with a new password." },
   { icon: Activity, title: "Usage charts", body: "CPU, memory and network for every server, next to its activity history. Disk usage too, on images that run the QEMU guest agent." },
-  { icon: Globe, title: "Public IPv4", body: "Every server gets its own public IPv4 address." },
+  { icon: Globe, title: "Public IPv4", body: "Every server comes with its own public IPv4 address, included in the price." },
   { icon: Wallet, title: "One account", body: "The same login, team, roles and wallet as the AI API. No second signup, no second bill." },
 ];
 
@@ -45,7 +45,7 @@ function imageList(catalog: PublicVpsCatalog | null): string {
 }
 
 export default async function VpsMarketingPage() {
-  const [catalog, allOffers] = await Promise.all([safeVpsCatalog(), safeVpsOffers()]);
+  const [catalog, allOffers, deleteDays] = await Promise.all([safeVpsCatalog(), safeVpsOffers(), safeSuspendedDeleteDays()]);
   // Offers are shown only while servers can actually be ordered.
   const offers = catalog?.orderable ? allOffers : [];
   const custom = catalog?.orderable ? (catalog.custom ?? null) : null;
@@ -60,13 +60,21 @@ export default async function VpsMarketingPage() {
     .map((g) => ({ ...g, plans: plans.filter((p) => p.category === g.key) }))
     .filter((g) => g.plans.length);
 
+  // Staff set the price of an extra address; without one they are not on sale.
+  const ipv4 = catalog?.ipv4;
+  const extraIpText =
+    ipv4 && ipv4.monthlyCents !== null
+      ? `Add up to ${ipv4.maxPerServer - 1} extra addresses for ${formatCents(ipv4.monthlyCents)} a month each, when you order or later, as long as the location has free ones.`
+      : null;
+
   const included: Array<[string, string]> = [
     ["Virtualisation", "KVM on INRENT-operated hardware. Your own kernel, your own root, your own firewall rules."],
     ["Images", `${imageList(catalog)} Your SSH keys are added at first boot.`],
-    ["Network", "One public IPv4 address per server. Inbound traffic is filtered by the server's firewall. Outbound is open except port 25 (SMTP), which is blocked to stop spam and opened on request through support."],
+    ["Network", `One public IPv4 address is included with every server. ${extraIpText ? `${extraIpText} ` : ""}Inbound traffic is filtered by the server's firewall. Outbound is open except port 25 (SMTP), which is blocked to stop spam and opened on request through support.`],
     ["Transfer", `${formatTransfer(VPS_TRAFFIC_INCLUDED_GB)} transfer/month with every size, inbound and outbound together, at up to 200 Mbit/s. We email you at ${VPS_TRAFFIC_WARN_PCT}%. Past the allowance the server slows down to ${VPS_TRAFFIC_SLOW_MBPS} Mbit/s until the next month: no extra charge, and it stays online.`],
-    ["Billing", `Hourly from your wallet, capped at the monthly price. Billing starts when the server first runs; a powered-off server is still billed because its disk and address stay reserved.`],
-    ["Low balance", "Creating a server needs one day of its price in your wallet. If the wallet runs well below zero, servers are powered off with their disks kept, and come back when you add credits."],
+    ["Billing", "Paid a month in advance from your wallet. The first month is taken when you order, and the server renews every month until you delete it, also while it is powered off, because its disk and address stay reserved."],
+    ["Refunds", "If we could not build your server, everything you paid for it goes back to your wallet. Once a server has been created there is no refund, also not for the rest of the month when you delete it."],
+    ["Unpaid renewal", `We remind you every day from ${VPS_RENEWAL_REMINDER_DAYS} days before a renewal your wallet does not cover. If it is still short when the paid month ends, the server is powered off${deleteDays ? ` and deleted ${deletionDelayText(deleteDays)} later with its disk, snapshots and backups` : ""}. Add enough credits ${deleteDays ? "before then" : "at any time"} and it starts again by itself, usually within ten minutes.`],
     ["Management", "Create, power, reinstall, resize and delete from the INRENT console. Every action is in your organization's audit log."],
   ];
 
@@ -79,7 +87,7 @@ export default async function VpsMarketingPage() {
             Linux servers, <span className="text-gradient">next to your AI.</span>
           </>
         }
-        description="KVM virtual servers with root access and a public IPv4 address, created and managed in the same console and paid from the same wallet as the INRENT AI API. Billed by the hour, never more than the monthly price."
+        description="KVM virtual servers with root access and a public IPv4 address, created and managed in the same console and paid from the same wallet as the INRENT AI API. One monthly price, with the address included."
       >
         <div className="flex flex-wrap items-center gap-3">
           <Button asChild size="lg">
@@ -201,7 +209,7 @@ export default async function VpsMarketingPage() {
               </div>
             ) : null}
             <p className="max-w-3xl text-xs leading-relaxed text-fg-subtle">
-              Prices in Indian rupees, charged by the hour from your INRENT wallet and never more than the monthly price in a calendar month. Daily backups add {BACKUP_SURCHARGE_PCT}% while they are on. Creating a server needs one day of its price in your wallet. {offers.length ? "Offers and coupons take money off the server price, never a separate Windows licence charge; one discount per server, and when it ends the server is billed at its list price. " : ""}{orderable ? "Which sizes can be created depends on capacity in each region, shown in the console when you order." : "Ordering opens as capacity comes online; until then these sizes cannot be created."}
+              Prices in Indian rupees per month, with one public IPv4 address included, paid in advance from your INRENT wallet. {extraIpText ? `${extraIpText} ` : ""}Daily backups add {BACKUP_SURCHARGE_PCT}% while they are on. There is no refund for the rest of a month when you delete a server. {offers.length ? "Offers and coupons take money off the server price with its included address, never off extra addresses or a separate Windows licence charge; one discount per server, and when it ends the server renews at its list price. " : ""}{orderable ? "Which sizes can be created depends on capacity in each region, shown in the console when you order." : "Ordering opens as capacity comes online; until then these sizes cannot be created."}
             </p>
           </div>
         ) : (
@@ -227,7 +235,7 @@ export default async function VpsMarketingPage() {
       </section>
 
       <section className="container-page grid gap-12 py-20 lg:grid-cols-[0.8fr_1.2fr]">
-        <SectionHeading eyebrow="The details" title="How Cloud VPS works." description="What you get, how it is billed and what happens when your balance runs low." />
+        <SectionHeading eyebrow="The details" title="How Cloud VPS works." description="What you get, how it is paid and what happens when a renewal is not." />
         <dl className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface">
           {included.map(([k, v]) => (
             <div key={k} className="grid gap-1 px-5 py-4 sm:grid-cols-[150px_1fr] sm:gap-6">

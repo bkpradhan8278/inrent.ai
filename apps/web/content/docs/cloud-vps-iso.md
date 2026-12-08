@@ -27,7 +27,7 @@ When INRENT has turned it on, you can also add an ISO from your own `https://` l
 - The server gets an **empty disk** of the size you chose and starts the ISO's installer.
 - INRENT sets **no password** and adds **no SSH keys**: you create your login in the installer. There is nothing to reset later from the console.
 - INRENT networks have **no DHCP**. The dialog after you create the server, and the server page, show the address (with its prefix length), the gateway and the name servers to enter in the installer.
-- The server runs and is billed like any other server from the moment it starts.
+- The server is paid like any other: a month in advance, from the order.
 
 Open **Screen console** from the dialog or the server page and run the installer. The server starts its disk first and only falls back to the ISO while the disk has nothing to boot, so once the installation is finished it starts your new system. When you are done, choose **Eject ISO and boot from disk** on the server page to take the ISO out of the drive.
 

@@ -66,7 +66,7 @@ Cloud VPS requests **act as the person who created the key**. Every request chec
 
 ### Billing and limits
 
-Cloud VPS charges are billed hourly to the workspace wallet, the same wallet as AI requests. A key's spend limit, its model allowlist and its project's budget apply only to AI requests and cannot cap server charges. So that a spend limit is never mistaken for a cap on servers, a key **with a spend limit cannot add Cloud VPS charges**: ordering a server, resizing one and turning backups on are refused with `403 key_spend_limit_not_supported`. Everything else still works with that key, including reading, power actions, reinstall, firewall, snapshots, turning backups off and deleting servers. To order servers through the API, use a key without a spend limit, and keep it as safe as a payment card.
+Cloud VPS servers are paid a month in advance from the workspace wallet, the same wallet as AI requests. A key's spend limit, its model allowlist and its project's budget apply only to AI requests and cannot cap server charges. So that a spend limit is never mistaken for a cap on servers, a key **with a spend limit cannot add Cloud VPS charges**: ordering a server, resizing one and turning backups on are refused with `403 key_spend_limit_not_supported`. Everything else still works with that key, including reading, power actions, reinstall, firewall, snapshots, turning backups off and deleting servers. To order servers through the API, use a key without a spend limit, and keep it as safe as a payment card.
 
 Rotating a key makes you its creator. Changes made through the API are recorded in the audit log as made by the key's creator.
 

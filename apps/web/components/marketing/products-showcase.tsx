@@ -32,7 +32,7 @@ const PRODUCTS: Product[] = [
     live: true,
     title: "Linux servers with root",
     body: "KVM servers with a public IPv4, firewall, snapshots, backups and a browser console — next to your AI workloads.",
-    points: ["Ubuntu and Debian, ready in minutes", "Hourly billing, capped at the monthly price", "Resize, snapshots and daily backups"],
+    points: ["Ubuntu and Debian, ready in minutes", "One monthly price, public IPv4 included", "Resize, snapshots and daily backups"],
     cta: "Explore Cloud VPS",
   },
   {

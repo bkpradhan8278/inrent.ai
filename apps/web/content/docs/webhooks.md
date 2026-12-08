@@ -20,9 +20,9 @@ description: Receive signed events for requests, credits, payments, provider hea
 | Event | When |
 | --- | --- |
 | `server.created` | A server was ordered and is being built |
-| `server.ready` | A server (new or reinstalled) finished its first-boot setup and can be logged in to. Billing started when it began running, a little earlier. If INRENT cannot confirm the setup, it is sent anyway when it stops waiting: at once for an image it cannot check, after 5 minutes if the server's guest agent does not answer, and otherwise after 15 minutes (25 on Windows). The server's `provisioning.setup_result` says which. It is not sent if the server was switched off before its setup finished, or if the server was built while the workspace was suspended (it is left off) |
+| `server.ready` | A server (new or reinstalled) finished its first-boot setup and can be logged in to. If INRENT cannot confirm the setup, it is sent anyway when it stops waiting: at once for an image it cannot check, after 5 minutes if the server's guest agent does not answer, and otherwise after 15 minutes (25 on Windows). The server's `provisioning.setup_result` says which. It is not sent if the server was switched off before its setup finished, or if the server was built while the workspace was suspended (it is left off) |
 | `server.failed` | A server could not be built, rebuilt, resumed or deleted, and is in the error state |
-| `server.suspended` | A server was powered off by a suspension: empty wallet, suspended workspace or INRENT staff |
+| `server.suspended` | A server was powered off by a suspension: unpaid renewal, suspended workspace or INRENT staff |
 | `server.resumed` | A suspended server was started again |
 | `server.deleted` | A server was deleted with its disk, snapshots and backups |
 | `server.resized` | A server moved to another plan |
@@ -79,9 +79,9 @@ Extra fields by event:
 
 | Event | Field | Meaning |
 | --- | --- | --- |
-| `server.suspended` | `reason` | `billing` (the wallet ran out), `org` (the workspace is suspended) or `admin` (INRENT staff) |
-| `server.suspended` | `scheduled_deletion_at` | When a server suspended for an empty wallet is deleted unless the wallet covers it again; `null` otherwise. See [Cloud VPS billing](/docs/cloud-vps#billing) |
-| `server.deleted` | `reason` | `requested` (deleted by your team or API key), `staff`, or `suspended_expired` (left suspended for an empty wallet until its deletion date) |
+| `server.suspended` | `reason` | `billing` (the wallet did not cover the renewal), `org` (the workspace is suspended) or `admin` (INRENT staff) |
+| `server.suspended` | `scheduled_deletion_at` | When a server suspended for an unpaid renewal is deleted, normally 24 hours after the suspension, unless the wallet covers a new month before; `null` otherwise. See [Cloud VPS billing](/docs/cloud-vps#billing) |
+| `server.deleted` | `reason` | `requested` (deleted by your team or API key), `staff`, or `suspended_expired` (its renewal was still unpaid at its deletion time) |
 | `server.failed` | `operation` | `provision`, `reinstall`, `resume` or `delete` |
 | `server.resized` | `previous` | The size before the resize: `plan` (`null` for a custom size), `custom`, `vcpu`, `memory_mb`, `disk_gb` |
 | `backup.*` | `backup` | `id`, `name`, `automatic`, `size_gb`, `created_at` |
@@ -89,7 +89,7 @@ Extra fields by event:
 
 `plan` is the plan's slug, or `null` for a custom-size server (you chose its vCPU, memory and SSD); `custom` is then `true`.
 
-`server.deleted` still carries the IPv4 address the server had; the address is released for reuse after a quarantine period. The schemas are also in the OpenAPI document at `/openapi.json` (under `webhooks`).
+`server.deleted` still carries the IPv4 address the server had; the address is released and can be given to another customer at once. The schemas are also in the OpenAPI document at `/openapi.json` (under `webhooks`).
 
 ### Catalog-wide `model.updated`
 

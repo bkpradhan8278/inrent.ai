@@ -14,7 +14,7 @@ export default function AboutPage() {
         <div className="space-y-4 text-[15px] leading-relaxed text-fg-muted">
           <p>The AI model landscape changes every month. Teams want the best model for each job, but every provider means another contract, another SDK, another bill and another dashboard.</p>
           <p>INRENT puts one well-engineered layer in between: a single OpenAI-compatible API, with routing and fallback, exact usage billing, spend controls and request-level observability. We are careful about the details that matter in production — idempotent billing, encrypted secrets, least-privilege access and honest status.</p>
-          <p>Cloud VPS is the first piece of compute we run ourselves: KVM Linux servers on INRENT-operated hardware, managed from the same console and paid from the same wallet as the API, billed by the hour.</p>
+          <p>Cloud VPS is the first piece of compute we run ourselves: KVM Linux servers on INRENT-operated hardware, managed from the same console and paid a month in advance from the same wallet as the API.</p>
           <p>We intend to own more of the stack over time: self-hosted open-weight inference, then GPU Cloud and marketplaces for compute and models. We will only describe those as available when they are.</p>
           <div className="flex gap-3 pt-2">
             <Button asChild>

@@ -9,6 +9,9 @@ INRENT uses prepaid credits in Indian rupees. Buy credits in **Dashboard → Bil
 
 One wallet pays for everything: AI API requests and Cloud VPS servers.
 
+> [!WARNING]
+> Servers are paid a month in advance. Keep enough credits for the next renewal: AI requests spend the same wallet, and a server whose renewal is not covered is powered off when its paid month ends and deleted 24 hours later. See [Cloud VPS billing](/docs/cloud-vps#billing).
+
 ## How a request is charged
 
 ```text
@@ -41,7 +44,7 @@ Auto-recharge is **off by default**. If you enable it with a threshold and an am
 
 ## Low-balance alerts
 
-When your balance falls below your threshold (default ₹100), INRENT creates a dashboard notification and sends a `credit.low` webhook if you subscribe to it.
+When your balance falls below your threshold (default ₹100), INRENT creates a dashboard notification and sends a `credit.low` webhook if you subscribe to it. Cloud VPS renewals have their own [daily reminders](/docs/cloud-vps#when-a-renewal-is-not-paid).
 
 ## Transactions and exports
 

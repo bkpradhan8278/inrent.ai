@@ -1,6 +1,6 @@
 ---
 title: Cloud VPS
-description: Create and run KVM Linux servers with root access, paid by the hour from your INRENT wallet.
+description: Create and run KVM Linux servers with root access, paid monthly from your INRENT wallet.
 ---
 
 Cloud VPS servers are KVM virtual machines on hardware operated by INRENT. They live in the same workspace and are paid from the same prepaid wallet as the AI API. Everything on this page is done in the console under **Cloud VPS**, and the same operations are available through the [API](/docs/api#cloud-vps).
@@ -14,11 +14,12 @@ Cloud VPS servers are KVM virtual machines on hardware operated by INRENT. They 
 
 - **Region.** Where the server runs. A region that is full is shown but cannot be picked.
 - **Image.** The operating system to install. Workspaces that have made a payment can also choose **Install from ISO** to install their own operating system on an empty disk: see [Boot from ISO and rescue mode](/docs/cloud-vps-iso).
-- **Size.** vCPUs, memory and disk, with the hourly and monthly price. When custom sizes are on sale, **Custom size** lets you choose the vCPUs, memory and SSD yourself (shared CPU; Windows, where offered, starts at 2 vCPU and 2 GB); the price updates as you choose.
+- **Size.** vCPUs, memory and disk, with the monthly price. The price includes one public IPv4 address. When custom sizes are on sale, **Custom size** lets you choose the vCPUs, memory and SSD yourself (shared CPU; Windows, where offered, starts at 2 vCPU and 2 GB); the price updates as you choose.
+- **Public IPv4 addresses.** One is included. You can add up to 9 extra ones while they are on sale and the region has free ones: see [IP addresses](#ip-addresses).
 - **Authentication.** SSH keys from your workspace (recommended). A root password is always generated as well.
 - **Hostname.** Letters a–z, digits and hyphens.
 
-Your wallet needs at least one day of the server's list price to order it, even when a discount applies.
+The whole first month (the server and any extra IP addresses) is taken from your wallet when you order. The summary shows what is due now, the next renewal and, if your wallet is short, how much to add. Even with a large discount, the wallet must hold at least one day of the list price.
 
 ### Windows Server
 
@@ -28,10 +29,10 @@ Windows is available only where INRENT offers a SPLA-licensed image. Any separat
 
 - **Offers** apply by themselves. The order page lists the ones open now, and the summary shows the one that applies to your order.
 - **Coupon codes**: choose **Have a coupon code?** in the summary and apply the code. A code replaces any offer. If a code cannot be used (unknown, expired, used up, already used by your workspace or by you, for new customers only, or not valid for that size), the summary says why. After many different codes that do not work, coupon codes are refused for a few minutes.
-- One discount per server. It takes money off the server price, never off a separate Windows licence charge. If the licence is included in the plan price, discounts apply to that price as usual.
-- The summary shows the list price, the discount, the price you pay and when the discount ends. A discount lasts the number of months shown, or for the life of the server. After it ends, the server is billed at its list price. The server page's **Cost** panel shows the discount and its end date. A resize keeps the discount, unless it is not valid for the new size; the resize panel then says so.
+- One discount per server. It takes money off the server price, including the included IP address, never off extra IP addresses or a separate Windows licence charge. If the licence is included in the plan price, discounts apply to that price as usual.
+- The summary shows the list price, the discount, the price you pay and when the discount ends. A discount covers the number of paid months shown, starting with the first, or the life of the server. After that the server renews at its list price. The server page's **Cost** panel shows the discount and its end date. A resize keeps the discount, unless it is not valid for the new size; the resize panel then says so.
 
-The server page shows the build step by step, with the time so far and an estimate: **Queued**, **Preparing disk** (the image is copied onto the server's disk), **Configuring** (size, network, login and firewall), **Starting**, **First-boot setup** (cloud-init sets the network, hostname, root password and SSH keys inside the server) and **Ready**. Billing starts when the server starts running, at first-boot setup. Log in once it shows Ready: a password reset is refused until then, because the first-boot setup would overwrite it. If a build fails, the page shows the step it stopped at. A reinstall shows the same steps.
+The server page shows the build step by step, with the time so far and an estimate: **Queued**, **Preparing disk** (the image is copied onto the server's disk), **Configuring** (size, network, login and firewall), **Starting**, **First-boot setup** (cloud-init sets the network, hostname, root password and SSH keys inside the server) and **Ready**. Log in once it shows Ready: a password reset is refused until then, because the first-boot setup would overwrite it. If a build fails, the page shows the step it stopped at. When a new server cannot be built, everything you paid for it goes back to your wallet automatically. A reinstall shows the same steps.
 
 ### Server limits
 
@@ -50,12 +51,37 @@ ssh root@<server-ip>
 
 Adding a key later does not change existing servers; add it to `~/.ssh/authorized_keys` on the server, or reinstall.
 
+## IP addresses
+
+Every server comes with one public IPv4 address, its **primary** address. A server can have up to 10 addresses in all.
+
+- **Add.** Choose extra addresses when you order, or add them later on the server's page while it is running or shut down. The price for each is shown before you buy. The full first month is taken from your wallet at once, and no discount applies.
+- **Renewal.** Extra addresses renew together with the server, so there is one renewal date. The first renewal of an address you bought during a month charges only the days that are not paid yet.
+- **Setup.** On INRENT's Linux and Windows images the addresses are set up inside the server by themselves, without a restart. If the server is off, this happens after its next start. The primary address stays the one the server uses for outgoing connections.
+- **Remove.** You can remove an extra address while the server is running or shut down. There is no refund for the rest of its month, and the address can be given to another customer at once. The primary address cannot be removed.
+
+A reinstall keeps all addresses. Firewall rules apply to every address of the server.
+
+### Set up an extra address by hand
+
+INRENT sets addresses up through the QEMU guest agent. On a server you installed from your own ISO, or where the agent is not running, the server's page says that the address has to be added by hand. Add it with prefix length **/32** to the network card that has the primary address, and leave the gateway as it is. On Linux, with the card's name from `ip route show default`:
+
+```bash
+ip addr add 203.0.113.20/32 dev eth0
+```
+
+This lasts until the next restart. To keep it, add the address to your system's network configuration. On Windows, in PowerShell as Administrator:
+
+```powershell
+New-NetIPAddress -InterfaceAlias "Ethernet" -IPAddress 203.0.113.20 -PrefixLength 32 -SkipAsSource $true
+```
+
 ## Power, reinstall and delete
 
 From the server page you can **start**, **shut down**, **restart** and **force off** a server.
 
-- **Reinstall** wipes the disk and installs a fresh image, with a new root password and the SSH keys you pick. The IP address stays the same.
-- **Delete** removes the server with its disk, snapshots and backups. This cannot be undone. Its IP address is not reused for another customer straight away.
+- **Reinstall** wipes the disk and installs a fresh image, with a new root password and the SSH keys you pick. The IP addresses stay the same.
+- **Delete** removes the server with its disk, snapshots and backups. This cannot be undone, and there is no refund for the rest of the paid month. Its IP addresses are released and can be given to another customer at once, so update DNS records that point to them.
 - **Rename** changes the name shown in the console.
 
 ## Browser console
@@ -90,7 +116,7 @@ The **Backups & snapshots** tab has two kinds of copies:
 | Taken | When you click **Take snapshot** | Daily, once turned on; you can also take one now |
 | Kept | Up to the number shown on the tab (set by INRENT) | The newest 7 |
 | Stored | On the same machine as the server | On separate backup storage |
-| Price | Free | A surcharge on the server price, shown before you turn them on |
+| Price | Free | A surcharge on the server price, shown before you turn them on. Turning them on charges the rest of the paid month; turning them off refunds nothing and ends the surcharge at the next renewal |
 | After you turn backups off | — | Automatic backups are deleted 7 days later, unless you turn backups back on. Manual backups are kept until you delete them |
 
 Restoring a snapshot rolls the disk back and restarts the server. Restoring a backup powers the server off and replaces its disk. In both cases everything written since the copy is lost.
@@ -100,19 +126,33 @@ Restoring a snapshot rolls the disk back and restarts the server. Restoring a ba
 
 ## Resize
 
-The **Resize** tab moves a server to another size of the same CPU type, or to a custom size when they are on sale (shared CPU). Shut the server down first. A running discount carries over to the new price until it ends. CPU and memory change; the disk grows and can never shrink. The new price applies once the resize has finished, usually within a minute. If the resize fails, the server keeps its previous size and price and the server page says why.
+The **Resize** tab moves a server to another size of the same CPU type, or to a custom size when they are on sale (shared CPU). Shut the server down first. A running discount carries over to the new price until it ends. CPU and memory change; the disk grows and can never shrink. A resize usually takes about a minute.
+
+- **To a higher price:** the difference for the rest of the paid month is taken from your wallet when you confirm. The tab shows the amount first.
+- **To a lower price:** nothing is refunded; the lower price applies from the next renewal.
+- If the resize fails, the server keeps its previous size and price, what you paid for the resize goes back to your wallet, and the server page says why.
 
 ## Billing
 
-- A server is billed by the hour from your wallet at its plan's hourly price (shown with each size). In a calendar month (UTC) it is never charged more than its monthly price.
-- Billing starts when the server first runs. A server that fails to provision costs nothing.
-- Running, shut-down and reinstalling servers are billed, because their resources stay reserved. Delete a server to stop paying for it; the last started hour is charged.
-- Backups add their surcharge to the server price.
-- Cloud VPS charges appear next to AI usage on the **Billing** page.
+- Servers are paid **a month in advance** from your wallet. The monthly price includes one public IPv4 address.
+- The first month starts when you order. The server then renews every month on the same date (or the last day of a shorter month). The server page shows until when it is paid and what the next renewal costs.
+- A renewal is the server price, plus extra IP addresses and the backups surcharge if you have them. It is taken as a whole or not at all.
+- Servers that are shut down renew too, because their resources stay reserved. Delete a server to stop paying for it.
+- **Refunds.** If INRENT could not build your server, or you delete it before it was built, everything you paid for it goes back to your wallet. Once a server has been created there is no refund, also not for the rest of the month when you delete it.
+- Cloud VPS charges appear next to AI usage on the **Billing** page. Both use the same wallet, so AI requests can spend credits you need for a renewal. See [Billing & credits](/docs/billing).
 
-If your balance falls below zero by more than about one day of server charges, your servers are suspended: they are powered off and their disks are kept. Add credits and they start again automatically, usually within ten minutes. See [Billing & credits](/docs/billing).
+### When a renewal is not paid
 
-A server that stays suspended for an empty wallet is deleted after 14 days, with its disk, snapshots and backups, and its IP address is released. Before that, the workspace's owners, admins and billing members get email reminders 1, 3 and 7 days into the suspension and the day before deletion, and the server page shows the date. A server is never deleted less than a day after the last reminder. Add credits at any time before then to keep it. Servers suspended for any other reason are not deleted this way.
+1. **From 7 days before.** If your wallet does not cover a renewal, the workspace's owners, admins and billing members get an email every day with the amount, the date and how much to add.
+2. **When the paid month ends.** If the wallet still does not cover the whole renewal, the server is powered off. There is no grace period. You get a notice with the amount to add and the exact time the server will be deleted.
+3. **24 hours later.** The server is deleted with its disk, snapshots and backups, and its IP addresses are released.
+
+Add enough credits before the deletion and the server starts again automatically, usually within ten minutes. A new month is charged and starts then.
+
+> [!WARNING]
+> A deleted server cannot be brought back, not even by INRENT support. Keep your own copies of important data outside the server.
+
+Servers suspended for any other reason are not deleted this way.
 
 ## Your responsibilities
 

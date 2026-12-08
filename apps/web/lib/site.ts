@@ -23,7 +23,7 @@ export const mainNav: Array<NavLink | { label: string; items: NavLink[] }> = [
       { label: "AI API", href: "/solutions/unified-ai-api", description: "One OpenAI-compatible API for every model." },
       { label: "Models", href: "/models", description: "Browse the catalog, prices and providers." },
       { label: "Playground", href: "/playground", description: "Try any model in your browser." },
-      { label: "Cloud VPS", href: "/vps", description: "KVM Linux servers with root access, billed hourly." },
+      { label: "Cloud VPS", href: "/vps", description: "KVM Linux servers with root access, paid monthly." },
       { label: "GPU Cloud", href: "/gpu", description: "GPUs for training and inference. Waitlist open.", badge: "Soon" },
       { label: "MCP & agents", href: "/mcp", description: "Connect models to tools, with approvals.", brand: "mcp" },
     ],

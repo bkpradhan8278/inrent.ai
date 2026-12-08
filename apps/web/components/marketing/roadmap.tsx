@@ -2,7 +2,7 @@ import { cn } from "@/lib/utils";
 
 export const PHASES = [
   { n: 1, title: "Unified AI API", body: "OpenAI-compatible API, keys, credits, usage, logs and the developer platform.", state: "live" },
-  { n: 2, title: "Cloud VPS", body: "KVM Linux servers with root access, firewall, snapshots, backups and a browser console, billed hourly from the same wallet.", state: "live" },
+  { n: 2, title: "Cloud VPS", body: "KVM Linux servers with root access, firewall, snapshots, backups and a browser console, paid monthly from the same wallet.", state: "live" },
   { n: 3, title: "More providers + routing", body: "Broader catalog, cost/latency routing, health-aware fallback, BYOK across providers.", state: "next" },
   { n: 4, title: "Self-hosted inference", body: "Open-weight models served on INRENT-operated vLLM endpoints.", state: "later" },
   { n: 5, title: "MCP + Agents", body: "Tool connectivity with permissions and audit, then hosted agent runtime.", state: "later" },

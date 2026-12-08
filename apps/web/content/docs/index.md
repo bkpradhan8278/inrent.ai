@@ -62,7 +62,7 @@ console.log(completion.choices[0].message.content);
 
 ## Cloud VPS
 
-The same account and wallet also run **Cloud VPS**: KVM Linux servers with root access on INRENT hardware, billed by the hour. Create servers, use the browser console, and manage firewall rules, snapshots, backups and resizing from the console or the API. See the [Cloud VPS guide](/docs/cloud-vps).
+The same account and wallet also run **Cloud VPS**: KVM Linux servers with root access on INRENT hardware, paid a month in advance. Create servers, use the browser console, and manage firewall rules, snapshots, backups and resizing from the console or the API. See the [Cloud VPS guide](/docs/cloud-vps).
 
 ## Availability, honestly
 

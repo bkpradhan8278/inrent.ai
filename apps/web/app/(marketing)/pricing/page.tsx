@@ -17,7 +17,7 @@ export const revalidate = 300;
 
 export const metadata: Metadata = {
   title: "Pricing",
-  description: "Pay-as-you-go AI API pricing with prepaid credits, and Cloud VPS servers billed by the hour from the same wallet. Plans for developers, teams and enterprises.",
+  description: "Pay-as-you-go AI API pricing with prepaid credits, and Cloud VPS servers paid monthly from the same wallet. Plans for developers, teams and enterprises.",
   alternates: { canonical: "/pricing" },
 };
 
@@ -25,7 +25,7 @@ const FAQ = [
   { q: "How is usage billed?", a: "Each request is charged from your prepaid credit balance using the model's published per-token price, calculated on the server from the tokens the provider reports. Every request shows its cost in the response headers and request logs." },
   { q: "What is the platform fee?", a: "Published model prices already include the INRENT platform fee. There are no hidden per-request fees for platform-funded usage." },
   { q: "What about bring-your-own-key requests?", a: "When a request runs on your own provider key, the provider bills you directly. INRENT records usage for analytics; any BYOK fee is shown in your billing settings before it applies." },
-  { q: "How are Cloud VPS servers billed?", a: "From the same credits, by the hour at each size's published hourly price, never more than the monthly price in a calendar month. Billing starts when the server first runs and stops when you delete it. Each size's price is shown on the Cloud VPS page and in the console before you order." },
+  { q: "How are Cloud VPS servers billed?", a: "A month in advance, from the same credits. The price includes one public IPv4 address; extra addresses cost more. The first month is taken when you order, and the server renews every month while your wallet covers it. If it does not, the server is powered off when the paid month ends and deleted 24 hours later with all its data. Deleting a server does not refund the rest of the month; a server we could not build is refunded in full to your wallet." },
   { q: "Do credits expire?", a: "Credit terms, including any expiry, are set out in the Terms of Service. You can see every credit and charge in Billing → Transactions." },
   { q: "Can I set spending limits?", a: "Yes — monthly organization caps, project budgets and per-key spend limits. Requests that would exceed a limit are rejected with a clear error instead of being charged." },
   { q: "Is auto-recharge on by default?", a: "No. Auto-recharge only runs if you explicitly enable it and set a threshold and amount." },
@@ -180,7 +180,7 @@ export default async function PricingPage() {
                 <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-fg-subtle">Cloud VPS</span>
               </div>
               <h2 className="text-display text-3xl text-fg">Servers on the same credits.</h2>
-              <p className="max-w-xl text-[14.5px] leading-relaxed text-fg-muted">KVM Linux servers with root access, billed by the hour from your wallet and never more than the monthly price in a calendar month. Firewall, snapshots and the browser console are included; daily backups are optional.</p>
+              <p className="max-w-xl text-[14.5px] leading-relaxed text-fg-muted">KVM Linux servers with root access, paid a month in advance from your wallet. One public IPv4 address, the firewall, snapshots and the browser console are included; daily backups are optional.</p>
             </div>
             <div className="relative flex flex-col gap-4 md:items-end md:text-right">
               {vpsFrom && vps?.orderable ? (

@@ -1,5 +1,6 @@
 import "server-only";
-import { listPublicVpsOffers, orderCatalog, type PublicVpsOffer } from "@inrent/services/vps";
+import { VPS_DEFAULT_SUSPENDED_DELETE_DAYS } from "@inrent/core";
+import { getSuspendedDeleteDays, listPublicVpsOffers, orderCatalog, type PublicVpsOffer } from "@inrent/services/vps";
 
 type OrderCatalog = Awaited<ReturnType<typeof orderCatalog>>;
 
@@ -15,6 +16,8 @@ export type PublicVpsCatalog = {
   orderable: boolean;
   /** Custom sizes (choose vCPU, memory, SSD) when they are on sale: the limits and the lowest price. Null when off. */
   custom: OrderCatalog["custom"] | null;
+  /** Price of an extra public IPv4 a month (null = not on sale) and the most addresses one server can have. Plan prices include one. */
+  ipv4: OrderCatalog["ipv4"];
 };
 
 /**
@@ -37,7 +40,8 @@ export function toPublicVpsCatalog({
   images,
   regions,
   custom,
-}: Pick<OrderCatalog, "plans" | "images" | "regions"> & { custom?: OrderCatalog["custom"] }): PublicVpsCatalog {
+  ipv4,
+}: Pick<OrderCatalog, "plans" | "images" | "regions" | "ipv4"> & { custom?: OrderCatalog["custom"] }): PublicVpsCatalog {
   const priced = plans.filter((p) => p.priceMonthlyCents !== null);
   const pricedSlugs = new Set(priced.map((p) => p.slug));
   // The same rule as the console's order page and the API: a region is open when a priced plan or
@@ -48,7 +52,7 @@ export function toPublicVpsCatalog({
       r.images.length > 0 &&
       (r.availablePlans.some((slug) => pricedSlugs.has(slug)) || Boolean(r.customAvailable)),
   );
-  return { plans: priced, images, orderable, custom: custom?.enabled && custom.fromMonthlyCents !== null ? custom : null };
+  return { plans: priced, images, orderable, custom: custom?.enabled && custom.fromMonthlyCents !== null ? custom : null, ipv4 };
 }
 
 /**
@@ -61,6 +65,16 @@ export async function safeVpsOffers(): Promise<PublicVpsOffer[]> {
   } catch (e) {
     console.error("[vps-catalog] unable to load offers:", e instanceof Error ? e.message : e);
     return [];
+  }
+}
+
+/** Days until a server switched off for an unpaid renewal is deleted (0 = never). A database failure gives the default. */
+export async function safeSuspendedDeleteDays(): Promise<number> {
+  try {
+    return await getSuspendedDeleteDays();
+  } catch (e) {
+    console.error("[vps-catalog] unable to load the deletion setting:", e instanceof Error ? e.message : e);
+    return VPS_DEFAULT_SUSPENDED_DELETE_DAYS;
   }
 }
 
