@@ -119,6 +119,7 @@ export function ServerDetail({
   suspendedDeleteDays,
   isoOptions,
   payment,
+  resumeTopUp,
   returned,
 }: {
   initial: State;
@@ -143,6 +144,8 @@ export function ServerDetail({
   isoOptions: React.ComponentProps<typeof IsoTab>["options"];
   /** How this member can top up the wallet from this page. */
   payment: PaymentOptions;
+  /** Suspended for billing: what to add so it starts (servers suspended earlier, if `others`, start first). */
+  resumeTopUp: { cents: number; others: boolean } | null;
   /** Back from a redirect checkout: "success" or "cancelled". */
   returned: string | null;
 }) {
@@ -180,6 +183,13 @@ export function ServerDetail({
     : (reinstallImages[0]?.slug ?? "");
   const reinstallWindows = images.find((i) => i.slug === reinstallImage)?.os === "windows";
   const deletionAt = scheduledDeletionAt(s, suspendedDeleteDays);
+  const refundNote = s.staffTest
+    ? "Nothing more is charged."
+    : s.refunded
+      ? "Its price was already refunded to your wallet."
+      : s.status === "PROVISIONING"
+        ? "It is not built yet, so its price is refunded to your wallet in full."
+        : "There is no refund for the rest of the paid month, and nothing more is charged.";
   const busy =
     Boolean(s.pendingJob) ||
     s.status === "PROVISIONING" ||
@@ -362,13 +372,19 @@ export function ServerDetail({
               ) : (
                 "The disk is kept. "
               )}
-              <Link href="/dashboard/billing" className="font-medium underline underline-offset-2">
-                Add credits
-              </Link>{" "}
-              {s.renewal
-                ? `so the wallet holds at least ${formatCents(s.renewal.amountCents)},`
-                : "to pay for the next month,"}{" "}
-              and it starts again by itself within ten minutes.
+              {resumeTopUp && !resumeTopUp.cents ? (
+                "Your wallet covers it: it starts again by itself within ten minutes."
+              ) : (
+                <>
+                  <Link href="/dashboard/billing" className="font-medium underline underline-offset-2">
+                    Add {resumeTopUp ? `${formatCents(resumeTopUp.cents)} or more` : "credits"}
+                  </Link>{" "}
+                  and it starts again by itself within ten minutes.
+                  {resumeTopUp?.others
+                    ? " This amount includes your servers that were powered off before this one: they start first."
+                    : ""}
+                </>
+              )}
             </>
           ) : s.suspendedReason === "org" ? (
             <>
@@ -389,11 +405,12 @@ export function ServerDetail({
           )}
         </div>
       ) : null}
-      {s.status === "ERROR" && s.lastError ? (
+      {s.status === "ERROR" && (s.lastError || s.refunded) ? (
         <div
           role="alert"
           className="mb-6 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger"
         >
+          {s.refunded ? "This server could not be built. Its price was refunded to your wallet. Delete it and order again. " : ""}
           {s.lastError}
         </div>
       ) : null}
@@ -857,7 +874,7 @@ export function ServerDetail({
                         variant="secondary"
                         size="sm"
                         disabled={
-                          pending || busy || !["RUNNING", "STOPPED", "ERROR"].includes(s.status)
+                          pending || busy || s.refunded || !["RUNNING", "STOPPED", "ERROR"].includes(s.status)
                         }
                         onClick={() => setReinstallOpen(true)}
                       >
@@ -878,8 +895,7 @@ export function ServerDetail({
                         <Trash2 /> Delete server
                       </Button>
                       <p className="mt-1.5 text-[12px] text-fg-subtle">
-                        Destroys the server and its disk. No refund for the rest of the paid
-                        month.
+                        Destroys the server and its disk. {refundNote}
                       </p>
                     </div>
                   </div>
@@ -894,7 +910,7 @@ export function ServerDetail({
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         title={`Delete ${s.name}?`}
-        description="The server and everything on its disk are destroyed. This cannot be undone. There is no refund for the rest of the paid month, and nothing more is charged."
+        description={`The server and everything on its disk are destroyed. This cannot be undone. ${refundNote}`}
         confirmLabel="Delete server"
         phrase={s.name}
         pending={pending}

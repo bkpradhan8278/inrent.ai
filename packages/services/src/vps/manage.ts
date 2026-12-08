@@ -29,6 +29,7 @@ import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "..
 import { aad, encrypt } from "../secrets";
 import {
   afterVpsCharge,
+  assertAgreedPrice,
   chargeVps,
   insufficientCredits,
   lockWallet,
@@ -524,6 +525,8 @@ export async function setBackups(
   id: string,
   enabled: boolean,
   meta: ActorMeta = {},
+  /** What the customer agreed to pay now. */
+  maxChargeCents?: number,
 ) {
   const row = await writable(userId, organizationId, id);
   const result = (chargedCents: number) => ({
@@ -544,6 +547,7 @@ export async function setBackups(
       throw new ConflictError("Another operation is still running on this server. Wait for it to finish.");
     const next = { priceMonthlyCents: fresh.priceMonthlyCents, backupsEnabled: enabled };
     const cents = enabled && !fresh.staffTest ? changeCost(fresh, next, new Date()).backupsCents : 0;
+    assertAgreedPrice(cents, maxChargeCents);
     const paid = paidAfterChange(fresh, next);
     const charge = cents
       ? await chargeVps(tx, {
@@ -1057,6 +1061,8 @@ export async function resizeInstance(
   id: string,
   target: ResizeTarget,
   meta: ActorMeta = {},
+  /** What the customer agreed to pay now. */
+  maxChargeCents?: number,
 ) {
   const row = await writable(userId, organizationId, id);
   assertIdle(row);
@@ -1118,6 +1124,7 @@ export async function resizeInstance(
     const { price } = await resizedPrice(tx, fresh, to);
     const next = { priceMonthlyCents: price.monthlyCents, backupsEnabled: fresh.backupsEnabled };
     const cents = changeCost(fresh, next, now).totalCents;
+    assertAgreedPrice(cents, maxChargeCents);
     payload.charge = {
       cents,
       periodEnd: fresh.billedThrough.toISOString(),

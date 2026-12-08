@@ -62,7 +62,7 @@ done
 # Only behind the primary address: with none there yet, the next run adds them.
 other=
 if [ -n "$card" ]; then
-  for ip in $(ip -4 -o addr show dev "$card" scope global | sed -n 's/.* inet \([0-9.]*\).*//p'); do
+  for ip in $(ip -4 -o addr show dev "$card" scope global | sed -n 's/.* inet \([0-9.]*\).*/\1/p'); do
     case " $want " in *" $ip "*) ;; *) other=$ip ;; esac
   done
 fi

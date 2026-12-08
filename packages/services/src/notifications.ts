@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma, prisma, type MemberRole } from "@inrent/db";
 import { dashboardUrl } from "./dashboardUrl";
+import { isPlaceholderEmail } from "./email";
 import { enqueueEmail } from "./queue";
 
 /**
@@ -95,6 +96,19 @@ async function recipients(organizationId: string, audience: NotifyAudience, user
     take: 50,
   });
   return members.map((m) => m.user);
+}
+
+/** Whether a billing email reaches anybody in the workspace, and its billing members' phone numbers. */
+export async function billingContacts(organizationId: string): Promise<{ emailable: boolean; phones: string[] }> {
+  const members = await prisma.membership.findMany({
+    where: { organizationId, role: { in: AUDIENCE_ROLES.billing } },
+    select: { user: { select: { email: true, emailVerified: true, phoneNumber: true } } },
+    take: 50,
+  });
+  return {
+    emailable: members.some((m) => m.user.emailVerified && !isPlaceholderEmail(m.user.email)),
+    phones: members.flatMap((m) => (m.user.phoneNumber ? [m.user.phoneNumber] : [])),
+  };
 }
 
 async function emailNotification(input: NotifyInput, email: NotifyEmail) {

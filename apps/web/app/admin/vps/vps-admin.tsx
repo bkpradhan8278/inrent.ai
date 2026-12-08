@@ -7,7 +7,7 @@ import {
   deletionDelayText,
   VPS_MIN_SUSPENDED_DELETE_DAYS,
   customSpecProblem,
-  formatLifecycleDate,
+  formatLifecycleMoment,
   formatPlanLimits,
   customImageProblem,
   planImageProblem,
@@ -225,8 +225,11 @@ export function VpsAdmin({
                       {showsProvision(i) ? <ProvisionProgressCompact provision={i.provision} installer={i.blank} /> : null}
                       {i.scheduledDeletionAt ? (
                         <div className="mt-1 text-[11.5px] text-amber">
-                          Deleted {formatLifecycleDate(i.scheduledDeletionAt)} unless the wallet covers it
+                          Deleted {formatLifecycleMoment(i.scheduledDeletionAt)} unless the wallet covers it
                         </div>
+                      ) : null}
+                      {i.resumeTopUpCents ? (
+                        <div className="text-[11.5px] text-amber">Add {formatCents(i.resumeTopUpCents)} to start it</div>
                       ) : null}
                       {i.lastError ? (
                         <div
@@ -247,8 +250,8 @@ export function VpsAdmin({
                         <span className="font-mono text-fg-subtle">#{i.driverRef}</span>
                       ) : null}
                     </TD>
-                    <TD className="text-right tabular-nums" title={i.backupsEnabled ? "Includes the backup surcharge" : undefined}>
-                      {formatCents(i.effectiveMonthlyCents)}
+                    <TD className="text-right tabular-nums" title="With backups and extra IPs">
+                      {formatCents(i.totalMonthlyCents)}
                     </TD>
                     {canWrite ? (
                       <TD className="whitespace-nowrap text-right">

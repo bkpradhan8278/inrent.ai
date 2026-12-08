@@ -63,12 +63,20 @@ export interface PeriodCost {
   totalCents: number;
 }
 
-/** What a server costs for one paid period. */
-export function periodCost(s: RenewableServer, period: { start: Date; end: Date }): PeriodCost {
+/**
+ * What a server costs for one paid period. A new month after a break (a resume) passes `ipPeriod`,
+ * the month that would have followed the last paid one: extra IPs are priced for that one, so the
+ * amount the customer was told to add stays right however long the server has been off.
+ */
+export function periodCost(
+  s: RenewableServer,
+  period: { start: Date; end: Date },
+  ipPeriod: { start: Date; end: Date } = period,
+): PeriodCost {
   const serverCents = serverPriceAt(s, period.start);
   const backupsCents = s.backupsEnabled ? backupSurchargeCents(serverCents) : 0;
   const extra = s.ips.filter((i) => !i.isPrimary);
-  const extraIpsCents = extra.reduce((sum, i) => sum + extraIpRenewalCents(i, period), 0);
+  const extraIpsCents = extra.reduce((sum, i) => sum + extraIpRenewalCents(i, ipPeriod), 0);
   return {
     serverCents,
     backupsCents,

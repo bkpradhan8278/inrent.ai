@@ -23,7 +23,7 @@ import { requireAdminPermission } from "../authz";
 import { NotFoundError, ValidationError } from "../errors";
 import { notify } from "../notifications";
 import { aad, encrypt } from "../secrets";
-import { neverBuilt, refundUnbuiltServer, releaseHeldServer } from "./billing";
+import { neverBuilt, refundUnbuiltServer, releaseHeldServer, vpsResumeTopUps } from "./billing";
 import { emitServerEvent } from "./events";
 import {
   ConflictError,
@@ -113,6 +113,8 @@ export async function vpsAdminOverview(adminId: string) {
     getVpsMaxSnapshots(),
   ]);
   const windows = await windowsAdminStatus();
+  const unpaid = new Set(instances.filter((i) => i.status === "SUSPENDED" && i.suspendedReason === "billing").map((i) => i.organizationId));
+  const topUps = new Map((await Promise.all([...unpaid].map((id) => vpsResumeTopUps(id)))).flatMap((m) => [...m]));
   const [isos, customerIsoUrls] = await Promise.all([listIsosAdmin(adminId), getCustomerIsoUrlsEnabled()]);
   const imageFamily = new Map(images.map((i) => [i.id, i]));
   return {
@@ -246,6 +248,8 @@ export async function vpsAdminOverview(adminId: string) {
       ...serializeInstance(i, { staff: true }),
       organization: i.organization,
       scheduledDeletionAt: scheduledDeletionAt(i, deleteDays)?.toISOString() ?? null,
+      /** Suspended for billing: what the customer has to add so it starts. */
+      resumeTopUpCents: topUps.get(i.id)?.cents ?? null,
     })),
     jobs: jobList.jobs,
     /** How many jobs the Jobs tab lists, and how many are queued or running in all. */

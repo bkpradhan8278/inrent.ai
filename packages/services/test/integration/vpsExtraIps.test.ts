@@ -427,6 +427,15 @@ describe("setting up inside the server", () => {
     expect((await shown(s.id)).ips[2]).toMatchObject({ configured: true, note: null });
   });
 
+  it("survives a NUL byte in what the customer's server answered", async () => {
+    const s = await running();
+    guest = { state: "failed", detail: "boom\0" };
+    await add(s.id);
+    const job = await claimVpsJob();
+    expect(await runVpsJob(job!)).toBe("retry");
+    expect((await prisma.vpsJob.findUniqueOrThrow({ where: { id: job!.id } })).error).toMatch(/boom/);
+  });
+
   it("a server it can never reach, a rescue boot and a script that fails each get their note", async () => {
     const s = await running();
     const note = async () => (await shown(s.id)).ips[1]!.note;

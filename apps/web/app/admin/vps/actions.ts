@@ -61,7 +61,11 @@ async function run<T>(
   const admin = await requireAdmin(write ? "compute:write" : "compute:read");
   try {
     const data = await fn(admin.user.id);
-    if (write) revalidatePath(revalidate);
+    if (write) {
+      revalidatePath(revalidate);
+      // The public pages with Cloud VPS prices are cached.
+      for (const path of ["/", "/vps", "/pricing"]) revalidatePath(path);
+    }
     return { ok: true, data };
   } catch (e) {
     if (e instanceof ServiceError) return { ok: false, error: e.message, ...reauthFlag(e) };

@@ -282,7 +282,7 @@ export function SpendControlsForm({ initial, disabled, autoRechargeAvailable }: 
           <div className="grid gap-1.5">
             <Label htmlFor="cap">Monthly spend cap (₹)</Label>
             <Input id="cap" inputMode="decimal" pattern={money} value={v.monthlyCapInr} onChange={(e) => setV({ ...v, monthlyCapInr: e.target.value })} placeholder="No cap" />
-            <FieldHint>Hard stop for AI API usage. Cloud VPS servers are each capped at their monthly price.</FieldHint>
+            <FieldHint>Hard stop for AI API usage. Cloud VPS servers are paid monthly from the same wallet and are not limited by this cap.</FieldHint>
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="low">Low-balance alert (₹)</Label>

@@ -12,7 +12,7 @@ import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
 import { getBalance } from "../billing";
 import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
-import { afterVpsCharge, chargeVps, insufficientCredits, lockWallet, renewInstance, resizePending } from "./billing";
+import { afterVpsCharge, assertAgreedPrice, chargeVps, insufficientCredits, lockWallet, renewInstance, resizePending } from "./billing";
 import { ConflictError, loadInstance, UnavailableError, type ActorMeta } from "./instances";
 import { getIpv4MonthlyCents } from "./ipPrice";
 import { ASSIGNED_IP, heldIp, notEnoughIps, queueNetworkApply, takeFreeIps } from "./ipPool";
@@ -88,7 +88,7 @@ export async function addExtraIps(
   userId: string,
   organizationId: string,
   id: string,
-  input: { count: number; requestId: string },
+  input: { count: number; requestId: string; /** What the customer agreed to pay now. */ maxChargeCents?: number },
   meta: ActorMeta = {},
 ): Promise<AddExtraIpsResult> {
   await requireOrgPermission(userId, organizationId, "compute:write");
@@ -138,6 +138,7 @@ export async function addExtraIps(
     if (ids.length < count) throw new UnavailableError(notEnoughIps(ids.length));
 
     const cents = count * price;
+    assertAgreedPrice(cents, input.maxChargeCents);
     const balanceNano = await lockWallet(tx, organizationId);
     if (!row.staffTest && server.billedThrough <= now) {
       // A renewal waits for a resize.

@@ -1336,7 +1336,8 @@ describe("extra addresses inside the guest", () => {
     expect(exec()[0]!.form.getAll("command")).toEqual(["/bin/sh", "-s"]);
     const script = exec()[0]!.form.get("input-data")!;
     expect(script).toContain("WANT='203.0.113.11 203.0.113.12'\n");
-    expect(script).not.toContain("\r");
+    // A stray control character (a lost backslash) breaks a command in it.
+    expect(script).not.toMatch(/[^\P{Cc}\n]/u);
     expect(Buffer.byteLength(script)).toBeLessThan(64 * 1024);
     expect(execPolls).toBe(2);
     // Cloud-init is never touched: a change there would make the next start a first boot.
@@ -1375,6 +1376,11 @@ describe("extra addresses inside the guest", () => {
     const run = () => driver.setGuestAddresses(ref, instanceId, "linux", ["203.0.113.11"]);
     execResult = { exited: 1, exitcode: 1, "err-data": "ip: warning\nNo network card with a default route was found.\n" };
     expect(await run()).toEqual({ state: "failed", detail: "No network card with a default route was found." });
+    // Written by the customer's server: never control characters, or an exit code that is not a number.
+    execResult = { exited: 1, exitcode: 1, "err-data": "bo\0om\u001b[31m\0\n\0\n" };
+    expect(await run()).toEqual({ state: "failed", detail: "bo om [31m" });
+    execResult = { exited: 1, exitcode: "x\0" };
+    expect(await run()).toEqual({ state: "failed", detail: "exit code unknown" });
     execResult = { exited: true, signal: 9 };
     expect(await run()).toEqual({ state: "failed", detail: "exit code unknown" });
     noAgent.add(Number(ref));

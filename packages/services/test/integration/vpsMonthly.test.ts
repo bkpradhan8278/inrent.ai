@@ -10,9 +10,11 @@ import {
   renewInstance,
   resumeFundedVpsServers,
   sweepVpsBilling,
+  vpsResumeTopUps,
   vpsSpendSummary,
 } from "../../src/vps/billing";
 import { createVpsCoupon } from "../../src/vps/coupons";
+import { addExtraIps } from "../../src/vps/extraIps";
 import {
   createInstance,
   deleteInstance,
@@ -189,6 +191,23 @@ describe("ordering", () => {
     expect(await balance()).toBe(0n);
   });
 
+  it("never charges more than the page showed", async () => {
+    const refused = { code: "price_changed" };
+    expect(
+      await spent(() => expect(create({ extraIps: 1, maxChargeCents: 92_899 })).rejects.toMatchObject(refused)),
+    ).toBe(0);
+    expect(await prisma.vpsInstance.count()).toBe(0);
+    const s = await stopped({ extraIps: 1, maxChargeCents: 92_900 });
+    const none = await spent(async () => {
+      const ips = { count: 1, requestId: "request-1", maxChargeCents: 19_999 };
+      await expect(addExtraIps(user.id, org.id, s.id, ips)).rejects.toMatchObject(refused);
+      await expect(setBackups(user.id, org.id, s.id, true, {}, 1)).rejects.toMatchObject(refused);
+      await expect(resizeInstance(user.id, org.id, s.id, "big", {}, 1)).rejects.toMatchObject(refused);
+    });
+    expect(none).toBe(0);
+    expect(await row(s.id)).toMatchObject({ backupsEnabled: false, vcpu: 1 });
+  });
+
   it("lets only one of two concurrent orders through on a wallet that covers one", async () => {
     await setBalance(1_000n * RUPEE);
     const r = await Promise.allSettled([create({ name: "a" }), create({ name: "b" })]);
@@ -340,6 +359,52 @@ describe("a renewal the wallet does not cover", () => {
     expect(await enforceVpsBalances()).toEqual({ suspended: 0, resumed: 0, warned: 0 });
   });
 
+  it("is powered off right after the job it is busy with, so staying busy is never free", async () => {
+    const s = await running();
+    await endedAgo(s.id, 1000);
+    await setBalance(0n);
+    await powerAction(user.id, org.id, s.id, "reboot");
+    expect(await enforceVpsBalances()).toMatchObject({ suspended: 1 });
+    expect(await enforceVpsBalances()).toMatchObject({ suspended: 0 });
+    expect(await drain()).toEqual(["instance.power:done", "instance.suspend:done"]);
+    expect(await row(s.id)).toMatchObject({ status: "SUSPENDED", suspendedReason: "billing" });
+  });
+
+  it("starts for exactly the amount in the notice, however late it is paid, also with an IP bought mid-month", async () => {
+    const s = await running({ extraIps: 1 });
+    const end = await endedAgo(s.id, 1000);
+    await prisma.vpsIpAddress.updateMany({
+      where: { instanceId: s.id, isPrimary: false },
+      data: { paidThrough: new Date(end.getTime() + 12 * DAY) },
+    });
+    await setBalance(0n);
+    await enforceVpsBalances();
+    await drain();
+    const [notice] = await notices("vps.suspended");
+    const quoted = /Add ₹([\d,]+(?:\.\d+)?) or more/.exec(notice!.body)![1]!.replaceAll(",", "");
+    const cents = Math.round(Number(quoted) * 100);
+    expect(cents).toBeGreaterThan(72_900);
+    expect(cents).toBeLessThan(92_900);
+    expect((await vpsResumeTopUps(org.id)).get(s.id)).toEqual({ cents, others: false });
+    await setBalance(BigInt(cents - 1) * PAISA);
+    expect(await resumeFundedVpsServers(org.id, new Date(Date.now() + 23 * HOUR))).toBe(0);
+    await setBalance(BigInt(cents) * PAISA);
+    expect(await enforceVpsBalances(new Date(Date.now() + 23 * HOUR))).toMatchObject({ resumed: 1 });
+    expect(await balance()).toBe(0n);
+  });
+
+  it("starts although an automatic backup is still waiting its turn", async () => {
+    const s = await running();
+    await suspendUnpaid(s.id);
+    await prisma.vpsJob.create({
+      data: { kind: "snapshot.create", instanceId: s.id, organizationId: org.id, priority: 10, backup: true, runAt: new Date(Date.now() + HOUR) },
+    });
+    await setBalance(729n * RUPEE);
+    expect(await resumeFundedVpsServers(org.id)).toBe(1);
+    // The start is queued: it is neither queued nor paid twice.
+    expect(await resumeFundedVpsServers(org.id)).toBe(0);
+  });
+
   it("is paid from the old date when credits arrive before the power-off runs, even if no sweep ran since", async () => {
     const s = await running();
     const end = await endedAgo(s.id, HOUR);
@@ -407,6 +472,20 @@ describe("starting again", () => {
     expect(after).toMatchObject({ status: "RUNNING", suspendedReason: null });
     expect(after.billingAnchorAt.getTime()).toBeGreaterThanOrEqual(before);
     expect(after.billedThrough).toEqual(addMonthsUtc(after.billingAnchorAt, 1));
+  });
+
+  it("tells each server what to add, with the servers that start before it", async () => {
+    const a = await running();
+    const b = await running({ name: "web-2" });
+    await suspendUnpaid(a.id);
+    await suspendUnpaid(b.id);
+    await setBalance(100n * RUPEE);
+    expect(await vpsResumeTopUps(org.id)).toEqual(
+      new Map([
+        [a.id, { cents: 62_900, others: false }],
+        [b.id, { cents: 135_800, others: true }],
+      ]),
+    );
   });
 
   it("resumes the oldest suspension first, each server on its own", async () => {

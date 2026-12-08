@@ -668,6 +668,18 @@ describe("keys with a spend limit", () => {
     expect((await app.request(`/v1/compute/servers/${SERVER}`, { method: "DELETE", headers: H })).status).toBe(202);
   });
 
+  it("cannot reinstall a failed server whose paid month is over: that pays a new one", async () => {
+    vps.reinstallInstance.mockResolvedValue({ rootPassword: "new-pw" });
+    const app = gateway();
+    const reinstall = () =>
+      app.request(`/v1/compute/servers/${SERVER}/actions`, { method: "POST", headers: H, body: JSON.stringify({ type: "reinstall", image: "debian-12" }) });
+    vps.loadInstance.mockResolvedValue({ ...server, status: "ERROR", billedThrough: new Date(Date.now() - 1000) });
+    expect((await reinstall()).status).toBe(403);
+    expect(vps.reinstallInstance).not.toHaveBeenCalled();
+    vps.loadInstance.mockResolvedValue({ ...server, status: "ERROR", billedThrough: new Date(Date.now() + 60_000) });
+    expect((await reinstall()).status).toBe(202);
+  });
+
   it("does not affect keys without a spend limit", async () => {
     authMock.authenticate.mockResolvedValue(auth(["compute:write"], { keySpendLimitNano: null, projectBudgetNano: null }));
     vps.createInstance.mockResolvedValue({ instance: server, rootPassword: "pw" });

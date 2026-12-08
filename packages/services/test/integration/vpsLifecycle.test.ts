@@ -6,8 +6,8 @@ import { aad, encrypt } from "../../src/secrets";
 import { createOrg, createUser, resetDatabase } from "../../src/testing";
 import { enforceVpsBalances } from "../../src/vps/billing";
 import { adminVpsInstanceAction } from "../../src/vps/admin";
-import { createInstance } from "../../src/vps/instances";
-import { claimVpsJob, runVpsJob } from "../../src/vps/jobs";
+import { createInstance, deleteInstance } from "../../src/vps/instances";
+import { claimVpsJob, runVpsJob, vpsJanitor } from "../../src/vps/jobs";
 import {
   enforceSuspendedServerLifecycle,
   invalidateLifecycleCache,
@@ -336,6 +336,52 @@ describe("Servers left suspended for an empty wallet", () => {
     });
     expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
     expect(await enforceSuspendedServerLifecycle(new Date(Date.now() + 0.9 * DAY))).toEqual({ reminded: 0, deleted: 0 });
+  });
+
+  it("tells staff to call a customer who has no email address", async () => {
+    await createUser({ platformRole: "SUPER_ADMIN" });
+    const { user, org } = await setup();
+    await runningServer(user.id, org.id);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { emailVerified: false, phoneNumber: "+919800000001", phoneNumberVerified: true },
+    });
+    h.added.length = 0;
+    await suspendForBilling(org.id);
+    const mails = h.added.map((j) => (j.data as { data: { subject: string; intro: string } }).data);
+    expect(mails).toHaveLength(1);
+    expect(mails[0]!.subject).toMatch(/^\[INRENT SUSPENDED\] Call the customer: web-1/);
+    expect(mails[0]!.intro).toContain("call them on +919800000001");
+  });
+
+  it("tries a delete that failed for good again every hour and tells staff, unless the customer kept the server", async () => {
+    await createUser({ platformRole: "SUPER_ADMIN" });
+    const { user, org } = await setup();
+    const s = await runningServer(user.id, org.id);
+    const down = vi.spyOn(SimulatorDriver.prototype, "deleteVm").mockRejectedValue(new DriverError("unreachable"));
+    const later = () =>
+      prisma.vpsJob.updateMany({ where: { status: "FAILED" }, data: { finishedAt: new Date(Date.now() - 600_000) } });
+    await deleteInstance(user.id, org.id, s.id);
+    h.added.length = 0;
+    await drain();
+    expect((await row(s.id)).status).toBe("ERROR");
+    expect(emailSubjects()).toEqual(["[INRENT FAILED] web-1 could not be deleted"]);
+    down.mockRestore();
+
+    // A reinstall asked for after the delete: the customer wants to keep it.
+    await later();
+    const kept = await prisma.vpsJob.create({
+      data: { kind: "instance.reinstall", instanceId: s.id, organizationId: org.id, status: "FAILED", finishedAt: new Date() },
+    });
+    await vpsJanitor();
+    expect((await row(s.id)).status).toBe("ERROR");
+
+    await prisma.vpsJob.delete({ where: { id: kept.id } });
+    await vpsJanitor();
+    expect((await row(s.id)).status).toBe("DELETING");
+    expect(await drain()).toEqual(["instance.delete:done"]);
+    expect((await row(s.id)).status).toBe("DELETED");
+    expect(await prisma.vpsIpAddress.count({ where: { status: "FREE" } })).toBe(3);
   });
 
   it("never touches a free staff server", async () => {

@@ -22,6 +22,7 @@ import {
 import Link from "next/link";
 import * as React from "react";
 import { formatLifecycleDate } from "@inrent/core";
+import { useRouter } from "next/navigation";
 import type { CustomResizeOption, ResizeTarget } from "@inrent/services/vps";
 import type { PaymentOptions } from "@/components/billing/checkout";
 import { PayShortfall, useTopUp } from "@/components/billing/pay-shortfall";
@@ -390,8 +391,8 @@ export function BackupsPanel({
     (c) => c.automatic && (c.status === "READY" || c.status === "ERROR"),
   );
   const several = expiring.length === 1 ? "automatic backup" : `${expiring.length} automatic backups`;
-  const toggleBackups = async (v: boolean) => {
-    const r = await run(() => setBackupsAction(id, v), {
+  const toggleBackups = async (v: boolean, agreedCents?: number) => {
+    const r = await run(() => setBackupsAction(id, v, agreedCents), {
       success: v ? "Daily backups on" : "Daily backups off",
     });
     setTurnOn(null);
@@ -406,7 +407,7 @@ export function BackupsPanel({
           if (!r.ok) return null;
           return r.data.dueNowCents > p.dueNowCents ? { stop: PRICE_CHANGED } : { shortfallCents: r.data.shortfallCents };
         },
-        onFunded: async () => void (await toggleBackups(true)),
+        onFunded: async () => void (await toggleBackups(true, p.dueNowCents)),
       },
       { returnTo: `/dashboard/vps/${id}` },
     );
@@ -526,7 +527,7 @@ export function BackupsPanel({
                   />
                 </div>
               ) : (
-                <Button size="sm" disabled={pending} onClick={() => void toggleBackups(true)}>
+                <Button size="sm" disabled={pending} onClick={() => void toggleBackups(true, turnOn.dueNowCents)}>
                   {turnOn.dueNowCents ? `Pay ${formatCents(turnOn.dueNowCents)} and turn on` : "Turn on backups"}
                 </Button>
               )}
@@ -714,6 +715,7 @@ export function ResizePanel({
   canWrite: boolean;
   busy: boolean;
 }) {
+  const router = useRouter();
   const { pending, run } = useAction();
   const topUp = useTopUp(payment);
   const [pick, setPick] = React.useState<string | null>(null);
@@ -741,6 +743,7 @@ export function ResizePanel({
   // The custom size's live price (list price, running discount, backups), worked out on the server.
   const customPicked = pick === CUSTOM && customUsable;
   const previewKey = customPicked ? JSON.stringify(spec) : "";
+  const [tick, setTick] = React.useState(0);
   const [preview, setPreview] = React.useState<{
     key: string;
     data?: ResizePreview;
@@ -758,7 +761,7 @@ export function ResizePanel({
       live = false;
       clearTimeout(t);
     };
-  }, [id, previewKey]);
+  }, [id, previewKey, tick]);
   const quote = preview && preview.key === previewKey ? preview : null;
   const anything = options.length > 0 || customUsable;
   const discountNote = discount
@@ -768,8 +771,11 @@ export function ResizePanel({
   const target: ResizeTarget | null = customPicked ? { custom: spec } : (chosen?.slug ?? null);
   const targetName = customPicked ? `${spec.vcpu} vCPU · ${spec.ramGb} GB · ${spec.diskGb} GB` : (chosen?.name ?? "");
   const blocked = !stopped || pending || busy || !target || !due || (customPicked && !quote?.data?.fits);
-  const resize = async (to: ResizeTarget, name: string) => {
-    await run(() => resizeServerAction(id, to), { success: `Resizing to ${name}` });
+  const resize = async (to: ResizeTarget, name: string, agreedCents: number) => {
+    await run(() => resizeServerAction(id, to, agreedCents), { success: `Resizing to ${name}` });
+    // If it was refused, the price may have changed: get it again.
+    setTick((n) => n + 1);
+    router.refresh();
   };
   const payAndResize = () => {
     if (!due || !target || blocked) return;
@@ -782,7 +788,7 @@ export function ResizePanel({
           if (!r.ok) return null;
           return r.data.dueNowCents > agreed ? { stop: PRICE_CHANGED } : { shortfallCents: r.data.shortfallCents };
         },
-        onFunded: () => resize(target, targetName),
+        onFunded: () => resize(target, targetName, agreed),
       },
       { returnTo: `/dashboard/vps/${id}` },
     );
@@ -1026,7 +1032,7 @@ export function ResizePanel({
               />
             </div>
           ) : (
-            <Button size="sm" disabled={blocked} onClick={() => target && void resize(target, targetName)}>
+            <Button size="sm" disabled={blocked} onClick={() => target && due && void resize(target, targetName, due.dueNowCents)}>
               {due?.dueNowCents ? `Pay ${formatCents(due.dueNowCents)} and resize` : "Resize server"}
             </Button>
           )}

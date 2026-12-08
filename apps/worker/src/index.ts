@@ -235,7 +235,11 @@ const vpsSlots = Array.from({ length: vpsSlotCount }, async (_, slot) => {
       logger.error({ err }, "cannot claim a VPS job");
       return null;
     });
-    if (job) await runVpsJob(job, (msg, extra) => logger.info(extra ?? {}, msg));
+    // One job whose outcome cannot be saved must not end the process: it is recovered as a stale job.
+    if (job)
+      await runVpsJob(job, (msg, extra) => logger.info(extra ?? {}, msg)).catch((err: unknown) =>
+        logger.error({ err, jobId: job.id }, "VPS job outcome not saved"),
+      );
     else await new Promise((r) => setTimeout(r, 1000));
   }
 });

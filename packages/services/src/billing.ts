@@ -225,8 +225,8 @@ export async function adjustCredits(adminUserId: string, input: { organizationId
 export const DEFAULT_LOW_BALANCE_NANO = 100_000_000_000n; // ₹100
 
 /**
- * Low-balance alert after a charge, for every product (AI requests in the gateway, Cloud VPS hours in
- * the worker). Fires when the balance crosses the threshold downwards: an in-app notification and an
+ * Low-balance alert after a charge, for every product (AI requests in the gateway, Cloud VPS
+ * months in the worker). Fires when the balance crosses the threshold downwards: an in-app notification and an
  * email to billing members (at most once a day; the dedupe key is shared by all products), plus the
  * `credit.low` webhook. Call it after the charge has committed, never inside its transaction.
  *
@@ -257,7 +257,7 @@ export async function notifyLowBalance(
     organizationId,
     type: "credit.low",
     title: "Low credit balance",
-    body: `Your balance is ${formatMoney(afterNano)}. AI requests that need credits will fail when it reaches ₹0, and Cloud VPS servers are suspended when the wallet stays empty.`,
+    body: `Your balance is ${formatMoney(afterNano)}. AI requests that need credits will fail when it reaches ₹0. Cloud VPS servers keep running until their paid month ends: add credits before the next renewal.`,
     link: "/dashboard/billing",
     dedupeKey: `credit.low:${organizationId}:${day}`,
     email: { audience: "billing", subject: "Your INRENT balance is low", actionLabel: "Add credits" },

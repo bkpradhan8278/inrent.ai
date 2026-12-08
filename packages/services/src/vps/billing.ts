@@ -70,6 +70,19 @@ export function insufficientCredits(what: string, requiredNano: bigint, balanceN
   );
 }
 
+/**
+ * `maxCents` is what the page showed as due now. A price that went up since then (a new setting, an
+ * offer that ended) is never charged without the customer seeing it. Undefined (the API): no check.
+ */
+export function assertAgreedPrice(cents: number, maxCents: number | undefined): void {
+  if (maxCents === undefined || cents <= maxCents) return;
+  throw new ServiceError(
+    "price_changed",
+    `The price changed: this now costs ${formatPaise(cents)}. Nothing was charged. Check the new price and confirm again.`,
+    409,
+  );
+}
+
 export interface VpsCharge {
   chargedNano: bigint;
   balanceAfterNano: bigint;
@@ -188,8 +201,8 @@ type Paid = { paid: true; charge: VpsCharge } | { paid: false; costNano: bigint;
  * Pays a server's period if the wallet covers all of it, and moves the server into it. The row must
  * be locked, and a discount that is over by the period's start already ended.
  */
-async function payPeriod(tx: TransactionClient, row: BilledRow, period: VpsPeriod): Promise<Paid> {
-  const cost = periodCost(row, period);
+async function payPeriod(tx: TransactionClient, row: BilledRow, period: VpsPeriod, ipPeriod = period): Promise<Paid> {
+  const cost = periodCost(row, period, ipPeriod);
   const costNano = paiseToNano(cost.totalCents);
   const balanceNano = await lockWallet(tx, row.organizationId);
   // A period that costs nothing (a staff test server, a 100% coupon) renews whatever the wallet holds.
@@ -223,7 +236,8 @@ async function payPeriod(tx: TransactionClient, row: BilledRow, period: VpsPerio
 async function payNewRun(tx: TransactionClient, row: BilledRow, now: Date): Promise<Paid & { ended: EndedDiscount | null }> {
   const ended = await endDiscountLocked(tx, row, now);
   const fresh = ended ? { ...row, ...ended.patch } : row;
-  const paid = await payPeriod(tx, fresh, newVpsPeriod(now));
+  // The extra IPs cost what the suspension notice said, whenever the money arrives (periodCost).
+  const paid = await payPeriod(tx, fresh, newVpsPeriod(now), nextVpsPeriod(row.billingAnchorAt, row.billedThrough));
   if (paid.paid && fresh.discountEndsAt)
     await tx.vpsInstance.update({
       where: { id: row.id },
@@ -552,9 +566,9 @@ function byOrganization<T extends { organizationId: string }>(rows: T[]): Map<st
 
 /** What a server's next period costs: its renewal, or a new month from `now` when it is suspended. */
 function nextCostNano(row: BilledRow, now: Date): bigint {
-  if (BILLABLE.includes(row.status))
-    return paiseToNano(periodCost(row, nextVpsPeriod(row.billingAnchorAt, row.billedThrough)).totalCents);
-  return row.billedThrough > now ? 0n : paiseToNano(periodCost(row, newVpsPeriod(now)).totalCents);
+  const next = nextVpsPeriod(row.billingAnchorAt, row.billedThrough);
+  if (BILLABLE.includes(row.status)) return paiseToNano(periodCost(row, next).totalCents);
+  return row.billedThrough > now ? 0n : paiseToNano(periodCost(row, newVpsPeriod(now), next).totalCents);
 }
 
 const sum = (values: bigint[]) => values.reduce((a, b) => a + b, 0n);
@@ -663,7 +677,11 @@ async function enforceOrganization(
   return { suspended, warned };
 }
 
-/** Queues the power-off of a server whose month is over, unless it was paid or got busy meanwhile. */
+/**
+ * Queues the power-off of a server whose month is over, unless it was paid meanwhile. A busy server
+ * goes off right after the job it is on: waiting for an idle moment would let a customer who keeps
+ * it busy run for free. The suspend checks the payment again when it runs.
+ */
 async function queueBillingSuspend(instanceId: string, now: Date): Promise<boolean> {
   return prisma.$transaction(async (tx) => {
     const row = await lockServer(tx, instanceId);
@@ -674,9 +692,10 @@ async function queueBillingSuspend(instanceId: string, now: Date): Promise<boole
       row.billedThrough > now
     )
       return false;
-    // A busy server waits for the next round. A queued automatic backup does not hold the
-    // suspension back: the suspend overtakes it.
-    if (await tx.vpsJob.count({ where: { AND: [{ instanceId }, busyVpsJobWhere] } })) return false;
+    // Already on its way, being deleted, or a paid resize that has to finish (or be refunded) first.
+    const waits = { in: ["instance.suspend", "instance.delete", "instance.resize"] };
+    if (await tx.vpsJob.count({ where: { instanceId, kind: waits, status: { in: ["QUEUED", "RUNNING"] } } }))
+      return false;
     await tx.vpsJob.create({
       data: {
         kind: "instance.suspend",
@@ -717,7 +736,8 @@ export async function resumeFundedVpsServers(organizationId?: string, now = new 
       status: "SUSPENDED",
       suspendedReason: "billing",
       organization: { suspendedAt: null, deletedAt: null },
-      jobs: { none: { status: { in: ["QUEUED", "RUNNING"] } } },
+      // An automatic backup waiting its turn does not hold the start back: the start overtakes it.
+      jobs: { none: busyVpsJobWhere },
     },
     select: { id: true, organizationId: true },
     orderBy: [{ suspendedAt: "asc" }, { id: "asc" }],
@@ -734,7 +754,7 @@ export async function resumeFundedVpsServers(organizationId?: string, now = new 
           row.suspendedReason !== "billing" ||
           row.organization.suspendedAt ||
           row.organization.deletedAt ||
-          (await activeJobs(tx, p.id))
+          (await tx.vpsJob.count({ where: { AND: [{ instanceId: p.id }, busyVpsJobWhere] } }))
         )
           return null;
         return startAgain(tx, row, now, {});
@@ -890,6 +910,21 @@ export async function vpsResumeNeeds(
     needs.set(r.id, { costNano, upToNano });
   }
   return needs;
+}
+
+/**
+ * For the server page and the admin console: what to add to the wallet so each server suspended for
+ * billing starts, the same amount as in its notice. `others`: servers suspended earlier start first.
+ */
+export async function vpsResumeTopUps(organizationId: string): Promise<Map<string, { cents: number; others: boolean }>> {
+  const [needs, wallet] = await Promise.all([
+    vpsResumeNeeds(organizationId),
+    prisma.creditBalance.findUnique({ where: { organizationId }, select: { balanceNano: true } }),
+  ]);
+  const balance = wallet?.balanceNano ?? 0n;
+  return new Map(
+    [...needs].map(([id, n]) => [id, { cents: shortfallCents(n.upToNano, balance), others: n.upToNano > n.costNano }]),
+  );
 }
 
 // ── Organization holds ───────────────────────────────────────────────────────

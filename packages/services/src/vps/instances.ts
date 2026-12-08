@@ -49,6 +49,7 @@ import { effectiveMonthlyCents, orderRequiredNano, periodCost } from "./pricing"
 import {
   afterVpsCharge,
   BILLABLE,
+  assertAgreedPrice,
   chargeVps,
   insufficientCredits,
   lockWallet,
@@ -122,10 +123,10 @@ function renewalOf(row: InstanceRow) {
   const now = new Date();
   const renews = BILLABLE.includes(row.status) || row.status === "PROVISIONING" || row.billedThrough > now;
   // A suspended or failed server whose month is over pays a new one from the day it starts again.
-  const period = renews ? nextVpsPeriod(row.billingAnchorAt, row.billedThrough) : newVpsPeriod(now);
+  const next = nextVpsPeriod(row.billingAnchorAt, row.billedThrough);
   return {
     at: row.billedThrough.toISOString(),
-    amountCents: periodCost(row, period).totalCents,
+    amountCents: periodCost(row, renews ? next : newVpsPeriod(now), next).totalCents,
   };
 }
 
@@ -633,6 +634,8 @@ export interface CreateInstanceInput {
    * the "vps.ipv4_monthly_cents" price a month, without discount. All of them or no server.
    */
   extraIps?: number;
+  /** The "due now" the customer agreed to, in paise: a dearer order is refused (the console sends it). */
+  maxChargeCents?: number;
 }
 
 /** The price of a staff test server: free. */
@@ -773,7 +776,10 @@ export async function createInstance(
       balanceNano,
     );
   };
-  if (!staffTest) assertCovered(expected?.price ?? list, await getBalance(organizationId));
+  if (!staffTest) {
+    assertAgreedPrice((expected?.price ?? list).monthlyCents + extraIpsCents, input.maxChargeCents);
+    assertCovered(expected?.price ?? list, await getBalance(organizationId));
+  }
 
   const keyIds = [...new Set(input.sshKeyIds ?? [])];
   const keys = keyIds.length
@@ -963,6 +969,7 @@ export async function createInstance(
     if (staffTest) return { id: inst.id, charge: null };
     // Last, so the wallet is locked for as short as possible: the whole first month, or no order.
     const balanceNano = await lockWallet(tx, organizationId);
+    assertAgreedPrice(price.monthlyCents + extraIpsCents, input.maxChargeCents);
     assertCovered(price, balanceNano);
     const charge = await chargeVps(tx, {
       organizationId,

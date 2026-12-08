@@ -13,6 +13,15 @@ export function savePendingPurchase<T>(key: string, value: T): void {
   }
 }
 
+/** Another checkout starts in this tab: one that was left with the Back button is off. */
+export function dropPendingPurchases(): void {
+  try {
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith("inrent:buy:")) sessionStorage.removeItem(key);
+  } catch {
+    // Storage blocked: nothing was saved either.
+  }
+}
+
 export function takePendingPurchase<T>(key: string): T | null {
   try {
     const raw = sessionStorage.getItem(`inrent:buy:${key}`);

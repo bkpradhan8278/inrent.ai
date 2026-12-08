@@ -266,6 +266,22 @@ export function CreateServer({
   );
   const planNames = new Map(catalog.plans.map((p) => [p.slug, p.name]));
 
+  // Credits may arrive without a payment on this page (a UPI payment INRENT adds by hand): keep
+  // looking while the wallet is short.
+  const waitingForCredits = ready && !enough && topUp.status === "idle" && !pending;
+  React.useEffect(() => {
+    if (!waitingForCredits) return;
+    const again = () => {
+      if (document.visibilityState === "visible") setPriceTick((n) => n + 1);
+    };
+    const timer = setInterval(again, 20_000);
+    window.addEventListener("focus", again);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", again);
+    };
+  }, [waitingForCredits]);
+
   function applyCoupon() {
     const code = normalizeCouponCode(couponText);
     if (code) setCoupon(code);
@@ -273,7 +289,7 @@ export function CreateServer({
 
   async function place(order: CreateInstanceInput) {
     const r = await run(() => createServerAction(order), { refresh: false });
-    // The wallet or the free addresses may have changed: price it again.
+    // The price, the wallet or the free addresses may have changed: price it again.
     if (!r) {
       setPreview(null);
       return setPriceTick((n) => n + 1);
@@ -314,6 +330,7 @@ export function CreateServer({
       sshKeyIds: windows || fromIso ? [] : keys,
       ...(fromIso ? { iso } : {}),
       extraIps,
+      maxChargeCents: quote.dueNowCents,
     };
     if (enough) return void place(order);
     const p: PendingOrder = { orgId, order, price: JSON.parse(previewKey) as VpsOrderPriceInput, agreedCents: quote.dueNowCents };
@@ -367,7 +384,7 @@ export function CreateServer({
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
       {/* The choices stay as they were paid for while a payment is on its way. */}
-      <div className={cn("grid content-start gap-4", topUp.busy && "opacity-60")} inert={topUp.busy || pending}>
+      <div className={cn("grid content-start gap-4", topUp.status !== "idle" && "opacity-60")} inert={topUp.status !== "idle" || pending}>
         {offers.length ? (
           <section aria-label="Offers" className="flex items-start gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-[13px]" data-testid="vps-offers">
             <Gift className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
@@ -715,7 +732,7 @@ export function CreateServer({
             ))}
           </dl>
           <div className="border-t border-border px-5 py-4">
-            <div className="mb-3" inert={topUp.busy || pending}>
+            <div className="mb-3" inert={topUp.status !== "idle" || pending}>
               {coupon ? (
                 <div className="grid gap-1.5">
                   <div className="flex items-center justify-between gap-2">

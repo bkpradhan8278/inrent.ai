@@ -666,6 +666,11 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     const serverId = id(c, "id", "Server");
     const b = await body(c, actionSchema);
     if (b.type === "reinstall") {
+      // A failed server whose paid month is over pays a new one with its reinstall.
+      if (ctx.auth.keySpendLimitNano != null) {
+        const row = await guarded(() => loadInstance(serverId, { organizationId: ctx.organizationId }));
+        if (row.status === "ERROR" && !row.staffTest && row.billedThrough <= new Date()) refuseSpendLimitedKey(ctx.auth, "pay for a new month");
+      }
       const sshKeyIds = await resolveSshKeys(ctx.organizationId, b.ssh_keys);
       const { rootPassword } = await guarded(() => reinstallInstance(ctx.userId, ctx.organizationId, serverId, { image: b.image, sshKeyIds }, ctx.meta));
       return c.json(

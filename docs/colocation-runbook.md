@@ -163,8 +163,8 @@ Do not book the move until every line is ticked or consciously accepted.
 - [ ] **2FA** enrolled on the owner's account (Admin refuses access without it) and the backup codes
       stored offline.
 - [ ] **Razorpay live keys** in `/opt/inrent/.env.production`. Without payments nobody can add
-      credits, and a server order needs one day of its price in the wallet, so opening the region
-      without them sells nothing.
+      credits, and a server order takes the whole first month from the wallet, so without
+      them you add every customer's credits by hand (UPI).
 - [ ] **GST and invoices:** decision with the CA before the first paid order (`invoices.enabled` and
       `gst.enabled` are off).
 - [ ] **Plan prices and bandwidth** confirmed in **Admin → Plans**.
@@ -746,7 +746,7 @@ with a short note.
 - [ ] **Reset root password** works.
 - [ ] Backup and restore: server page → **Backups → Back up now**, wait for it to finish, then
       **Restore** that backup; the server comes back and still logs in.
-- [ ] Delete the server: the VM disappears from Proxmox and its address goes to **Quarantine**
+- [ ] Delete the server: the VM disappears from Proxmox and its address is **Free** again
       (Regions & IPs).
 - [ ] Optional: one Windows test server (staff only) gets RDP; a server from an ISO boots.
 

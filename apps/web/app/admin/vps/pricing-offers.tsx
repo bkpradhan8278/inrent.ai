@@ -196,7 +196,7 @@ export function CustomPricingCard({
             </Badge>
           </div>
           <p className="mt-1 text-[12.5px] text-fg-muted">
-            Customers choose vCPU, memory and SSD (shared CPU, Linux only) and pay this formula,
+            Customers choose vCPU, memory and SSD (shared CPU; Windows from 2 vCPU and 2 GB) and pay this formula,
             rounded up to a whole rupee. Transfer and disk and network limits come from the dearest
             shared plan that costs no more than the custom size. Existing servers keep the price
             they were ordered at. Customers only ever see prices, never these numbers.

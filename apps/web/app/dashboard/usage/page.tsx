@@ -294,7 +294,7 @@ async function VpsMonitoring({ organizationId, canCreate }: { organizationId: st
           )}
         </div>
         <StatCard label="Spent this month" value={formatMoney(spend.monthToDateNano)} icon={Coins} tone="accent" hint="From your wallet, alongside AI usage" />
-        <StatCard label="Monthly run-rate" value={formatCents(spend.monthlyRunRateCents)} icon={Gauge} hint="If every billable server runs all month" />
+        <StatCard label="Monthly run-rate" value={formatCents(spend.monthlyRunRateCents)} icon={Gauge} hint="What your servers cost each month" />
         <StatCard
           label="Needs attention"
           value={attention}

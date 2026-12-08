@@ -17,7 +17,7 @@ import { recordAudit } from "../audit";
 import { requireAdminPermission } from "../authz";
 import { adminUrl } from "../dashboardUrl";
 import { ValidationError } from "../errors";
-import { notify } from "../notifications";
+import { billingContacts, notify } from "../notifications";
 import { enqueueEmail } from "../queue";
 import { resumeOrDeleteServer, vpsResumeNeeds } from "./billing";
 import { VPS_JOB_PRIORITY } from "./lanes";
@@ -228,8 +228,26 @@ async function checkSuspendedServer(s: ParkedServer, now: Date): Promise<"remind
  * went off unpaid. Queued once per notice. False when staff exist and no email could be queued.
  */
 async function alertStaff(s: ParkedServer, n: { topUp: string; by: string | null; key: string }): Promise<boolean> {
-  const recipients = await vpsStaffRecipients();
   const title = `${s.name} of ${s.organization.name} is off: its renewal was not paid`;
+  // A customer who signed up with a phone number only sees the notice in the console.
+  const contacts = await billingContacts(s.organizationId);
+  const call = contacts.emailable
+    ? ""
+    : `This customer has no email address, so nothing was sent to them: call them${contacts.phones.length ? ` on ${contacts.phones.join(" or ")}` : ""}. `;
+  return emailVpsStaff(n.key, {
+    subject: `[INRENT SUSPENDED] ${call ? "Call the customer: " : ""}${title}${n.by ? `, deleted on ${n.by}` : ""}`,
+    title,
+    intro: `${call}The wallet did not cover the next month. The customer has to add ${n.topUp}${n.by ? ` by ${n.by}; after that the server is deleted with its disk, snapshots and backups` : ""}.`,
+    body: "If the customer paid you directly, add the credits to their wallet: the server starts within ten minutes. To keep the server without a payment, put it on hold in Cloud VPS.",
+  });
+}
+
+/** Queues an email to INRENT staff, once per `key`. False when staff exist and none could be queued. */
+export async function emailVpsStaff(
+  key: string,
+  mail: { subject: string; title: string; intro: string; body: string },
+): Promise<boolean> {
+  const recipients = await vpsStaffRecipients();
   const queued = await Promise.all(
     recipients.map((to) =>
       enqueueEmail(
@@ -237,15 +255,12 @@ async function alertStaff(s: ParkedServer, n: { topUp: string; by: string | null
         "notification",
         {
           name: "",
-          subject: `[INRENT SUSPENDED] ${title}${n.by ? `, deleted on ${n.by}` : ""}`,
-          title,
-          intro: `The wallet did not cover the next month. The customer has to add ${n.topUp}${n.by ? ` by ${n.by}; after that the server is deleted with its disk, snapshots and backups` : ""}.`,
-          body: "If the customer paid you directly, add the credits to their wallet: the server starts within ten minutes. To keep the server without a payment, put it on hold in Cloud VPS.",
+          ...mail,
           actionLabel: "Open Cloud VPS",
           actionUrl: adminUrl("/vps"),
           note: "You receive this because you are an INRENT platform administrator.",
         },
-        { jobId: `email:vps-suspended:${createHash("sha256").update(`${n.key}|${to}`).digest("hex").slice(0, 32)}` },
+        { jobId: `email:vps-staff:${createHash("sha256").update(`${key}|${to}`).digest("hex").slice(0, 32)}` },
       ),
     ),
   );

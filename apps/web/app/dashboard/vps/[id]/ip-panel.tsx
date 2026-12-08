@@ -78,7 +78,7 @@ export function IpPanel({
   const problem = current?.error ?? (q ? problemOf(q) : null);
 
   async function buy(p: Purchase) {
-    const r = await run(() => addIpsAction(s.id, { count: p.count, requestId: p.requestId }), {
+    const r = await run(() => addIpsAction(s.id, { count: p.count, requestId: p.requestId, maxChargeCents: p.agreedCents }), {
       success: p.count === 1 ? "IP address added" : `${p.count} IP addresses added`,
     });
     setQuote(null);

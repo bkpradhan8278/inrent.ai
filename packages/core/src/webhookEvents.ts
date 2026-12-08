@@ -13,7 +13,7 @@ export const WEBHOOK_EVENTS = {
   "server.created": "A Cloud VPS server was ordered and is being built.",
   "server.ready": "A server finished building and is running.",
   "server.failed": "A server could not be built, rebuilt, resumed or deleted, and is in the error state.",
-  "server.suspended": "A server was powered off by a suspension (empty wallet, workspace or INRENT staff).",
+  "server.suspended": "A server was powered off by a suspension (unpaid renewal, workspace or INRENT staff).",
   "server.resumed": "A suspended server was started again.",
   "server.deleted": "A server and its disk, snapshots and backups were deleted.",
   "server.resized": "A server moved to another plan.",

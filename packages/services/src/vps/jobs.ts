@@ -23,6 +23,7 @@ import {
 } from "./billing";
 import { emitCopyEvent, emitServerEvent, serverEventServer } from "./events";
 import {
+  emailVpsStaff,
   enforceSuspendedServerLifecycle,
   getSuspendedDeleteDays,
   purgeBackupsTurnedOff,
@@ -33,7 +34,7 @@ import { IsoUrlError, resolveIsoUrl } from "./isoUrl";
 import { nameserversOf } from "./instances";
 import { activeDiscountTerms } from "./orderPrice";
 import { applyNetworkAfterStart, heldIp, networkDiskReplaced, reconcileNetworks, UNASSIGNED_IP } from "./ipPool";
-import { getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
+import { busyVpsJobWhere, getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
 import { nodeStorageOf, STORAGE_FULL_BACKUP_SKIPPED, STORAGE_FULL_SNAPSHOT } from "./storage";
 import {
@@ -1395,6 +1396,14 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       email: { audience: "admins", actionLabel: "Open server" },
     });
     await emitServerEvent("server.failed", inst.organizationId, inst.id, { operation: "provision" });
+    const held = await prisma.vpsIpAddress.count({ where: { instanceId: inst.id } });
+    if (held)
+      await emailVpsStaff(`vps-build-failed:${job.id}`, {
+        subject: `[INRENT FAILED] ${inst.name} could not be built and still holds ${held} public IP address${held === 1 ? "" : "es"}`,
+        title: `${inst.name} could not be built`,
+        intro: `The order was refunded, but the half-built machine keeps ${held} public IP address${held === 1 ? "" : "es"} until the server is deleted. Delete it in Cloud VPS once you have looked at the error.`,
+        body: message,
+      });
     return;
   }
   if (job.kind.startsWith("snapshot.") || job.kind === "backup.restore") {
@@ -1534,6 +1543,16 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
     await setStatus(inst, "ERROR", {
       lastError: job.kind === "instance.delete" ? `Delete failed: ${message}` : message,
     });
+    if (job.kind === "instance.delete") {
+      // Once a day for as long as it keeps failing (retryFailedDeletes).
+      await emailVpsStaff(`vps-delete-failed:${job.id}:${new Date().toISOString().slice(0, 10)}`, {
+        subject: `[INRENT FAILED] ${inst.name} could not be deleted`,
+        title: `${inst.name} could not be deleted`,
+        intro: "Its machine may still be running, and its disk and public IP addresses are not released. The delete is tried again every hour; check the machine it runs on.",
+        body: message,
+      });
+      if (job.payload.requeued) return;
+    }
     await emitServerEvent("server.failed", inst.organizationId, inst.id, {
       operation: job.kind === "instance.delete" ? "delete" : "reinstall",
     });
@@ -1656,7 +1675,8 @@ async function runHandler(
     log("vps job done", { kind: job.kind, id: job.id, ms: Date.now() - started });
     return "done";
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    // Postgres refuses a NUL in a text, and the text may come from a customer's server.
+    const message = (err instanceof Error ? err.message : String(err)).replaceAll("\0", " ");
     const retryable = !(err instanceof DriverError) || err.retryable;
     if (retryable && job.attempts < job.maxAttempts) {
       const backoff = 15 * 2 ** (job.attempts - 1);
@@ -1833,7 +1853,63 @@ async function finishFailedJobs(now: Date): Promise<void> {
 }
 
 /**
- * Hourly clean-up: old metrics, the IP quarantine, stale jobs, unfinished extra IPs, the anti-spoofing backfill,
+ * Queues deletes again that failed for good (the hypervisor did not answer for a minute): until one
+ * works the machine runs unpaid, the disk is not erased as announced and the addresses are not free.
+ * Only while the delete is the last thing anyone asked for: a customer may have reinstalled the
+ * server since, to keep it.
+ */
+async function retryFailedDeletes(now: Date): Promise<void> {
+  const failed = await prisma.vpsJob.findMany({
+    where: {
+      kind: "instance.delete",
+      status: "FAILED",
+      // Not one whose worker is still dealing with the failure.
+      finishedAt: { lt: new Date(now.getTime() - VPS_JOB_STALE_MS) },
+      instance: { status: { in: ["ERROR", "DELETING"] }, deletedAt: null },
+    },
+    distinct: ["instanceId"],
+    orderBy: { createdAt: "desc" },
+    select: { id: true, instanceId: true, createdAt: true, payload: true },
+    take: 200,
+  });
+  for (const j of failed) {
+    const instanceId = j.instanceId!;
+    await prisma
+      .$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${instanceId}::uuid FOR UPDATE`;
+        const wanted = await tx.vpsInstance.count({
+          where: { id: instanceId, status: { in: ["ERROR", "DELETING"] }, deletedAt: null },
+        });
+        const other = await tx.vpsJob.count({
+          where: {
+            instanceId,
+            id: { not: j.id },
+            OR: [
+              busyVpsJobWhere,
+              { createdAt: { gt: j.createdAt }, kind: { notIn: ["network.apply", "firewall.apply", "snapshot.delete"] } },
+            ],
+          },
+        });
+        if (!wanted || other) return;
+        const moved = await tx.vpsJob.updateMany({
+          where: { id: j.id, status: "FAILED" },
+          data: {
+            status: "QUEUED",
+            attempts: 0,
+            runAt: now,
+            lockedAt: null,
+            finishedAt: null,
+            payload: { ...(j.payload as Prisma.JsonObject), requeued: true },
+          },
+        });
+        if (moved.count) await tx.vpsInstance.update({ where: { id: instanceId }, data: { status: "DELETING" } });
+      })
+      .catch((e) => console.error(`Could not retry the delete of server ${instanceId}: ${e instanceof Error ? e.message : String(e)}`));
+  }
+}
+
+/**
+ * Hourly clean-up: old metrics, the IP quarantine, stale jobs, failed deletes, unfinished extra IPs, the anti-spoofing backfill,
  * backups kept after backups were turned off, and expired customer ISOs.
  */
 export async function vpsJanitor(): Promise<{
@@ -1850,6 +1926,7 @@ export async function vpsJanitor(): Promise<{
     data: { status: "FREE" },
   });
   await recoverStaleVpsJobs(new Date(now));
+  await retryFailedDeletes(new Date(now));
   await reconcileNetworks(new Date(now));
   await reconcileNetworkPolicy();
   const backupsPurged = await purgeBackupsTurnedOff(new Date(now));

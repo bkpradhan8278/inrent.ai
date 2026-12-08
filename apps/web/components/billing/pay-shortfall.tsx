@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import Link from "@/components/ui/link";
 import { formatCents } from "@/components/vps/format";
+import { dropPendingPurchases } from "@/lib/pending-purchase";
 import { defaultProvider, MAX_TOP_UP_PAISE, openCheckout, topUpPaise, totalToPay, type PaymentOptions } from "./checkout";
 
 /** What a check of the wallet found: paise still missing, a reason not to go on, or null (try again). */
@@ -70,6 +71,7 @@ export function useTopUp(payment: PaymentOptions) {
 
   const pay = async (shortfallCents: number, c: Continue, opts: { returnTo?: string; beforeRedirect?: () => void } = {}) => {
     setStatus("opening");
+    dropPendingPurchases();
     try {
       const error = await openCheckout({
         creditsPaise: topUpPaise(shortfallCents),

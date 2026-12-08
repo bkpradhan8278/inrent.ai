@@ -1596,14 +1596,16 @@ export class ProxmoxDriver implements VirtDriver {
       await new Promise((r) => setTimeout(r, interval));
       let s: { exited?: number | boolean; exitcode?: number; signal?: number; "err-data"?: string };
       try {
-        s = await this.request("GET", `${agent}/exec-status?pid=${pid}`);
+        s = await this.request("GET", `${agent}/exec-status?pid=${encodeURIComponent(pid)}`);
       } catch (e) {
         return refused(e);
       }
       if (!s.exited) continue;
       if (s.exitcode === 0) return { state: "applied" };
-      const lines = (s["err-data"] ?? "").split(/\r?\n/).map((l) => l.trim());
-      return { state: "failed", detail: lines.filter(Boolean).at(-1)?.slice(0, 200) || `exit code ${s.exitcode ?? "unknown"}` };
+      // The customer's server wrote all of this: no control characters (Postgres refuses a NUL).
+      const clean = (l: string) => l.trim().slice(0, 200).replace(/[\p{Cc}\p{Cs}]/gu, " ").trim();
+      const detail = String(s["err-data"] ?? "").split(/\r?\n/).map(clean).filter(Boolean).at(-1);
+      return { state: "failed", detail: detail ?? `exit code ${Number.isInteger(s.exitcode) ? s.exitcode : "unknown"}` };
     }
     return { state: "failed", detail: "the server did not answer in time" };
   }

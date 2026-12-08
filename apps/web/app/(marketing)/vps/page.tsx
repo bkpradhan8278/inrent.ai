@@ -197,7 +197,7 @@ export default async function VpsMarketingPage() {
                   <div>
                     <h3 className="text-[15px] font-semibold text-fg">Custom size</h3>
                     <p className="mt-1 text-[13.5px] leading-relaxed text-fg-muted">
-                      None of these fit? Choose {custom.limits.vcpuMin}–{custom.limits.vcpuMax} shared vCPU, {custom.limits.ramGbMin}–{custom.limits.ramGbMax} GB of memory and {custom.limits.diskGbMin}–{custom.limits.diskGbMax} GB of SSD, with {formatTransfer(VPS_TRAFFIC_INCLUDED_GB)} transfer/month included. The console shows the exact price as you choose, and you can resize to a plan or another custom size later. Linux images only.
+                      None of these fit? Choose {custom.limits.vcpuMin}–{custom.limits.vcpuMax} shared vCPU, {custom.limits.ramGbMin}–{custom.limits.ramGbMax} GB of memory and {custom.limits.diskGbMin}–{custom.limits.diskGbMax} GB of SSD, with {formatTransfer(VPS_TRAFFIC_INCLUDED_GB)} transfer/month included. The console shows the exact price as you choose, and you can resize to a plan or another custom size later.
                     </p>
                   </div>
                 </div>

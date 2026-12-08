@@ -185,8 +185,8 @@ export async function deleteSnapshotAction(id: string, snapshotId: string) {
   return run(({ userId, orgId, meta }) => deleteSnapshot(userId, orgId, id, snapshotId, meta), server(id));
 }
 
-export async function setBackupsAction(id: string, enabled: boolean) {
-  return run(({ userId, orgId, meta }) => setBackups(userId, orgId, id, enabled, meta), server(id));
+export async function setBackupsAction(id: string, enabled: boolean, maxChargeCents?: number) {
+  return run(({ userId, orgId, meta }) => setBackups(userId, orgId, id, enabled, meta, maxChargeCents), server(id));
 }
 
 /** What turning backups on costs now (the rest of the paid month) and then every month. */
@@ -200,7 +200,7 @@ export async function previewIpsAction(id: string, count: number) {
 }
 
 /** `requestId`: one per purchase, so a repeated call never buys twice. */
-export async function addIpsAction(id: string, input: { count: number; requestId: string }) {
+export async function addIpsAction(id: string, input: { count: number; requestId: string; maxChargeCents: number }) {
   return run(({ userId, orgId, meta }) => addExtraIps(userId, orgId, id, input, meta), server(id));
 }
 
@@ -212,9 +212,9 @@ export async function backupNowAction(id: string) {
   return run(({ userId, orgId, meta }) => backupNow(userId, orgId, id, meta), server(id));
 }
 
-/** `target`: a plan slug, or `{ custom: { vcpu, ramGb, diskGb } }`. */
-export async function resizeServerAction(id: string, target: ResizeTarget) {
-  return run(({ userId, orgId, meta }) => resizeInstance(userId, orgId, id, target, meta), server(id));
+/** `target`: a plan slug, or `{ custom: { vcpu, ramGb, diskGb } }`. `maxChargeCents`: the "due now" shown. */
+export async function resizeServerAction(id: string, target: ResizeTarget, maxChargeCents: number) {
+  return run(({ userId, orgId, meta }) => resizeInstance(userId, orgId, id, target, meta, maxChargeCents), server(id));
 }
 
 /** The resize tab's live price for a plan or custom size (read-only). */

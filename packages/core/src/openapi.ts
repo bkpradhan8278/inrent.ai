@@ -86,7 +86,7 @@ const computePaths = {
       operationId: "getComputeCustomSizes",
       summary: "Custom sizes on sale (compute:read)",
       description:
-        "Instead of a plan, a server can have a custom size: you choose the vCPUs, memory and SSD within these limits (shared CPU only, Linux images only). available is false while INRENT does not sell custom sizes. Get the exact price of a size from GET /compute/quote.",
+        "Instead of a plan, a server can have a custom size: you choose the vCPUs, memory and SSD within these limits (shared CPU only; Windows starts at 2 vCPU and 2 GB). available is false while INRENT does not sell custom sizes. Get the exact price of a size from GET /compute/quote.",
       responses: { "200": one("Custom size limits and the smallest size's price", "CustomSizesResponse"), ...vpsErr("403", "429") },
     },
   },
@@ -668,7 +668,7 @@ const computeSchemas = {
       region: { type: "string", description: "Region slug from GET /compute/regions" },
       image: { type: "string", description: "Image slug from GET /compute/images" },
       plan: { type: "string", description: "Plan slug from GET /compute/plans. Give plan or custom, not both." },
-      custom: { ...ref("CustomSize"), description: "A custom size instead of a plan (GET /compute/custom-sizes). Shared CPU, Linux images only." },
+      custom: { ...ref("CustomSize"), description: "A custom size instead of a plan (GET /compute/custom-sizes). Shared CPU; Windows starts at 2 vCPU and 2 GB." },
       coupon: { type: "string", description: "A coupon code. Without one, the best automatic offer that fits applies (GET /compute/offers)." },
       extra_ips: { type: "integer", minimum: 0, maximum: 9, default: 0, description: "Extra public IPv4 addresses, on top of the one included" },
       ssh_keys: { type: "array", items: { type: "string" }, description: "SSH key ids or SHA256 fingerprints from GET /compute/ssh-keys" },
@@ -745,7 +745,7 @@ const webhookSchemas = {
       reason: {
         type: "string",
         enum: ["billing", "org", "admin", "requested", "staff", "suspended_expired"],
-        description: "server.suspended: billing (wallet empty), org (workspace suspended) or admin (INRENT staff). server.deleted: requested (by you), staff, or suspended_expired (left suspended for an empty wallet until its deletion date).",
+        description: "server.suspended: billing (its renewal was not paid), org (workspace suspended) or admin (INRENT staff). server.deleted: requested (by you), staff, or suspended_expired (left suspended with its renewal unpaid until its deletion date).",
       },
       scheduled_deletion_at: { type: ["string", "null"], format: "date-time", description: "server.suspended only: when the server is deleted if the wallet does not cover it again; null when it is not scheduled for deletion." },
       operation: { type: "string", enum: ["provision", "reinstall", "delete", "resume"], description: "server.failed only: what could not be done." },
