@@ -149,11 +149,11 @@ async function endedAgo(id: string, agoMs: number) {
   return end;
 }
 
-/** Suspends a server through the real rules: its month ended, the wallet was short, the grace is over. */
+/** Suspends a server through the real rules: its month ended and the wallet was short. */
 async function suspendUnpaid(id: string) {
-  await endedAgo(id, 25 * HOUR);
+  await endedAgo(id, 60_000);
   await setBalance(0n);
-  await sweepVpsBilling(new Date(Date.now() - 25 * HOUR + 1000));
+  await sweepVpsBilling();
   expect(await enforceVpsBalances()).toMatchObject({ suspended: 1 });
   await drain();
   expect(await row(id)).toMatchObject({ status: "SUSPENDED", suspendedReason: "billing" });
@@ -294,7 +294,7 @@ describe("renewals", () => {
     const now = new Date(b.billedThrough.getTime() + HOUR);
     await Promise.all([renewInstance(a.id, now), renewInstance(b.id, now), sweepVpsBilling(now)]);
     expect(await balance()).toBe(71n * RUPEE);
-    expect(await prisma.vpsInstance.count({ where: { graceStartedAt: { not: null } } })).toBe(1);
+    expect(await prisma.vpsInstance.count({ where: { billedThrough: { lte: now } } })).toBe(1);
   });
 
   it("charge an IP bought mid-month only for what it is not paid for, then on the server's date", async () => {
@@ -321,37 +321,37 @@ describe("renewals", () => {
 });
 
 describe("a renewal the wallet does not cover", () => {
-  it("keeps running for 24 hours with a notice, then is suspended without debt", async () => {
+  it("is powered off straight away, once, without debt, and the notice names the amount and the deletion time", async () => {
     const s = await running();
     await setBalance(100n * RUPEE);
-    await endedAgo(s.id, HOUR);
+    expect(await enforceVpsBalances(new Date(s.billedThrough.getTime() - 1000))).toMatchObject({ suspended: 0 });
+    await endedAgo(s.id, 1000);
     await sweepVpsBilling();
-    expect(await enforceVpsBalances()).toEqual({ suspended: 0, resumed: 0, warned: 1 });
-    expect(await enforceVpsBalances()).toMatchObject({ warned: 0 });
-    expect((await notices("vps.renewal_failed"))[0]!.body).toMatch(/costs ₹729.* has ₹100.*Add ₹629/);
-    const almost = new Date(Date.now() + 23.9 * HOUR);
-    await sweepVpsBilling(almost);
-    expect(await enforceVpsBalances(almost)).toMatchObject({ suspended: 0 });
-
-    await prisma.vpsInstance.update({ where: { id: s.id }, data: { graceStartedAt: new Date(Date.now() - 24 * HOUR) } });
     const both = await Promise.all([enforceVpsBalances(), enforceVpsBalances()]);
     expect(both.reduce((n, r) => n + r.suspended, 0)).toBe(1);
     expect(await drain()).toEqual(["instance.suspend:done"]);
-    expect(await row(s.id)).toMatchObject({ status: "SUSPENDED", suspendedReason: "billing" });
+    const off = await row(s.id);
+    expect(off).toMatchObject({ status: "SUSPENDED", suspendedReason: "billing" });
+    expect(off.ips).toHaveLength(1);
     expect(await balance()).toBe(100n * RUPEE);
-    expect((await row(s.id)).ips).toHaveLength(1);
+    const [notice, ...more] = await notices("vps.suspended");
+    expect(more).toHaveLength(0);
+    expect(notice!.body).toMatch(/Add ₹629(\.00)? or more by \d+ \w+ \d{4}, \d+:\d\d [ap]m IST .*Otherwise it is deleted then.*cannot be undone\.$/);
+    expect(await enforceVpsBalances()).toEqual({ suspended: 0, resumed: 0, warned: 0 });
   });
 
-  it("is paid from the old date when credits arrive within the grace, and a queued power-off is dropped", async () => {
+  it("is paid from the old date when credits arrive before the power-off runs, even if no sweep ran since", async () => {
     const s = await running();
-    const end = await endedAgo(s.id, 25 * HOUR);
+    const end = await endedAgo(s.id, HOUR);
     await setBalance(0n);
-    await sweepVpsBilling(new Date(Date.now() - 24.5 * HOUR));
     expect(await enforceVpsBalances()).toMatchObject({ suspended: 1 });
     await setBalance(729n * RUPEE);
-    await sweepVpsBilling();
+    const stop = vi.spyOn(SimulatorDriver.prototype, "stopVm");
     expect(await drain()).toEqual(["instance.suspend:done"]);
-    expect(await row(s.id)).toMatchObject({ status: "RUNNING", billedThrough: addMonthsUtc(end, 1), graceStartedAt: null });
+    expect(stop).not.toHaveBeenCalled();
+    expect(await row(s.id)).toMatchObject({ status: "RUNNING", billedThrough: addMonthsUtc(end, 1) });
+    expect(await balance()).toBe(0n);
+    expect(await notices("vps.suspended")).toHaveLength(0);
   });
 
   it("is reminded every day from 7 days before, once a day, and not when the wallet covers it", async () => {
@@ -369,7 +369,25 @@ describe("a renewal the wallet does not cover", () => {
     }
     const sent = await notices("vps.renewal_reminder");
     expect(sent).toHaveLength(7);
-    expect(sent[0]!.body).toMatch(/^a, b renew on .* for ₹1,458.*Add ₹458/);
+    expect(sent[0]!.body).toMatch(
+      /^a, b renew on .* for ₹1,458.*Add ₹458.* before \d+ \w+ \d{4}, \d+:\d\d [ap]m IST\. .*powered off then and deleted 24 hours later/,
+    );
+  });
+
+  it("keeps the deletion warning inside the 500 characters of a notice, whatever the names and amounts", async () => {
+    const ids: string[] = [];
+    for (const c of ["a", "b", "c", "d"]) ids.push((await running({ name: c.repeat(63) })).id);
+    const off = await running({ name: "off" });
+    await suspendUnpaid(off.id); // adds "In all, ... is due by then."
+    const end = new Date(Date.now() + 3 * DAY);
+    await prisma.vpsInstance.updateMany({
+      where: { id: { in: ids } },
+      data: { priceMonthlyCents: 12_345_678, billedThrough: end, billingAnchorAt: addMonthsUtc(end, -1) },
+    });
+    await setBalance(1n * RUPEE);
+    expect(await enforceVpsBalances()).toMatchObject({ warned: 1 });
+    const [sent] = await notices("vps.renewal_reminder");
+    expect(sent!.body).toMatch(/and 1 more renew on .*In all, .*deleted 24 hours later with their disks, snapshots and backups\.$/);
   });
 });
 
@@ -386,7 +404,7 @@ describe("starting again", () => {
     expect(await drain()).toEqual(["instance.unsuspend:done", "network.apply:done"]);
     expect(await balance()).toBe(71n * RUPEE);
     const after = await row(s.id);
-    expect(after).toMatchObject({ status: "RUNNING", suspendedReason: null, graceStartedAt: null });
+    expect(after).toMatchObject({ status: "RUNNING", suspendedReason: null });
     expect(after.billingAnchorAt.getTime()).toBeGreaterThanOrEqual(before);
     expect(after.billedThrough).toEqual(addMonthsUtc(after.billingAnchorAt, 1));
   });

@@ -156,12 +156,12 @@ const setBalance = (organizationId: string, balanceNano: bigint) =>
 const balanceOf = async (organizationId: string) =>
   (await prisma.creditBalance.findUniqueOrThrow({ where: { organizationId } })).balanceNano;
 
-/** The server's paid month and its 24 hours of grace are over: the next balance check suspends it if unpaid. */
-async function graceOver(id: string) {
-  const end = new Date(Date.now() - 25 * 3_600_000);
+/** The server's paid month is over: the next balance check suspends it if unpaid. */
+async function monthOver(id: string) {
+  const end = new Date(Date.now() - 60_000);
   await prisma.vpsInstance.update({
     where: { id },
-    data: { billedThrough: end, billingAnchorAt: addMonthsUtc(end, -1), graceStartedAt: end },
+    data: { billedThrough: end, billingAnchorAt: addMonthsUtc(end, -1) },
   });
 }
 
@@ -442,7 +442,7 @@ describe("Cloud VPS wallet rules", () => {
     expect(await enforceVpsBalances()).toEqual({ suspended: 0, resumed: 0, warned: 1 });
     expect(await enforceVpsBalances()).toMatchObject({ warned: 0 }); // once
 
-    await graceOver(server.id);
+    await monthOver(server.id);
     expect(await enforceVpsBalances()).toMatchObject({ suspended: 1 });
     await drain();
     expect(await prisma.vpsInstance.findUniqueOrThrow({ where: { id: server.id } })).toMatchObject({
@@ -606,7 +606,7 @@ describe("Cloud VPS suspensions and jobs already queued", () => {
     const admin = await staffAdmin();
     const server = await runningServer(user.id, org.id);
     await setBalance(org.id, -25n * RUPEE);
-    await graceOver(server.id);
+    await monthOver(server.id);
     await enforceVpsBalances();
     await drain();
     expect(await row(server.id)).toMatchObject({ status: "SUSPENDED", suspendedReason: "billing" });
@@ -626,7 +626,7 @@ describe("Cloud VPS suspensions and jobs already queued", () => {
     const admin = await staffAdmin();
     const server = await runningServer(user.id, org.id);
     await setBalance(org.id, -25n * RUPEE);
-    await graceOver(server.id);
+    await monthOver(server.id);
     await enforceVpsBalances();
     await drain();
     await setBalance(org.id, 1000n * RUPEE);
@@ -736,8 +736,8 @@ describe("Cloud VPS wallet rules for free and mixed workspaces", () => {
     const paid = await runningServer(user.id, org.id, "web-1");
     const free = await runningServer(user.id, org.id, "staff-test", { staffTest: true });
     await setBalance(org.id, -1000n * RUPEE);
-    await graceOver(paid.id);
-    await graceOver(free.id);
+    await monthOver(paid.id);
+    await monthOver(free.id);
     expect(await enforceVpsBalances()).toMatchObject({ suspended: 1 });
     await drain();
     expect((await row(paid.id)).status).toBe("SUSPENDED");
@@ -761,32 +761,21 @@ describe("Cloud VPS wallet rules for free and mixed workspaces", () => {
     const { user, org } = await setup();
     const server = await runningServer(user.id, org.id);
     await setBalance(org.id, -25n * RUPEE); // a card payment was refunded, say
-    await graceOver(server.id);
+    await monthOver(server.id);
     h.added.length = 0;
     await enforceVpsBalances();
+    await drain();
     expect(await balanceOf(org.id)).toBe(-25n * RUPEE); // suspending charges nothing
     const notice = await prisma.notification.findFirstOrThrow({
       where: { organizationId: org.id, type: "vps.suspended" },
     });
-    expect(notice.body).toContain("Add ₹755.00 or more");
-    expect(emailSubjects()).toContain("Action needed: your INRENT server web-1 was suspended");
-    await drain();
+    expect(notice.body).toContain("Add ₹755 or more");
+    expect(emailSubjects().filter((x) => /^Action needed: your INRENT server web-1 is off and will be deleted on /.test(x ?? ""))).toHaveLength(1);
 
     await setBalance(org.id, MONTH);
     expect(await enforceVpsBalances()).toMatchObject({ resumed: 1 });
     await drain();
     expect((await row(server.id)).status).toBe("RUNNING");
-  });
-
-  it("emails the billing contacts when a renewal could not be paid", async () => {
-    const { user, org } = await setup();
-    const server = await runningServer(user.id, org.id);
-    await setBalance(org.id, 10n * RUPEE);
-    await graceOver(server.id);
-    await prisma.vpsInstance.update({ where: { id: server.id }, data: { graceStartedAt: new Date() } });
-    h.added.length = 0;
-    expect(await enforceVpsBalances()).toEqual({ suspended: 0, resumed: 0, warned: 1 });
-    expect(emailSubjects()).toContain("Action needed: your INRENT server web-1 could not be renewed");
   });
 });
 

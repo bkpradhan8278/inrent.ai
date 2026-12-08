@@ -1543,9 +1543,6 @@ model VpsInstance {
   // Backups paid until here, as a share of backupsPriceCents (the server price they were paid on).
   backupsPaidThrough    DateTime?
   backupsPriceCents     Int?
-  // When the wallet first could not pay the renewal that is due now: the 24 hours of grace run from
-  // here. Null when no renewal is owed.
-  graceStartedAt        DateTime?
   // The extra IPv4 addresses changed (or the disk was replaced) at this time, and the change has not
   // reached the inside of the server yet: the "network.apply" job clears it.
   networkPendingAt      DateTime?

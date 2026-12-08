@@ -1,6 +1,8 @@
 import {
   discountEndAfterBreak,
+  deletionDelayText,
   formatLifecycleDate,
+  formatLifecycleMoment,
   formatMoney,
   formatPaise,
   NANO_PER_PAISA,
@@ -8,7 +10,6 @@ import {
   nextVpsPeriod,
   paiseToNano,
   renewalReminderDay,
-  VPS_RENEWAL_GRACE_MS,
   VPS_RENEWAL_REMINDER_DAYS,
   vpsPeriodStart,
   type VpsPeriod,
@@ -19,8 +20,8 @@ import { applyLedgerEntry, notifyLowBalance } from "../billing";
 import { ServiceError } from "../errors";
 import { notify } from "../notifications";
 import { heldIp } from "./ipPool";
-import { busyVpsJobWhere } from "./lanes";
-import { getSuspendedDeleteDays } from "./lifecycle";
+import { busyVpsJobWhere, VPS_JOB_PRIORITY } from "./lanes";
+import { enforceSuspendedServerLifecycle, getSuspendedDeleteDays } from "./lifecycle";
 import { effectiveMonthlyCents, periodCost, shortfallCents, type PeriodCost } from "./pricing";
 
 /**
@@ -31,9 +32,9 @@ import { effectiveMonthlyCents, periodCost, shortfallCents, type PeriodCost } fr
  * - Every charge holds the server's row lock, then the wallet's (always in that order), checks that
  *   the wallet covers it and writes the ledger entry together with the server's new period. Two
  *   workers, a retry or a crash can therefore never charge a period twice or overdraw the wallet.
- * - A renewal the wallet cannot pay: 24 hours of grace, then the server is powered off (disk and
- *   IPs kept). It starts again, with a new month from then on, once the wallet covers one. Servers
- *   left suspended for "vps.suspended_delete_days" days are deleted (lifecycle.ts).
+ * - A renewal the wallet cannot pay: the server is powered off straight away, there is no grace. It
+ *   starts again, with a new month from then on, once the wallet covers one. Servers left suspended
+ *   for "vps.suspended_delete_days" days (1 = 24 hours) are deleted (lifecycle.ts).
  * - A server held by staff or with its organization keeps its paid period.
  * - Deleting a server refunds nothing, except the whole order when it was never built.
  * - Staff test servers cost 0: they renew for nothing and are never suspended.
@@ -151,6 +152,7 @@ const billedSelect = {
   deletedAt: true,
   staffTest: true,
   suspendedReason: true,
+  suspendedAt: true,
   priceMonthlyCents: true,
   listPriceMonthlyCents: true,
   discountEndsAt: true,
@@ -159,7 +161,6 @@ const billedSelect = {
   backupsEnabled: true,
   billedThrough: true,
   billingAnchorAt: true,
-  graceStartedAt: true,
   orderRefundedAt: true,
   organization: { select: { suspendedAt: true, deletedAt: true } },
   ips: { where: heldIp, select: { isPrimary: true, priceMonthlyCents: true, paidThrough: true } },
@@ -209,7 +210,6 @@ async function payPeriod(tx: TransactionClient, row: BilledRow, period: VpsPerio
       billingAnchorAt: period.anchor,
       periodPriceCents: cost.serverCents,
       ...(row.backupsEnabled ? { backupsPaidThrough: period.end, backupsPriceCents: cost.serverCents } : {}),
-      graceStartedAt: null,
     },
   });
   await tx.vpsIpAddress.updateMany({
@@ -263,8 +263,6 @@ export async function renewInstance(instanceId: string, now = new Date()): Promi
       const ended = await endDiscountLocked(tx, row, period.start);
       const paid = await payPeriod(tx, ended ? { ...row, ...ended.patch } : row, period);
       if (paid.paid) return { ended, charge: paid.charge, organizationId: row.organizationId };
-      // Kept for the whole grace: later attempts do not move its start.
-      if (!row.graceStartedAt) await tx.vpsInstance.update({ where: { id: row.id }, data: { graceStartedAt: now } });
       return { ended, charge: null };
     });
     if (!r) return result;
@@ -365,7 +363,7 @@ export async function refundUnbuiltServer(tx: TransactionClient, instanceId: str
     WHERE id = ${row.id}::uuid AND "couponId" IS NOT NULL AND "listPriceMonthlyCents" IS NOT NULL`;
   await tx.vpsInstance.update({
     where: { id: row.id },
-    data: { orderRefundedAt: now, billedThrough: now, graceStartedAt: null },
+    data: { orderRefundedAt: now, billedThrough: now },
   });
 }
 
@@ -544,7 +542,7 @@ export async function sweepVpsDiscounts(now = new Date()): Promise<{ ended: numb
   return { ended };
 }
 
-// ── Grace, suspension, reminders ─────────────────────────────────────────────
+// ── Suspension, reminders ─────────────────────────────────────────────
 
 function byOrganization<T extends { organizationId: string }>(rows: T[]): Map<string, T[]> {
   const map = new Map<string, T[]>();
@@ -561,14 +559,17 @@ function nextCostNano(row: BilledRow, now: Date): bigint {
 
 const sum = (values: bigint[]) => values.reduce((a, b) => a + b, 0n);
 
-/** "9 Dec 2026, 4:30 pm" in India time. */
-const formatMoment = (d: Date) =>
-  `${formatLifecycleDate(d)}, ${new Intl.DateTimeFormat("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }).format(d)}`;
+/** "web-1, web-2 and 3 more": a notice keeps only its first 500 characters. */
+const serverNames = (servers: Array<{ name: string }>) =>
+  servers
+    .slice(0, 3)
+    .map((s) => s.name)
+    .join(", ") + (servers.length > 3 ? ` and ${servers.length - 3} more` : "");
 
 /**
  * The wallet rules for Cloud VPS, run by the worker every ten minutes after the renewals:
- * - A renewal the wallet could not pay: tell the customer at once, power the server off (disk and
- *   IPs kept) after 24 hours of grace.
+ * - A renewal the wallet could not pay: power the server off now. The customer and staff are told
+ *   once it is off, with the time it will be deleted (lifecycle.ts).
  * - Remind every day, from 7 days before, of a renewal the wallet does not cover.
  * - Start servers suspended for billing that the wallet covers again.
  */
@@ -618,44 +619,9 @@ async function enforceOrganization(
   const active = servers.filter((s) => s.status !== "SUSPENDED" && cost(s) > 0n);
   const parkedNano = sum(servers.filter((s) => s.status === "SUSPENDED").map(cost));
 
-  const owing = active.filter((s) => s.billedThrough <= now && s.graceStartedAt);
-  const owedNano = parkedNano + sum(owing.map(cost));
-  for (const s of owing) {
-    const offAt = new Date(s.graceStartedAt!.getTime() + VPS_RENEWAL_GRACE_MS);
-    if (now < offAt) {
-      const sent = await notify({
-        organizationId,
-        type: "vps.renewal_failed",
-        title: `${s.name} could not be renewed`,
-        body: `The paid month of ${s.name} ended on ${formatLifecycleDate(s.billedThrough)}. Renewing it costs ${formatMoney(cost(s))} and your wallet has ${formatMoney(balance)}. Add ${missing(owedNano, balance)} or more by ${formatMoment(offAt)}, or the server is powered off then. Its disk and IP addresses are kept.`,
-        link: "/dashboard/billing",
-        dedupeKey: `vps-renewal-failed:${s.id}:${s.billedThrough.toISOString()}`,
-        email: {
-          audience: "billing",
-          subject: `Action needed: your INRENT server ${s.name} could not be renewed`,
-          actionLabel: "Add credits",
-        },
-      });
-      if (sent) warned++;
-      continue;
-    }
+  for (const s of active.filter((x) => x.billedThrough <= now)) {
     // One last try: credits may have arrived since the renewals ran.
-    if (!(await renewInstance(s.id, now)).due || !(await queueBillingSuspend(s.id, now))) continue;
-    suspended++;
-    const days = await getSuspendedDeleteDays();
-    await notify({
-      organizationId,
-      type: "vps.suspended",
-      title: `${s.name} was suspended: its renewal was not paid`,
-      body: `The server was powered off; its disk and IP addresses are kept${days ? ` for ${days} days, after which the server is deleted` : ""}. A new month costs ${formatMoney(cost(s))} and your wallet has ${formatMoney(balance)}. Add ${missing(owedNano, balance)} or more and it starts again automatically within ten minutes.`,
-      link: "/dashboard/billing",
-      dedupeKey: `vps-suspended:${s.id}:${s.billedThrough.toISOString()}`,
-      email: {
-        audience: "billing",
-        subject: `Action needed: your INRENT server ${s.name} was suspended`,
-        actionLabel: "Add credits",
-      },
-    });
+    if ((await renewInstance(s.id, now)).due && (await queueBillingSuspend(s.id, now))) suspended++;
   }
 
   // One reminder a day per renewal date, naming every server that renews on that date.
@@ -665,6 +631,7 @@ async function enforceOrganization(
     const date = formatLifecycleDate(s.billedThrough);
     if (day) steps.set(`${date}:d${day}`, { date, day });
   }
+  const days = steps.size ? await getSuspendedDeleteDays() : 0;
   for (const [key, { date }] of steps) {
     const group = active.filter((s) => s.billedThrough > now && formatLifecycleDate(s.billedThrough) === date);
     const last = Math.max(...group.map((s) => s.billedThrough.getTime()));
@@ -672,16 +639,22 @@ async function enforceOrganization(
     if (balance >= dueNano) continue;
     const groupNano = sum(group.map(cost));
     const one = group.length === 1;
+    // Each server goes off at the minute its own month ends: the first of them is the deadline.
+    const offAt = formatLifecycleMoment(group[0]!.billedThrough);
+    const deleted = days
+      ? ` and deleted ${deletionDelayText(days)} later with ${one ? "its disk" : "their disks"}, snapshots and backups`
+      : "";
     const sent = await notify({
       organizationId,
       type: "vps.renewal_reminder",
       title: `${one ? group[0]!.name : `${group.length} servers`} ${one ? "renews" : "renew"} on ${date}: add credits`,
-      body: `${group.map((s) => s.name).join(", ")} ${one ? "renews" : "renew"} on ${date} for ${formatMoney(groupNano)}.${dueNano > groupNano ? ` In all, ${formatMoney(dueNano)} is due for your servers by then.` : ""} Your wallet has ${formatMoney(balance)}. Add ${missing(dueNano, balance)} or more before that date to keep them running.`,
+      body: `${serverNames(group)} ${one ? "renews" : "renew"} on ${date} for ${formatMoney(groupNano)}.${dueNano > groupNano ? ` In all, ${formatMoney(dueNano)} is due by then.` : ""} Your wallet has ${formatMoney(balance)}. Add ${missing(dueNano, balance)} or more before ${offAt}. ${one ? "Otherwise the server is" : "Servers the wallet does not cover are"} powered off then${deleted}.`,
       link: "/dashboard/billing",
       dedupeKey: `vps-renewal-reminder:${organizationId}:${key}`,
       email: {
         audience: "billing",
         subject: `${one ? `Your INRENT server ${group[0]!.name} renews` : "Your INRENT servers renew"} on ${date}: add credits`,
+        lines: group.length > 3 ? [`Servers: ${group.map((s) => s.name).join(", ")}`] : [],
         actionLabel: "Add credits",
       },
     });
@@ -690,7 +663,7 @@ async function enforceOrganization(
   return { suspended, warned };
 }
 
-/** Queues the power-off of a server whose grace is over, unless it was paid or got busy meanwhile. */
+/** Queues the power-off of a server whose month is over, unless it was paid or got busy meanwhile. */
 async function queueBillingSuspend(instanceId: string, now: Date): Promise<boolean> {
   return prisma.$transaction(async (tx) => {
     const row = await lockServer(tx, instanceId);
@@ -698,9 +671,7 @@ async function queueBillingSuspend(instanceId: string, now: Date): Promise<boole
       !row ||
       row.deletedAt ||
       (row.status !== "RUNNING" && row.status !== "STOPPED") ||
-      row.billedThrough > now ||
-      !row.graceStartedAt ||
-      now.getTime() < row.graceStartedAt.getTime() + VPS_RENEWAL_GRACE_MS
+      row.billedThrough > now
     )
       return false;
     // A busy server waits for the next round. A queued automatic backup does not hold the
@@ -780,6 +751,68 @@ export async function resumeFundedVpsServers(organizationId?: string, now = new 
 }
 
 /**
+ * The last step before a server left suspended for billing is deleted. Under its row lock everything
+ * is checked again and the wallet is tried once more: if it covers a new month, the server starts
+ * instead. Otherwise the normal delete job is queued. `suspendedAt` and `days` are what the customer
+ * was told about; null (nothing done) when they changed, or the server is busy or held.
+ */
+export async function resumeOrDeleteServer(
+  instanceId: string,
+  suspendedAt: Date,
+  days: number,
+  now: Date,
+): Promise<"resumed" | "deleted" | null> {
+  const r = await prisma.$transaction(async (tx) => {
+    const row = await lockServer(tx, instanceId);
+    if (
+      !row ||
+      row.deletedAt ||
+      row.staffTest ||
+      row.status !== "SUSPENDED" ||
+      row.suspendedReason !== "billing" ||
+      row.suspendedAt?.getTime() !== suspendedAt.getTime() ||
+      row.organization.suspendedAt ||
+      (await activeJobs(tx, instanceId))
+    )
+      return null;
+    const start = await startAgain(tx, row, now, {});
+    if (start.started) return { outcome: "resumed" as const, row, ended: start.ended, charge: start.charge };
+    await tx.vpsInstance.update({ where: { id: row.id }, data: { status: "DELETING" } });
+    await tx.vpsJob.create({
+      data: {
+        kind: "instance.delete",
+        instanceId: row.id,
+        organizationId: row.organizationId,
+        payload: { reason: "suspended_expired", suspendedDays: days },
+        priority: VPS_JOB_PRIORITY.BACKGROUND,
+      },
+    });
+    await recordAudit(
+      {
+        organizationId: row.organizationId,
+        actorType: "SYSTEM",
+        action: "vps.auto_deleted",
+        targetType: "vps_instance",
+        targetId: row.id,
+        metadata: {
+          name: row.name,
+          suspendedAt: suspendedAt.toISOString(),
+          days,
+          costNano: start.costNano.toString(),
+          balanceNano: start.balanceNano.toString(),
+        },
+      },
+      tx,
+    );
+    return { outcome: "deleted" as const, row, ended: null, charge: null };
+  });
+  if (!r) return null;
+  await discountEndedNotice(r.ended);
+  await afterVpsCharge(r.row.organizationId, r.charge);
+  return r.outcome;
+}
+
+/**
  * Staff release a suspended server: it starts now if its period is still paid or the wallet covers
  * a new month. Otherwise it goes back under the wallet's rules ("waiting") and starts by itself
  * once the wallet covers it. Null when it is no longer suspended, or busy.
@@ -804,15 +837,11 @@ export async function releaseHeldServer(instanceId: string, now = new Date()): P
     await afterVpsCharge(row.organizationId, r.charge);
     return "started";
   }
-  await notify({
-    organizationId: row.organizationId,
-    type: "vps.suspended",
-    title: `${row.name} can start again: add credits`,
-    body: `INRENT released this server, but its paid month is over. A new month costs ${formatMoney(r.costNano)} and your wallet has ${formatMoney(r.balanceNano)}. Add ${missing(r.costNano, r.balanceNano)} or more and it starts automatically within ten minutes.`,
-    link: "/dashboard/billing",
-    dedupeKey: `vps-released:${row.id}:${now.getTime()}`,
-    email: { audience: "billing", actionLabel: "Add credits" },
-  });
+  // Back under the wallet's rules: the same notice as any suspension, with the amount to add and the
+  // time it is deleted. The billing check sends it if this fails.
+  await enforceSuspendedServerLifecycle(now, row.id).catch((err) =>
+    console.error(`Could not send the suspension notice for server ${row.id}: ${errorText(err)}`),
+  );
   return "waiting";
 }
 

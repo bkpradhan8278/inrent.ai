@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { addMonthsUtc } from "@inrent/core";
+import { addMonthsUtc, formatLifecycleMoment } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { setOrganizationSuspended } from "../../src/admin";
 import { aad, encrypt } from "../../src/secrets";
@@ -7,7 +7,7 @@ import { createOrg, createUser, resetDatabase } from "../../src/testing";
 import { enforceVpsBalances } from "../../src/vps/billing";
 import { adminVpsInstanceAction } from "../../src/vps/admin";
 import { createInstance } from "../../src/vps/instances";
-import { claimVpsJob, runVpsJob, vpsJanitor } from "../../src/vps/jobs";
+import { claimVpsJob, runVpsJob } from "../../src/vps/jobs";
 import {
   enforceSuspendedServerLifecycle,
   invalidateLifecycleCache,
@@ -23,7 +23,7 @@ import { DriverError, SimulatorDriver } from "../../src/vps/virt";
  */
 
 /** Emails and webhook deliveries go to queues: record what was queued instead of reaching Redis. */
-const h = vi.hoisted(() => ({ added: [] as Array<{ name: string; data: unknown }> }));
+const h = vi.hoisted(() => ({ added: [] as Array<{ name: string; data: unknown }>, down: false }));
 vi.mock("bullmq", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
@@ -31,6 +31,7 @@ vi.mock("bullmq", async (importOriginal) => {
     Queue: class {
       constructor(readonly name: string) {}
       async add(name: string, data: unknown) {
+        if (h.down) throw new Error("Redis is down");
         h.added.push({ name, data });
         return { id: String(h.added.length) };
       }
@@ -52,6 +53,7 @@ beforeEach(async () => {
   await resetDatabase();
   invalidateLifecycleCache();
   h.added.length = 0;
+  h.down = false;
 });
 afterEach(() => vi.restoreAllMocks());
 afterAll(() => prisma.$disconnect());
@@ -132,12 +134,12 @@ const setBalance = (organizationId: string, balanceNano: bigint) =>
 
 const row = (id: string) => prisma.vpsInstance.findUniqueOrThrow({ where: { id } });
 
-/** Suspends servers for an empty wallet through the real wallet rules: their month and grace are over. */
+/** Suspends servers for an empty wallet through the real wallet rules: their month is over. */
 async function suspendForBilling(organizationId: string) {
-  const end = new Date(Date.now() - 1.1 * DAY);
+  const end = new Date(Date.now() - 60_000);
   await prisma.vpsInstance.updateMany({
     where: { organizationId, status: { in: ["RUNNING", "STOPPED"] } },
-    data: { billedThrough: end, billingAnchorAt: addMonthsUtc(end, -1), graceStartedAt: end },
+    data: { billedThrough: end, billingAnchorAt: addMonthsUtc(end, -1) },
   });
   await setBalance(organizationId, -1000n * RUPEE);
   expect((await enforceVpsBalances()).suspended).toBeGreaterThan(0);
@@ -147,9 +149,26 @@ async function suspendForBilling(organizationId: string) {
 /** Moves the start of a server's suspension into the past. */
 async function suspendedDaysAgo(id: string, days: number): Promise<Date> {
   const at = new Date(Date.now() - days * DAY);
-  await prisma.vpsInstance.update({ where: { id }, data: { suspendedAt: at } });
+  await prisma.vpsInstance.update({ where: { id }, data: { suspendedAt: at, billedThrough: at } });
   return at;
 }
+
+/** Staff set how long suspended servers are kept (the default is one day). */
+async function deleteAfter(days: number) {
+  const value = String(days);
+  await prisma.platformSetting.upsert({
+    where: { key: "vps.suspended_delete_days" },
+    create: { key: "vps.suspended_delete_days", value },
+    update: { value },
+  });
+  invalidateLifecycleCache();
+}
+
+const suspensionNotices = (organizationId: string) =>
+  prisma.notification.findMany({
+    where: { organizationId, type: "vps.suspended" },
+    orderBy: { createdAt: "asc" },
+  });
 
 const reminders = (organizationId: string) =>
   prisma.notification.findMany({
@@ -203,63 +222,42 @@ describe("Servers left suspended for an empty wallet", () => {
     expect(await row(server.id)).toMatchObject({ status: "RUNNING", suspendedAt: null });
   });
 
-  it("reminds on days 1, 3, 7 and 13, once each, and says when it will be deleted", async () => {
+  it("deletes 24 hours after the suspension, through the delete job, and not before", async () => {
     const { user, org } = await setup();
+    const staff = await createUser({ platformRole: "SUPER_ADMIN" });
     const server = await runningServer(user.id, org.id);
-    await suspendForBilling(org.id);
-    h.added.length = 0;
-
-    // Less than a day in: nothing yet.
-    await suspendedDaysAgo(server.id, 0.5);
-    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 0, deleted: 0 });
-
-    const at = await suspendedDaysAgo(server.id, 1.2);
-    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
-    // The janitor runs every hour: the same day sends nothing more.
-    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 0, deleted: 0 });
-    // Day 2 is not a reminder day: the day-1 reminder is the latest, already sent.
-    expect(await enforceSuspendedServerLifecycle(new Date(at.getTime() + 2.5 * DAY))).toEqual({
-      reminded: 0,
-      deleted: 0,
-    });
-    for (const day of [3, 7, 13]) {
-      expect(
-        await enforceSuspendedServerLifecycle(new Date(at.getTime() + (day + 0.1) * DAY)),
-      ).toEqual({ reminded: 1, deleted: 0 });
-    }
-    const sent = await reminders(org.id);
-    expect(sent.map((n) => n.dedupeKey?.split(":").pop())).toEqual(["d1of14", "d3of14", "d7of14", "d13of14"]);
-    expect(sent[0]!.body).toMatch(/suspended for 1 day because its renewal was not paid/);
-    expect(sent[0]!.body).toMatch(/deleted on \d{1,2} \w{3,4} \d{4}/);
-    expect(sent[0]!.body).toMatch(/Add ₹[\d,.]+ or more/);
-    expect(sent[3]!.title).toBe("web-1 will be deleted tomorrow");
-    const subjects = emailSubjects();
-    expect(subjects.filter((s) => /will be deleted/.test(s))).toHaveLength(4);
-    expect(subjects.at(-1)).toMatch(/^Final notice: your INRENT server web-1 will be deleted tomorrow$/);
-    expect((await row(server.id)).status).toBe("SUSPENDED");
-  });
-
-  it("deletes after 14 days through the delete job, a day after the final reminder", async () => {
-    const { user, org } = await setup();
-    const server = await runningServer(user.id, org.id);
-    await suspendForBilling(org.id);
     await subscribe(org.id);
-    const at = await suspendedDaysAgo(server.id, 13.2);
-    expect(await enforceSuspendedServerLifecycle()).toMatchObject({ reminded: 1, deleted: 0 });
+    h.added.length = 0;
+    await suspendForBilling(org.id);
+    const { suspendedAt } = await row(server.id);
 
-    // Fourteen days in, and the final reminder went out more than a day ago.
-    const later = new Date(at.getTime() + 14.3 * DAY);
-    expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 1 });
-    expect(await row(server.id)).toMatchObject({ status: "DELETING" });
-    const job = await prisma.vpsJob.findFirstOrThrow({
-      where: { instanceId: server.id, kind: "instance.delete" },
+    // The customer and staff are told as soon as it is off, once, with the exact time and amount.
+    const deleteAt = new Date(suspendedAt!.getTime() + DAY);
+    const [notice, ...more] = await suspensionNotices(org.id);
+    expect(more).toHaveLength(0);
+    expect(notice!.body).toMatch(/Add ₹1,730(\.00)? or more by/);
+    // Sent a moment after the power-off, and never a time that is earlier than the deletion can be.
+    const promised = [deleteAt, new Date(notice!.createdAt.getTime() + DAY)].map(formatLifecycleMoment);
+    expect(promised.some((t) => notice!.body!.includes(t))).toBe(true);
+    const toStaff = h.added.filter((j) => (j.data as { to?: string }).to === staff.email);
+    expect(toStaff).toHaveLength(1);
+    expect((toStaff[0]!.data as { data: Record<string, string> }).data).toMatchObject({
+      subject: expect.stringMatching(/^\[INRENT SUSPENDED\] web-1 of .* is off: its renewal was not paid, deleted on .* IST$/),
+      intro: expect.stringMatching(/has to add ₹1,730/),
     });
-    expect(job.payload).toMatchObject({ reason: "suspended_expired", suspendedDays: 14 });
-    expect(
-      await prisma.auditLog.count({ where: { action: "vps.auto_deleted", targetId: server.id } }),
-    ).toBe(1);
-    // Queued once: the next janitor run finds nothing to do.
-    expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 0 });
+    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 0, deleted: 0 });
+
+    const after = (ms: number) => new Date(notice!.createdAt.getTime() + ms);
+    expect(await enforceSuspendedServerLifecycle(after(DAY - 1000))).toEqual({ reminded: 0, deleted: 0 });
+    const both = await Promise.all([
+      enforceSuspendedServerLifecycle(after(DAY + 1000)),
+      enforceSuspendedServerLifecycle(after(DAY + 1000)),
+    ]);
+    expect(both.reduce((n, r) => n + r.deleted, 0)).toBe(1);
+    expect(await row(server.id)).toMatchObject({ status: "DELETING" });
+    const job = await prisma.vpsJob.findFirstOrThrow({ where: { instanceId: server.id, kind: "instance.delete" } });
+    expect(job.payload).toMatchObject({ reason: "suspended_expired", suspendedDays: 1 });
+    expect(await prisma.auditLog.count({ where: { action: "vps.auto_deleted", targetId: server.id } })).toBe(1);
 
     expect(await drain()).toEqual(["instance.delete:done"]);
     expect(await row(server.id)).toMatchObject({ status: "DELETED" });
@@ -267,10 +265,8 @@ describe("Servers left suspended for an empty wallet", () => {
     expect(
       await prisma.vpsIpAddress.findUniqueOrThrow({ where: { address: "203.0.113.10" } }),
     ).toMatchObject({ status: "FREE", instanceId: null, releasedAt: expect.any(Date) });
-    const notice = await prisma.notification.findFirstOrThrow({
-      where: { organizationId: org.id, type: "vps.deleted" },
-    });
-    expect(notice.body).toMatch(/suspended for 14 days because its renewal was not paid/);
+    const gone = await prisma.notification.findFirstOrThrow({ where: { organizationId: org.id, type: "vps.deleted" } });
+    expect(gone.body).toMatch(/suspended for 24 hours because its renewal was not paid/);
     const deleted = (await events()).find((e) => e.type === "server.deleted");
     expect(deleted?.data).toMatchObject({
       reason: "suspended_expired",
@@ -278,47 +274,96 @@ describe("Servers left suspended for an empty wallet", () => {
     });
   });
 
-  it("never deletes a server less than a day after the final reminder, even when it is late", async () => {
+  it("never deletes less than 24 hours after the notice, even when the worker was down", async () => {
     const { user, org } = await setup();
     const server = await runningServer(user.id, org.id);
     await suspendForBilling(org.id);
-    // The worker was down: the server is already 20 days in and no reminder went out.
-    const at = await suspendedDaysAgo(server.id, 20);
+    // The worker died right after the power-off, and comes back three days later.
+    await prisma.notification.deleteMany({ where: { organizationId: org.id, type: "vps.suspended" } });
+    await suspendedDaysAgo(server.id, 3);
     expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
-    const [final] = await reminders(org.id);
-    expect(final!.dedupeKey).toMatch(/:d13of14$/);
-    expect(final!.title).toBe("web-1 will be deleted tomorrow");
-    // Twelve hours later: still waiting.
-    expect(await enforceSuspendedServerLifecycle(new Date(Date.now() + 0.5 * DAY))).toEqual({
-      reminded: 0,
-      deleted: 0,
-    });
-    expect(await enforceSuspendedServerLifecycle(new Date(Date.now() + 1.05 * DAY))).toEqual({
-      reminded: 0,
-      deleted: 1,
-    });
-    expect(at).toBeInstanceOf(Date);
+    const [notice] = await suspensionNotices(org.id);
+    const told = notice!.createdAt.getTime();
+    const times = [told + DAY, told + DAY - 60_000].map((t) => formatLifecycleMoment(new Date(t)));
+    expect(times.some((t) => notice!.body!.includes(t))).toBe(true);
+    expect(await enforceSuspendedServerLifecycle(new Date(told + 0.99 * DAY))).toEqual({ reminded: 0, deleted: 0 });
+    expect(await enforceSuspendedServerLifecycle(new Date(told + 1.01 * DAY))).toEqual({ reminded: 0, deleted: 1 });
   });
 
-  it("does not delete a server whose wallet covers it again, or one busy with a job", async () => {
+  it("waits with the notice, and so with the deletion, until the staff alert can be queued", async () => {
+    const { user, org } = await setup();
+    await createUser({ platformRole: "SUPER_ADMIN" });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const server = await runningServer(user.id, org.id);
+    h.down = true;
+    await suspendForBilling(org.id);
+    expect(await suspensionNotices(org.id)).toHaveLength(0);
+    expect(await enforceSuspendedServerLifecycle(new Date(Date.now() + 3 * DAY))).toEqual({ reminded: 0, deleted: 0 });
+    h.down = false;
+    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
+    expect((await row(server.id)).status).toBe("SUSPENDED");
+  });
+
+  it("starts the server instead when the wallet covers it at the last moment, and waits for a busy one", async () => {
     const { user, org } = await setup();
     const server = await runningServer(user.id, org.id);
     await suspendForBilling(org.id);
-    const at = await suspendedDaysAgo(server.id, 13.5);
-    await enforceSuspendedServerLifecycle();
-    const later = new Date(at.getTime() + 15 * DAY);
+    const later = new Date(Date.now() + 1.5 * DAY);
 
-    // Topped up: the billing sweep starts it again within ten minutes; nothing is deleted.
-    await setBalance(org.id, 1_000n * RUPEE);
-    expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 0 });
-
-    // A resume already queued wins as well.
-    await prisma.vpsJob.create({
-      data: { kind: "instance.unsuspend", instanceId: server.id, organizationId: org.id, payload: {} },
+    const job = await prisma.vpsJob.create({
+      data: { kind: "firewall.apply", instanceId: server.id, organizationId: org.id, payload: {} },
     });
-    await setBalance(org.id, -1000n * RUPEE);
     expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 0 });
-    expect((await row(server.id)).status).toBe("SUSPENDED");
+    await prisma.vpsJob.delete({ where: { id: job.id } });
+
+    // Topped up, and no billing sweep ran since: the deletion itself pays the month and starts it.
+    await setBalance(org.id, 730n * RUPEE);
+    expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 0 });
+    expect(await drain()).toEqual(["instance.unsuspend:done"]);
+    expect(await row(server.id)).toMatchObject({ status: "RUNNING", billedThrough: addMonthsUtc(later, 1) });
+    expect((await prisma.creditBalance.findUniqueOrThrow({ where: { organizationId: org.id } })).balanceNano).toBe(0n);
+  });
+
+  it("counts from the end of the month that was paid for a server that could not be started", async () => {
+    const { user, org } = await setup();
+    const server = await runningServer(user.id, org.id);
+    await suspendForBilling(org.id);
+    // Paid again, but the start never worked; that month ended an hour ago and the wallet is empty.
+    const old = new Date(Date.now() - 32 * DAY);
+    await prisma.vpsInstance.update({
+      where: { id: server.id },
+      data: { suspendedAt: old, billedThrough: new Date(Date.now() - 3_600_000) },
+    });
+    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
+    expect(await enforceSuspendedServerLifecycle(new Date(Date.now() + 0.9 * DAY))).toEqual({ reminded: 0, deleted: 0 });
+  });
+
+  it("never touches a free staff server", async () => {
+    const { user, org } = await setup();
+    const server = await runningServer(user.id, org.id);
+    await suspendForBilling(org.id);
+    await prisma.vpsInstance.update({ where: { id: server.id }, data: { staffTest: true } });
+    expect(await enforceSuspendedServerLifecycle(new Date(Date.now() + 30 * DAY))).toEqual({ reminded: 0, deleted: 0 });
+  });
+
+  it("belongs to the organization's hold when both suspensions meet, so a release gives a fresh day", async () => {
+    const { user, org } = await setup();
+    const admin = await createUser({ platformRole: "SUPER_ADMIN" });
+    const server = await runningServer(user.id, org.id);
+    await prisma.vpsInstance.update({ where: { id: server.id }, data: { billedThrough: new Date(Date.now() - 60_000) } });
+    await setBalance(org.id, 0n);
+    expect((await enforceVpsBalances()).suspended).toBe(1);
+    await setOrganizationSuspended(admin.id, org.id, true, "abuse report");
+    await drain();
+    expect(await row(server.id)).toMatchObject({ status: "SUSPENDED", suspendedReason: "org" });
+
+    // The wallet's suspension slipped in after the hold had looked: the hold's own job takes it over.
+    await prisma.vpsInstance.update({ where: { id: server.id }, data: { suspendedReason: "billing" } });
+    await prisma.vpsJob.create({
+      data: { kind: "instance.suspend", instanceId: server.id, organizationId: org.id, payload: { reason: "org" } },
+    });
+    await drain();
+    expect((await row(server.id)).suspendedReason).toBe("org");
   });
 
   it("leaves servers held for the workspace or by staff alone, and restarts the clock on release", async () => {
@@ -362,100 +407,77 @@ describe("Servers left suspended for an empty wallet", () => {
     const restored = await row(a.id);
     expect(restored).toMatchObject({ status: "SUSPENDED", suspendedReason: "billing" });
     expect(Date.now() - restored.suspendedAt!.getTime()).toBeLessThan(60_000);
-    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 0, deleted: 0 });
-    expect(await reminders(org.id)).toHaveLength(0);
+    // A new notice with a new time goes out; the one sent before the hold does not count.
+    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
+    expect(await enforceSuspendedServerLifecycle(new Date(Date.now() + 0.99 * DAY))).toEqual({ reminded: 0, deleted: 0 });
+    expect(await enforceSuspendedServerLifecycle(new Date(Date.now() + 1.01 * DAY))).toEqual({ reminded: 0, deleted: 1 });
+    expect((await row(b.id)).status).toBe("SUSPENDED");
   });
 
-  it("can be switched off, and changed, with the platform setting", async () => {
+  it("with a longer period, reminds on days 1, 3, 7 and the day before, once each, then deletes", async () => {
+    const { user, org } = await setup();
+    await deleteAfter(14);
+    const server = await runningServer(user.id, org.id);
+    await suspendForBilling(org.id);
+    h.added.length = 0;
+    const at = await suspendedDaysAgo(server.id, 1.2);
+    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
+    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 0, deleted: 0 });
+    const on = (day: number) => enforceSuspendedServerLifecycle(new Date(at.getTime() + day * DAY));
+    expect(await on(2.5)).toEqual({ reminded: 0, deleted: 0 });
+    for (const day of [3.1, 7.1, 13.1]) expect(await on(day)).toEqual({ reminded: 1, deleted: 0 });
+    const sent = await reminders(org.id);
+    expect(sent.map((n) => n.dedupeKey?.split(":").pop())).toEqual(["d1of14", "d3of14", "d7of14", "d13of14"]);
+    expect(sent[3]!.title).toBe("web-1 will be deleted tomorrow");
+    expect(emailSubjects().at(-1)).toMatch(/^Final notice: your INRENT server web-1 is off and will be deleted on /);
+    expect(await on(13.9)).toEqual({ reminded: 0, deleted: 0 });
+    expect(await on(14.1)).toEqual({ reminded: 0, deleted: 1 });
+  });
+
+  it("can be switched off, and never takes a notice sent under another setting as the final one", async () => {
     const { user, org } = await setup();
     const server = await runningServer(user.id, org.id);
     await suspendForBilling(org.id);
-    await suspendedDaysAgo(server.id, 40);
+    const at = await suspendedDaysAgo(server.id, 5.5);
+    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
+    const far = new Date(Date.now() + 2 * DAY);
 
+    // Off: the customer is told it is kept, and nothing is deleted. The cache is not asked.
     await prisma.platformSetting.create({ data: { key: "vps.suspended_delete_days", value: "0" } });
-    invalidateLifecycleCache();
-    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 0, deleted: 0 });
+    expect(await enforceSuspendedServerLifecycle(far)).toEqual({ reminded: 1, deleted: 0 });
+    expect((await suspensionNotices(org.id)).at(-1)!.body).toMatch(/Its disk and IP addresses are kept/);
+    expect(await enforceSuspendedServerLifecycle(new Date(far.getTime() + 60 * DAY))).toEqual({ reminded: 0, deleted: 0 });
 
-    await prisma.platformSetting.update({
-      where: { key: "vps.suspended_delete_days" },
-      data: { value: "5" },
-    });
-    invalidateLifecycleCache();
-    const at = await suspendedDaysAgo(server.id, 3.5);
-    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
-    expect((await reminders(org.id))[0]!.dedupeKey).toMatch(/:d3of5$/);
-    // Day 4 is the day before deletion with a 5-day period.
-    expect(await enforceSuspendedServerLifecycle(new Date(at.getTime() + 4.1 * DAY))).toEqual({
-      reminded: 1,
-      deleted: 0,
-    });
-    expect(await enforceSuspendedServerLifecycle(new Date(at.getTime() + 6 * DAY))).toEqual({
-      reminded: 0,
-      deleted: 1,
-    });
+    // Back to one day: the notice from before the change is old enough, but no longer the latest.
+    await deleteAfter(1);
+    expect(await enforceSuspendedServerLifecycle(far)).toEqual({ reminded: 1, deleted: 0 });
+    const keys = (await suspensionNotices(org.id)).map((n) => n.dedupeKey!).filter((k) => k.includes(`:${at.getTime()}:`));
+    expect(keys.map((k) => k.split(":").slice(-2).join(":"))).toEqual(["1:d0of1", "2:d0of0", "3:d0of1"]);
+    // Its row is stamped with the real clock: date it to the simulated moment it was sent.
+    await prisma.notification.update({ where: { dedupeKey: keys[2]! }, data: { createdAt: far } });
+    expect(await enforceSuspendedServerLifecycle(new Date(far.getTime() + 0.9 * DAY))).toEqual({ reminded: 0, deleted: 0 });
+    expect(await enforceSuspendedServerLifecycle(new Date(far.getTime() + 1.1 * DAY))).toEqual({ reminded: 0, deleted: 1 });
   });
 
-  it("never takes a reminder sent under another setting as the final notice", async () => {
-    const { user, org } = await setup();
-    const server = await runningServer(user.id, org.id);
-    await suspendForBilling(org.id);
-    const at = await suspendedDaysAgo(server.id, 7.1);
-    // 14 days: the day-7 reminder goes out with the day-14 date.
-    expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 1, deleted: 0 });
-    expect((await reminders(org.id)).map((n) => n.dedupeKey?.split(":").pop())).toEqual(["d7of14"]);
-
-    // Staff shorten the period to 8 days: day 7 is now the final reminder, not yet sent.
-    await prisma.platformSetting.create({ data: { key: "vps.suspended_delete_days", value: "8" } });
-    invalidateLifecycleCache();
-    const day8 = new Date(at.getTime() + 8 * DAY);
-    expect(await enforceSuspendedServerLifecycle(day8)).toEqual({ reminded: 1, deleted: 0 });
-    expect(await prisma.vpsJob.count({ where: { instanceId: server.id, kind: "instance.delete" } })).toBe(0);
-    const final = (await reminders(org.id)).at(-1)!;
-    expect(final.dedupeKey).toMatch(/:d7of8$/);
-    expect(final.title).toBe("web-1 will be deleted tomorrow");
-    // The row is stamped with the real clock: date it to the simulated day 8 it was sent on.
-    await prisma.notification.update({ where: { id: final.id }, data: { createdAt: day8 } });
-
-    // Not deleted before a full day after that final notice.
-    expect(
-      await enforceSuspendedServerLifecycle(new Date(day8.getTime() + 23 * 3_600_000)),
-    ).toEqual({ reminded: 0, deleted: 0 });
-    expect(await enforceSuspendedServerLifecycle(new Date(day8.getTime() + DAY + 60_000))).toEqual({
-      reminded: 0,
-      deleted: 1,
-    });
-    expect(await prisma.vpsJob.count({ where: { instanceId: server.id, kind: "instance.delete" } })).toBe(1);
-  });
-
-  it("keeps every server the wallet covers on its own; one is resumed, the other is judged again", async () => {
+  it("starts the server the wallet covers and deletes only the other", async () => {
     const { user, org } = await setup();
     const a = await runningServer(user.id, org.id, "web-1");
     const b = await runningServer(user.id, org.id, "web-2");
     await suspendForBilling(org.id);
-    await suspendedDaysAgo(a.id, 13.5);
-    await suspendedDaysAgo(b.id, 13.4);
+    await suspendedDaysAgo(a.id, 0.2);
+    await suspendedDaysAgo(b.id, 0.1);
+    h.added.length = 0;
     expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 2, deleted: 0 });
     // web-1 is resumed first, so starting web-2 takes the money for both.
-    const own = (await reminders(org.id)).map((n) => /Add (₹[\d,.]+) or more/.exec(n.body ?? "")?.[1]);
+    const own = (await suspensionNotices(org.id)).slice(-2).map((n) => /Add (₹[\d,]+)/.exec(n.body ?? "")?.[1]);
     expect(own).toEqual(["₹1,730", "₹2,460"]);
 
     // A partial top-up: a month of one server, not of both.
     await setBalance(org.id, 1_000n * RUPEE);
-    const later = new Date(Date.now() + 1.5 * DAY);
-    expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 0 });
-    await enforceVpsBalances();
+    expect(await enforceSuspendedServerLifecycle(new Date(Date.now() + 1.5 * DAY))).toEqual({ reminded: 0, deleted: 1 });
+    expect((await row(b.id)).status).toBe("DELETING");
     await drain();
     expect((await row(a.id)).status).toBe("RUNNING");
-    expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 1 });
-    expect((await row(b.id)).status).toBe("DELETING");
-  });
-
-  it("runs from the hourly janitor", async () => {
-    const { user, org } = await setup();
-    const server = await runningServer(user.id, org.id);
-    await suspendForBilling(org.id);
-    await suspendedDaysAgo(server.id, 1.5);
-    expect(await vpsJanitor()).toEqual({ reminded: 1, deleted: 0, backupsPurged: 0, isosExpired: 0 });
   });
 });
 
@@ -556,7 +578,7 @@ describe("Server and backup webhooks", () => {
     const suspended = (await events()).find((e) => e.type === "server.suspended")!;
     expect(suspended.data).toMatchObject({ reason: "billing", server: { status: "suspended" } });
     const deleteAt = new Date(String(suspended.data.scheduled_deletion_at));
-    expect(Math.round((deleteAt.getTime() - Date.now()) / DAY)).toBe(14);
+    expect(Math.round((deleteAt.getTime() - Date.now()) / DAY)).toBe(1);
 
     // Resumed.
     await setBalance(org.id, 10_000n * RUPEE);

@@ -16,7 +16,6 @@ import {
   planImageProblem,
   remoteAccessRule,
   VPS_MAX_IPS_PER_SERVER,
-  VPS_RENEWAL_GRACE_MS,
   vpsNodeCapacityFigures,
   type ProvisionStage,
   type ProvisionTrack,
@@ -117,20 +116,16 @@ export function nameserversOf(node: { driverConfig?: unknown } | null | undefine
   return list.split(/[\s,]+/).filter(Boolean);
 }
 
-/** When a server's next month starts, what it costs, and whether that is overdue (in its grace). */
+/** When a server's next month starts and what it costs. */
 function renewalOf(row: InstanceRow) {
   if (row.orderRefundedAt || row.status === "DELETING" || row.status === "DELETED") return null;
   const now = new Date();
   const renews = BILLABLE.includes(row.status) || row.status === "PROVISIONING" || row.billedThrough > now;
   // A suspended or failed server whose month is over pays a new one from the day it starts again.
   const period = renews ? nextVpsPeriod(row.billingAnchorAt, row.billedThrough) : newVpsPeriod(now);
-  const inGrace = BILLABLE.includes(row.status) && row.graceStartedAt !== null && row.billedThrough <= now;
   return {
     at: row.billedThrough.toISOString(),
     amountCents: periodCost(row, period).totalCents,
-    inGrace,
-    /** When the server is powered off unless the renewal is paid (in grace only). */
-    graceEndsAt: inGrace ? new Date(row.graceStartedAt!.getTime() + VPS_RENEWAL_GRACE_MS).toISOString() : null,
   };
 }
 

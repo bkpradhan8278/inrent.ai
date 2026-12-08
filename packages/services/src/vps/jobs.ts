@@ -5,6 +5,7 @@ import {
   guestOsOf,
   LIBRARY_ISO_MAX_BYTES,
   planLimitsOf,
+  deletionDelayText,
   scheduledDeletionAt,
   type IsoChecksumAlgorithm,
   formatLifecycleDate,
@@ -13,7 +14,13 @@ import { Prisma, prisma, type VpsInstanceStatus } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { notify } from "../notifications";
 import { aad, decrypt } from "../secrets";
-import { refundFailedResize, refundUnbuiltServer, refundUnstartableServer, sweepResizeRefunds } from "./billing";
+import {
+  refundFailedResize,
+  refundUnbuiltServer,
+  refundUnstartableServer,
+  renewInstance,
+  sweepResizeRefunds,
+} from "./billing";
 import { emitCopyEvent, emitServerEvent, serverEventServer } from "./events";
 import {
   enforceSuspendedServerLifecycle,
@@ -488,7 +495,7 @@ async function emitSuspended(
 ): Promise<void> {
   const row = await prisma.vpsInstance.findUnique({
     where: { id: inst.id },
-    select: { status: true, suspendedReason: true, suspendedAt: true },
+    select: { status: true, suspendedReason: true, suspendedAt: true, billedThrough: true },
   });
   if (row?.status !== "SUSPENDED") return;
   const deleteAt = scheduledDeletionAt(row, await getSuspendedDeleteDays());
@@ -710,23 +717,38 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
 
   async "instance.suspend"(job) {
     const { inst, driver } = await load(job);
+    const reason = String(job.payload.reason ?? "admin");
+    // The wallet suspended it while the organization was being suspended: the organization's hold
+    // counts, so a top-up cannot start it and the time spent held cannot get it deleted.
+    if (reason === "org" && inst.status === "SUSPENDED" && inst.organization.suspendedAt)
+      await prisma.vpsInstance.updateMany({
+        where: { id: inst.id, status: "SUSPENDED", suspendedReason: "billing" },
+        data: { suspendedReason: "org" },
+      });
     // A failed or departing server runs nothing, and "resuming" it later must not mark it running.
     if (["SUSPENDED", "ERROR", "DELETING", "DELETED"].includes(inst.status) || inst.deletedAt)
       return { skipped: true };
-    const reason = String(job.payload.reason ?? "admin");
     // Restored while this suspension waited in the queue: nothing to hold any more.
     if (reason === "org" && !inst.organization.suspendedAt)
       return { skipped: "organization restored" };
-    // Paid while this suspension waited in the queue.
-    if (reason === "billing" && inst.billedThrough > new Date()) return { skipped: "renewed" };
+    // Paid while this suspension waited in the queue, or covered by credits that just arrived.
+    if (reason === "billing") {
+      if (inst.billedThrough <= new Date()) await renewInstance(inst.id);
+      const { billedThrough } = await prisma.vpsInstance.findUniqueOrThrow({
+        where: { id: inst.id },
+        select: { billedThrough: true },
+      });
+      if (billedThrough > new Date()) return { skipped: "renewed" };
+    }
     // Stop whatever VM the server has, whatever its status says: a start or build that ran just
     // before may have left it running. stopVm does nothing for a VM that is off or gone.
     if (inst.driverRef) await driver.stopVm(inst.driverRef, true);
     // The organization may have been restored while the VM was stopping. Its release only moves
     // servers already suspended for it; this one goes under the wallet's rules instead, so the
     // next balance check starts it again when the wallet covers it.
+    // The other way round, an organization suspended meanwhile holds the server.
     const finalReason =
-      reason === "org" && !(await organizationSuspended(inst.organizationId)) ? "billing" : reason;
+      reason === "admin" ? reason : (await organizationSuspended(inst.organizationId)) ? "org" : "billing";
     const moved = await setStatus(inst, "SUSPENDED", { suspendedReason: finalReason }, [
       "RUNNING",
       "STOPPED",
@@ -734,7 +756,13 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       "REINSTALLING",
     ]);
     if (moved) await emitSuspended(inst, finalReason);
-    // Billing and organization suspensions send one notice for the whole workspace instead.
+    // Tells the customer and staff, with the time it is deleted. The billing check sends it if this
+    // fails: the server is never deleted without it.
+    if (finalReason === "billing")
+      await enforceSuspendedServerLifecycle(new Date(), inst.id).catch((e) =>
+        console.error(`Could not send the suspension notice for server ${inst.id}: ${e instanceof Error ? e.message : String(e)}`),
+      );
+    // An organization's suspension sends one notice for the whole workspace instead.
     if (reason === "admin") {
       await notify({
         organizationId: inst.organizationId,
@@ -860,7 +888,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       type: "vps.deleted",
       title: `${inst.name} was deleted`,
       body: expired
-        ? `The server had been suspended${days ? ` for ${days} days` : ""} because its renewal was not paid, so it was deleted as announced, together with its disk, snapshots and backups. Its IP addresses are released and nothing more is charged for it.`
+        ? `The server had been suspended${days ? ` for ${deletionDelayText(days)}` : ""} because its renewal was not paid, so it was deleted as announced, together with its disk, snapshots and backups. Its IP addresses are released and nothing more is charged for it.`
         : "The server, its disk, snapshots and backups were removed and it does not renew any more. Its IP addresses are released.",
       link: "/dashboard/vps",
       dedupeKey: `vps-deleted:${inst.id}`,
@@ -1805,12 +1833,10 @@ async function finishFailedJobs(now: Date): Promise<void> {
 }
 
 /**
- * Hourly clean-up: old metrics, the IP quarantine, stale jobs, unfinished extra IPs, the anti-spoofing backfill and the
- * lifecycle policy (servers left suspended for billing, backups kept after backups were turned off).
+ * Hourly clean-up: old metrics, the IP quarantine, stale jobs, unfinished extra IPs, the anti-spoofing backfill,
+ * backups kept after backups were turned off, and expired customer ISOs.
  */
 export async function vpsJanitor(): Promise<{
-  reminded: number;
-  deleted: number;
   backupsPurged: number;
   isosExpired: number;
 }> {
@@ -1826,11 +1852,10 @@ export async function vpsJanitor(): Promise<{
   await recoverStaleVpsJobs(new Date(now));
   await reconcileNetworks(new Date(now));
   await reconcileNetworkPolicy();
-  const lifecycle = await enforceSuspendedServerLifecycle(new Date(now));
   const backupsPurged = await purgeBackupsTurnedOff(new Date(now));
   // Customer ISOs are kept CUSTOMER_ISO_TTL_DAYS days.
   const isosExpired = await expireCustomerIsos(new Date(now));
-  return { ...lifecycle, backupsPurged, isosExpired };
+  return { backupsPurged, isosExpired };
 }
 
 /**

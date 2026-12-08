@@ -4,7 +4,7 @@ import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { backfillInvoices, getServerEnv } from "@inrent/services";
-import { checkGuestSetup, claimVpsJob, collectVpsMetrics, enforceVpsBalances, meterVpsTraffic, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, sweepVpsDiscounts, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
+import { checkGuestSetup, claimVpsJob, collectVpsMetrics, enforceSuspendedServerLifecycle, enforceVpsBalances, meterVpsTraffic, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, sweepVpsDiscounts, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -90,16 +90,19 @@ const workers = [
     const started = Date.now();
     switch (job.name) {
       case "vps-billing": {
-        // Renews servers whose paid month is over, then the wallet rules: grace and suspension,
-        // reminders, and starting servers the wallet covers again.
+        // Renews servers whose paid month is over, then the wallet rules: suspending unpaid servers,
+        // reminders, and starting servers the wallet covers again. Only after that, servers left
+        // suspended too long are deleted.
         const billed = await sweepVpsBilling();
         const balances = await enforceVpsBalances();
+        const lifecycle = await enforceSuspendedServerLifecycle();
+        if (lifecycle.reminded || lifecycle.deleted) logger.info(lifecycle, "vps lifecycle");
         if (billed.charged || balances.suspended || balances.resumed || balances.warned) logger.info({ ...balances, charged: billed.charged, totalNano: billed.totalNano.toString() }, "vps billing");
         break;
       }
       case "vps-janitor": {
-        const lifecycle = await vpsJanitor();
-        if (lifecycle.reminded || lifecycle.deleted || lifecycle.backupsPurged) logger.info(lifecycle, "vps lifecycle");
+        const cleaned = await vpsJanitor();
+        if (cleaned.backupsPurged) logger.info(cleaned, "vps clean-up");
         break;
       }
       case "vps-recover": {

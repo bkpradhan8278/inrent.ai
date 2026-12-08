@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import {
   formatLifecycleDate,
+  formatLifecycleMoment,
   formatPaise,
   parseSuspendedDeleteDays,
   planSuspendedServer,
+  suspensionClock,
   VPS_BACKUPS_KEPT_AFTER_OFF_DAYS,
   VPS_FINAL_NOTICE_MS,
   VPS_MAX_SUSPENDED_DELETE_DAYS,
@@ -12,22 +15,27 @@ import {
 import { prisma, type Prisma } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireAdminPermission } from "../authz";
+import { adminUrl } from "../dashboardUrl";
 import { ValidationError } from "../errors";
 import { notify } from "../notifications";
-import { vpsResumeNeeds } from "./billing";
+import { enqueueEmail } from "../queue";
+import { resumeOrDeleteServer, vpsResumeNeeds } from "./billing";
 import { VPS_JOB_PRIORITY } from "./lanes";
 import { shortfallCents } from "./pricing";
+import { vpsStaffRecipients } from "./storage";
 
 /**
- * Cloud VPS lifecycle policy, run by the hourly VPS janitor.
+ * Cloud VPS lifecycle policy, run by the worker.
  *
- * - A server suspended because the wallet ran out is deleted (through the normal delete job: disk,
- *   snapshots and backups go, its IP addresses go back to the pool) once it has been suspended for
- *   "vps.suspended_delete_days" days (default 14; 0 turns this off). Reminders are emailed to the
- *   workspace's billing contacts 1, 3 and 7 days in, and the day before. A server is never deleted
- *   less than a day after that last reminder went out, even if the worker was down for a while.
- *   Servers held for a workspace suspension (reason "org") or by INRENT staff ("admin") are never
- *   deleted by this.
+ * - A server suspended because the wallet did not cover its renewal is deleted (through the normal
+ *   delete job: disk, snapshots and backups go, its IP addresses go back to the pool) once it has
+ *   been suspended for "vps.suspended_delete_days" days (default 1 = 24 hours; 0 turns this off).
+ *   The workspace's billing contacts and INRENT staff are emailed as soon as it is off, with the
+ *   exact time and amount; with a longer period the customer is reminded 1, 3 and 7 days in and the
+ *   day before. Deleting cannot be undone, so it never happens less than a day after the last of
+ *   these notices was written (even if the worker was down for a while), and the wallet is tried
+ *   once more first. Servers held for a workspace suspension (reason "org") or by INRENT staff
+ *   ("admin") and free staff servers are never deleted by this.
  * - When a customer turns backups off, the automatic backups still kept are deleted 7 days later
  *   unless backups are turned on again. Manual backups are kept until the customer deletes them.
  */
@@ -37,13 +45,17 @@ const DAY_MS = 86_400_000;
 
 let cached: { at: number; days: number } | null = null;
 
-/** Days after which a server suspended for billing is deleted; 0 when auto-delete is off. */
-export async function getSuspendedDeleteDays(): Promise<number> {
-  if (cached && Date.now() - cached.at < TTL_MS) return cached.days;
+async function readSuspendedDeleteDays(): Promise<number> {
   const row = await prisma.platformSetting.findUnique({
     where: { key: VPS_SUSPENDED_DELETE_DAYS_SETTING },
   });
-  const days = parseSuspendedDeleteDays(row?.value);
+  return parseSuspendedDeleteDays(row?.value);
+}
+
+/** Days after which a server suspended for billing is deleted; 0 when auto-delete is off. */
+export async function getSuspendedDeleteDays(): Promise<number> {
+  if (cached && Date.now() - cached.at < TTL_MS) return cached.days;
+  const days = await readSuspendedDeleteDays();
   cached = { at: Date.now(), days };
   return days;
 }
@@ -85,167 +97,159 @@ export async function setSuspendedDeleteDays(adminUserId: string, days: number):
 /** "13 Dec 2026", in India time (shared with the console, so the page and the email agree). */
 export { formatLifecycleDate };
 
-// The policy length is part of the key: after staff change "vps.suspended_delete_days", a reminder
-// sent under the old setting (with an old date) never counts as the final notice for the new one,
-// so the latest reached reminder is sent once more with the new date.
-const reminderKey = (id: string, suspendedAt: Date, day: number, days: number) =>
-  `vps-delete-reminder:${id}:${suspendedAt.getTime()}:d${day}of${days}`;
+// ── Servers left suspended for billing ───────────────────────────────────────
 
-// ── Janitor ──────────────────────────────────────────────────────────────────
+const parkedSelect = {
+  id: true,
+  name: true,
+  organizationId: true,
+  suspendedAt: true,
+  billedThrough: true,
+  organization: { select: { name: true } },
+  jobs: { where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } },
+} satisfies Prisma.VpsInstanceSelect;
+
+type ParkedServer = Prisma.VpsInstanceGetPayload<{ select: typeof parkedSelect }>;
 
 /**
- * Sends the reminders that are due and deletes servers whose suspension ran out. Servers busy with
- * a job (a resume queued by a top-up, for one) wait for the next run, and so do servers whose
- * wallet already covers starting them again: the billing sweep resumes those within ten minutes.
+ * Worker, every ten minutes after the billing sweep (and for one server right after its suspension):
+ * sends the notices that are due and deletes servers whose suspension ran out. Servers busy with a
+ * job (a resume queued by a top-up, for one) are not deleted.
  */
 export async function enforceSuspendedServerLifecycle(
   now: Date = new Date(),
+  instanceId?: string,
 ): Promise<{ reminded: number; deleted: number }> {
-  const days = await getSuspendedDeleteDays();
-  if (!days) return { reminded: 0, deleted: 0 };
   const servers = await prisma.vpsInstance.findMany({
     where: {
+      ...(instanceId ? { id: instanceId } : {}),
       deletedAt: null,
+      staffTest: false,
       status: "SUSPENDED",
       suspendedReason: "billing",
-      suspendedAt: { lte: new Date(now.getTime() - DAY_MS) },
+      suspendedAt: { not: null },
+      // Still paid: it only waits to be started.
+      billedThrough: { lte: now },
       organization: { suspendedAt: null },
     },
-    select: {
-      id: true,
-      name: true,
-      organizationId: true,
-      suspendedAt: true,
-      jobs: { where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } },
-    },
-    orderBy: { suspendedAt: "asc" },
-    take: 500,
+    select: parkedSelect,
+    orderBy: [{ suspendedAt: "asc" }, { id: "asc" }],
   });
+  const result = { reminded: 0, deleted: 0 };
+  for (const s of servers) {
+    try {
+      const done = await checkSuspendedServer(s, now);
+      if (done) result[done]++;
+    } catch (err) {
+      // One server's problem must not stop the others; the next run tries it again.
+      console.error(`Could not check suspended server ${s.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return result;
+}
 
-  /**
-   * What must be added to start this server again (null = nothing: it is free, still paid, or the
-   * wallet covers it). Servers suspended before it are resumed first, so their cost counts too.
-   */
-  async function topUpNeeded(organizationId: string, id: string): Promise<number | null> {
-    const [needs, wallet] = await Promise.all([
-      vpsResumeNeeds(organizationId, now),
-      prisma.creditBalance.findUnique({ where: { organizationId }, select: { balanceNano: true } }),
-    ]);
-    const need = needs.get(id);
-    const balance = wallet?.balanceNano ?? 0n;
-    if (!need || need.costNano === 0n || balance >= need.costNano) return null;
-    return shortfallCents(need.upToNano, balance);
+async function checkSuspendedServer(s: ParkedServer, now: Date): Promise<"reminded" | "deleted" | null> {
+  const suspendedAt = s.suspendedAt!;
+  const since = suspensionClock({ suspendedAt, billedThrough: s.billedThrough });
+  // Read fresh, never from the cache: staff may have just switched the deletion off.
+  const days = await readSuspendedDeleteDays();
+  const plan = planSuspendedServer(since, now, days);
+
+  // The notices of this suspension, numbered. Only the latest one counts: after staff changed the
+  // setting, a notice that gave another date is never taken for the one the customer needs now.
+  const prefix = `vps-suspended:${s.id}:${since.getTime()}:`;
+  const notices = await prisma.notification.findMany({
+    where: { organizationId: s.organizationId, dedupeKey: { startsWith: prefix } },
+    select: { dedupeKey: true, createdAt: true },
+  });
+  const step = `d${plan.noticeDay}of${days}`;
+  const numberOf = (n: { dedupeKey: string | null }) => Number(n.dedupeKey!.slice(prefix.length).split(":")[0]);
+  const last = Math.max(0, ...notices.map(numberOf));
+  const latest = notices.find((n) => n.dedupeKey === `${prefix}${last}:${step}`);
+  if (latest) {
+    const waited = latest.createdAt.getTime() <= now.getTime() - VPS_FINAL_NOTICE_MS;
+    if (!plan.deleteDue || plan.noticeDay !== plan.finalDay || !waited || s.jobs.length) return null;
+    return (await resumeOrDeleteServer(s.id, suspendedAt, days, now)) === "deleted" ? "deleted" : null;
   }
 
-  let reminded = 0;
-  let deleted = 0;
-  for (const s of servers) {
-    if (!s.suspendedAt || s.jobs.length) continue;
-    const plan = planSuspendedServer(s.suspendedAt, now, days);
-    if (!plan?.reminderDay) continue;
-    const topUp = await topUpNeeded(s.organizationId, s.id);
-    if (topUp === null) continue; // Free, still paid, or covered again: it is about to be resumed.
+  // What must be added to start it. Servers suspended before it are resumed first, so their cost
+  // counts too. Nothing to say when it is free or covered again: it is about to be resumed.
+  const [needs, wallet] = await Promise.all([
+    vpsResumeNeeds(s.organizationId, now),
+    prisma.creditBalance.findUnique({ where: { organizationId: s.organizationId }, select: { balanceNano: true } }),
+  ]);
+  const need = needs.get(s.id);
+  const balance = wallet?.balanceNano ?? 0n;
+  if (!need || balance >= need.costNano) return null;
+  const topUp = formatPaise(shortfallCents(need.upToNano, balance));
 
-    if (plan.deleteDue && plan.finalDay !== null) {
-      const notice = await prisma.notification.findUnique({
-        where: { dedupeKey: reminderKey(s.id, s.suspendedAt, plan.finalDay, days) },
-        select: { createdAt: true },
-      });
-      if (notice && notice.createdAt.getTime() <= now.getTime() - VPS_FINAL_NOTICE_MS) {
-        if (await queueAutoDelete(s.id, s.suspendedAt, days, now)) deleted++;
-        continue;
-      }
-    }
-
-    const final = plan.reminderDay === plan.finalDay;
-    const deleteOn = final
+  const final = plan.noticeDay === plan.finalDay;
+  const deleteAt =
+    plan.deleteAt && final
       ? new Date(Math.max(plan.deleteAt.getTime(), now.getTime() + VPS_FINAL_NOTICE_MS))
       : plan.deleteAt;
-    const date = formatLifecycleDate(deleteOn);
-    const suspendedDays = Math.floor((now.getTime() - s.suspendedAt.getTime()) / DAY_MS);
-    const sent = await notify({
-      organizationId: s.organizationId,
-      type: "vps.deletion_scheduled",
-      title: final ? `${s.name} will be deleted tomorrow` : `${s.name} will be deleted on ${date}`,
-      body: `This server has been suspended for ${suspendedDays} day${suspendedDays === 1 ? "" : "s"} because its renewal was not paid. Unless the wallet covers a new month, it is deleted on ${date} together with its disk, snapshots and backups, and its IP addresses are released. This cannot be undone. Add ${formatPaise(topUp)} or more and it starts again automatically within ten minutes.`,
-      link: `/dashboard/vps/${s.id}`,
-      dedupeKey: reminderKey(s.id, s.suspendedAt, plan.reminderDay, days),
-      email: {
-        audience: "billing",
-        subject: final
-          ? `Final notice: your INRENT server ${s.name} will be deleted tomorrow`
-          : `Action needed: your INRENT server ${s.name} will be deleted on ${date}`,
-        lines: [
-          "If you no longer need the server, you can delete it yourself now, or let it be deleted on that date. Copy off anything you want to keep first: once deleted, it cannot be recovered.",
-        ],
-        actionLabel: "Add credits",
-        actionLink: "/dashboard/billing",
-      },
-    });
-    if (sent) reminded++;
-  }
-  return { reminded, deleted };
+  const by = deleteAt ? formatLifecycleMoment(deleteAt) : null;
+  const dedupeKey = `${prefix}${last + 1}:${step}`;
+  const first = plan.noticeDay === 0;
+
+  // Staff first: many customers pay INRENT by UPI and staff add the credits by hand. If the alert
+  // cannot be queued, the customer's email could not be either: both wait for the next run, and the
+  // server is not deleted before a day after them.
+  if (first && !(await alertStaff(s, { topUp, by, key: dedupeKey }))) return null;
+  const sent = await notify({
+    organizationId: s.organizationId,
+    type: first ? "vps.suspended" : "vps.deletion_scheduled",
+    title: first
+      ? `${s.name} is off: its renewal was not paid`
+      : final
+        ? `${s.name} will be deleted tomorrow`
+        : `${s.name} will be deleted on ${by}`,
+    body:
+      `The paid month of ${s.name} ended on ${formatLifecycleDate(s.billedThrough)} and your wallet did not cover the next one, so the server is powered off. ` +
+      (by
+        ? `Add ${topUp} or more by ${by} and it starts again automatically within ten minutes. Otherwise it is deleted then: its disk, snapshots and backups are erased and its IP addresses released. This cannot be undone.`
+        : `Its disk and IP addresses are kept. Add ${topUp} or more and it starts again automatically within ten minutes.`),
+    link: "/dashboard/billing",
+    dedupeKey,
+    email: {
+      audience: "billing",
+      subject: by
+        ? `${final && !first ? "Final notice" : "Action needed"}: your INRENT server ${s.name} is off and will be deleted on ${by}`
+        : `Action needed: your INRENT server ${s.name} is off`,
+      lines: by ? ["If you no longer need the server, there is nothing to do."] : [],
+      actionLabel: "Add credits",
+    },
+  });
+  return sent ? "reminded" : null;
 }
 
 /**
- * Queues the normal delete job for a server whose billing suspension ran out, after checking again
- * under a row lock that nothing changed since it was read (a resume, a new suspension, a job).
+ * Emails INRENT staff (the people who get the transfer and storage alerts) that a customer's server
+ * went off unpaid. Queued once per notice. False when staff exist and no email could be queued.
  */
-async function queueAutoDelete(id: string, suspendedAt: Date, days: number, now: Date): Promise<boolean> {
-  return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${id}::uuid FOR UPDATE`;
-    const fresh = await tx.vpsInstance.findUnique({
-      where: { id },
-      select: {
-        name: true,
-        organizationId: true,
-        status: true,
-        suspendedReason: true,
-        suspendedAt: true,
-        deletedAt: true,
-        jobs: { where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } },
-      },
-    });
-    if (
-      !fresh ||
-      fresh.deletedAt ||
-      fresh.status !== "SUSPENDED" ||
-      fresh.suspendedReason !== "billing" ||
-      fresh.suspendedAt?.getTime() !== suspendedAt.getTime() ||
-      fresh.jobs.length
-    )
-      return false;
-    // A top-up may have landed since the janitor read the wallet: if it now covers a new month of
-    // this server (the rule resumeFundedVpsServers uses), keep it.
-    const need = (await vpsResumeNeeds(fresh.organizationId, now, tx)).get(id);
-    const wallet = await tx.creditBalance.findUnique({
-      where: { organizationId: fresh.organizationId },
-      select: { balanceNano: true },
-    });
-    if (!need || (wallet?.balanceNano ?? 0n) >= need.costNano) return false;
-    await tx.vpsInstance.update({ where: { id }, data: { status: "DELETING" } });
-    await tx.vpsJob.create({
-      data: {
-        kind: "instance.delete",
-        instanceId: id,
-        organizationId: fresh.organizationId,
-        payload: { reason: "suspended_expired", suspendedDays: days },
-        priority: VPS_JOB_PRIORITY.BACKGROUND,
-      },
-    });
-    await recordAudit(
-      {
-        organizationId: fresh.organizationId,
-        actorType: "SYSTEM",
-        action: "vps.auto_deleted",
-        targetType: "vps_instance",
-        targetId: id,
-        metadata: { name: fresh.name, suspendedAt: suspendedAt.toISOString(), days },
-      },
-      tx,
-    );
-    return true;
-  });
+async function alertStaff(s: ParkedServer, n: { topUp: string; by: string | null; key: string }): Promise<boolean> {
+  const recipients = await vpsStaffRecipients();
+  const title = `${s.name} of ${s.organization.name} is off: its renewal was not paid`;
+  const queued = await Promise.all(
+    recipients.map((to) =>
+      enqueueEmail(
+        to,
+        "notification",
+        {
+          name: "",
+          subject: `[INRENT SUSPENDED] ${title}${n.by ? `, deleted on ${n.by}` : ""}`,
+          title,
+          intro: `The wallet did not cover the next month. The customer has to add ${n.topUp}${n.by ? ` by ${n.by}; after that the server is deleted with its disk, snapshots and backups` : ""}.`,
+          body: "If the customer paid you directly, add the credits to their wallet: the server starts within ten minutes. To keep the server without a payment, put it on hold in Cloud VPS.",
+          actionLabel: "Open Cloud VPS",
+          actionUrl: adminUrl("/vps"),
+          note: "You receive this because you are an INRENT platform administrator.",
+        },
+        { jobId: `email:vps-suspended:${createHash("sha256").update(`${n.key}|${to}`).digest("hex").slice(0, 32)}` },
+      ),
+    ),
+  );
+  return !recipients.length || queued.some(Boolean);
 }
 
 /**

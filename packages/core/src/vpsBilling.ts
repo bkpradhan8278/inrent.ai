@@ -20,8 +20,6 @@ export const VPS_IPV4_MONTHLY_MAX_CENTS = 1_000_000;
 export const VPS_MAX_IPS_PER_SERVER = 10;
 export const VPS_MAX_EXTRA_IPS = VPS_MAX_IPS_PER_SERVER - 1;
 
-/** How long a server keeps running after a renewal the wallet could not pay. */
-export const VPS_RENEWAL_GRACE_MS = 24 * 3_600_000;
 /** A renewal the wallet does not cover is announced every day, from this many days before it. */
 export const VPS_RENEWAL_REMINDER_DAYS = 7;
 
