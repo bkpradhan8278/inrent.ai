@@ -55,16 +55,16 @@ Adding a key later does not change existing servers; add it to `~/.ssh/authorize
 
 Every server comes with one public IPv4 address, its **primary** address. A server can have up to 10 addresses in all.
 
-- **Add.** Choose extra addresses when you order, or add them later on the server's page while it is running or shut down. The price for each is shown before you buy. The full first month is taken from your wallet at once, and no discount applies.
+- **Add.** Choose extra addresses when you order, or later with **Add IP addresses** in the **IP addresses** card on the server's page (tabs **Overview** and **Networking**), while the server is running or shut down. The price for each is shown before you buy. The full first month is taken from your wallet at once, and no discount applies.
 - **Renewal.** Extra addresses renew together with the server, so there is one renewal date. The first renewal of an address you bought during a month charges only the days that are not paid yet.
-- **Setup.** On INRENT's Linux and Windows images the addresses are set up inside the server by themselves, without a restart. If the server is off, this happens after its next start. The primary address stays the one the server uses for outgoing connections.
+- **Setup.** On INRENT's Linux and Windows images the addresses are set up inside the server by themselves, without a restart. If the server is off, this happens after its next start. The card shows **Ready** once an address works. The primary address stays the one the server uses for outgoing connections.
 - **Remove.** You can remove an extra address while the server is running or shut down, or while it is off because a renewal was not paid (the renewal then costs less). There is no refund for the rest of its month, and the address can be given to another customer at once. The primary address cannot be removed.
 
 A reinstall keeps all addresses. Firewall rules apply to every address of the server.
 
 ### Set up an extra address by hand
 
-INRENT sets addresses up through the QEMU guest agent. On a server you installed from your own ISO, or where the agent is not running, the server's page says that the address has to be added by hand. Add it with prefix length **/32** to the network card that has the primary address, and leave the gateway as it is. On Linux, with the card's name from `ip route show default`:
+INRENT sets addresses up through the QEMU guest agent. On a server you installed from your own ISO, or where the agent is not running, the card shows **Set up by hand** with the command to use. Add it with prefix length **/32** to the network card that has the primary address, and leave the gateway as it is. On Linux, with the card's name from `ip route show default`:
 
 ```bash
 ip addr add 203.0.113.20/32 dev eth0
@@ -135,7 +135,7 @@ The **Resize** tab moves a server to another size of the same CPU type, or to a 
 ## Billing
 
 - Servers are paid **a month in advance** from your wallet. The monthly price includes one public IPv4 address.
-- The first month starts when you order. The server then renews every month on the same date (or the last day of a shorter month). The server page shows until when it is paid and what the next renewal costs.
+- The first month starts when you order. The server then renews every month on the same date (or the last day of a shorter month). The server page's **Cost** panel shows **Paid until** and **Next renewal**.
 - A renewal is the server price, plus extra IP addresses and the backups surcharge if you have them. It is taken as a whole or not at all.
 - Servers that are shut down renew too, because their resources stay reserved. Delete a server to stop paying for it.
 - **Refunds.** If INRENT could not build your server, or you delete it before it was built, everything you paid for it goes back to your wallet. Once a server has been created there is no refund, also not for the rest of the month when you delete it.

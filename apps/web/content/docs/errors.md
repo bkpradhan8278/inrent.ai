@@ -50,12 +50,13 @@ Always log `request_id`. Support can trace any request with it.
 | Status | Code | What happened | How to fix |
 | --- | --- | --- | --- |
 | 400 | `compute_permission_needs_user` | A key created through the API asked for `compute:*` permissions. | Create the key in the console under API Keys. |
+| 402 | `insufficient_credits` | The wallet does not cover what is charged now for the order, resize, IP addresses or backups. | Add the missing amount, then send the request again. |
 | 403 | `key_has_no_user` | The key was created by another key, so there is no person for it to act as. | Use a key created in the console. |
 | 403 | `key_creator_not_member` | The person who created the key left the workspace. | Create a new key. |
 | 403 | `key_creator_forbidden` | The key's creator no longer has the role permission. | Change their role, or use another person's key. |
-| 403 | `key_spend_limit_not_supported` | A key with a spend limit tried to order, resize or turn on backups. | Use a key without a spend limit for those calls. |
+| 403 | `key_spend_limit_not_supported` | A key with a spend limit tried to order, resize, add IP addresses or turn on backups. | Use a key without a spend limit for those calls. |
 | 409 | `conflict` | The server is busy with another action, or its state does not allow this one. | Wait for the current action to finish, then retry. |
-| 503 | `capacity_unavailable` | No machine in the region has room for the server. | Try another region or size, or retry later. |
+| 503 | `capacity_unavailable` | No machine in the region has room for the server, or too few public IPv4 addresses are free or on sale. | Try another region, a smaller size or fewer addresses, or retry later. |
 
 See [Cloud VPS keys](/docs/api-keys#cloud-vps-keys).
 
