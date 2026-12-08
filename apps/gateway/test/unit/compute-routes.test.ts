@@ -103,7 +103,6 @@ const server = {
   discount: null as null | { name: string; percentOff: number | null; savingMonthlyCents: number; endsAt: string | null },
   backupsEnabled: false,
   effectiveMonthlyCents: 400,
-  hourlyNano: "5479453",
   suspendedReason: null,
   lastError: null,
   simulated: true,
@@ -135,12 +134,8 @@ const QUOTE = {
   diskGb: 20,
   bandwidthGb: 1000,
   listMonthlyCents: 40000,
-  listHourlyCents: null,
   licenseMonthlyCents: 0,
   monthlyCents: 32000,
-  hourlyCents: null,
-  hourlyNano: "438356165",
-  depositNano: "10520547960",
   discount: {
     source: "code" as const,
     couponId: "88888888-8888-4888-8888-888888888888",
@@ -266,7 +261,7 @@ describe("servers", () => {
     vps.listInstances.mockResolvedValue([{ ...server, driverRef: "pve/100", node: "pve-01" }]);
     const body = await (await gateway().request("/v1/compute/servers", { headers: H })).json();
     expect(body.object).toBe("list");
-    expect(body.data[0]).toMatchObject({ id: SERVER, status: "running", memory_mb: 1024, price: { monthly_inr: "4.00", hourly_inr: "0.005479" }, simulated: true });
+    expect(body.data[0]).toMatchObject({ id: SERVER, status: "running", memory_mb: 1024, price: { monthly_inr: "4.00" }, simulated: true });
     expect(body.data[0]).not.toHaveProperty("driverRef");
     expect(body.data[0]).not.toHaveProperty("node");
     expect(body.data[0]).not.toHaveProperty("driver_ref");
@@ -487,7 +482,6 @@ describe("custom sizes, coupons and quotes", () => {
     expect(body.data.price).toEqual({
       currency: "INR",
       monthly_inr: "3.20",
-      hourly_inr: "0.005479",
       plan_monthly_inr: "3.20",
       list_monthly_inr: "4.00",
       discount: { name: "Launch offer", percent_off: 20, saving_monthly_inr: "0.80", ends_at: "2027-02-01T00:00:00.000Z" },
@@ -501,7 +495,7 @@ describe("custom sizes, coupons and quotes", () => {
     expect(res.status).toBe(200);
     const data = (await res.json()).data;
     expect(data.coupon_error).toEqual({ code: "coupon_not_found", message: 'There is no coupon "NOPE".' });
-    expect(data.price).toMatchObject({ list_monthly_inr: "400.00", monthly_inr: "400.00", deposit_inr: "10.520548" });
+    expect(data.price).toMatchObject({ list_monthly_inr: "400.00", monthly_inr: "400.00" });
     expect(vps.previewVpsOrderPrice).toHaveBeenCalledWith(CREATOR, ORG, { custom: { vcpu: 2, ramGb: 4, diskGb: 50 }, image: undefined, region: undefined, coupon: "NOPE" });
 
     for (const [qs, param] of [
@@ -536,7 +530,7 @@ describe("custom sizes, coupons and quotes", () => {
 
   it("resizes to a custom size and quotes it first", async () => {
     vps.resizeInstance.mockResolvedValue(undefined);
-    vps.previewVpsResizePrice.mockResolvedValue({ name: "Custom", custom: true, vcpu: 4, ramMb: 8192, diskGb: 160, bandwidthGb: 3000, listMonthlyCents: 200000, priceMonthlyCents: 200000, effectiveMonthlyCents: 240000, hourlyNano: "1", discountCents: 0, discountEndsAt: null, fits: false });
+    vps.previewVpsResizePrice.mockResolvedValue({ name: "Custom", custom: true, vcpu: 4, ramMb: 8192, diskGb: 160, bandwidthGb: 3000, listMonthlyCents: 200000, priceMonthlyCents: 200000, effectiveMonthlyCents: 240000, discountCents: 0, discountEndsAt: null, fits: false });
     const app = gateway();
     const quote = await app.request(`/v1/compute/servers/${SERVER}/resize/quote?vcpu=4&ram_gb=8&disk_gb=160`, { headers: H });
     expect((await quote.json()).data).toMatchObject({ custom: true, fits: false, price: { monthly_inr: "2400.00", list_monthly_inr: "2000.00", discount: null } });
@@ -671,8 +665,8 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
       regions: [{ slug: "in-lab-1", name: "Lab", city: "Simulator", country: "IN", simulated: true, freeIps: 3, availablePlans: ["nano"], customAvailable: true, images: ["ubuntu-24.04"] }],
       images: [{ slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", os: "linux", version: "24.04", minDiskGb: 10, minRamMb: 0, defaultUser: "root" }],
       plans: [
-        { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramMb: 1024, diskGb: 20, bandwidthGb: 1000, tagline: "Small sites", priceMonthlyCents: 400, hourlyNano: "5479453" },
-        { slug: "xl", name: "XL", category: "DEDICATED", vcpu: 8, ramMb: 32768, diskGb: 320, bandwidthGb: 8000, tagline: "", priceMonthlyCents: null, hourlyNano: null },
+        { slug: "nano", name: "Nano", category: "SHARED", vcpu: 1, ramMb: 1024, diskGb: 20, bandwidthGb: 1000, tagline: "Small sites", priceMonthlyCents: 400 },
+        { slug: "xl", name: "XL", category: "DEDICATED", vcpu: 8, ramMb: 32768, diskGb: 320, bandwidthGb: 8000, tagline: "", priceMonthlyCents: null },
       ],
     });
     vps.createInstance.mockResolvedValue({
@@ -716,8 +710,8 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
     vps.backupNow.mockResolvedValue({ id: SNAP });
     vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 480 });
     vps.resizeOptions.mockResolvedValue([
-      { slug: "micro", name: "Micro", vcpu: 2, ramMb: 2048, diskGb: 40, bandwidthGb: 2000, listMonthlyCents: 800, priceMonthlyCents: 800, effectiveMonthlyCents: 960, priceHourlyCents: null, hourlyNano: "13150685", discountCents: 0, discountEndsAt: null },
-      { slug: "small", name: "Small", vcpu: 2, ramMb: 4096, diskGb: 50, bandwidthGb: 2000, listMonthlyCents: 1000, priceMonthlyCents: 800, effectiveMonthlyCents: 800, priceHourlyCents: null, hourlyNano: "10958905", discountCents: 200, discountEndsAt: null },
+      { slug: "micro", name: "Micro", vcpu: 2, ramMb: 2048, diskGb: 40, bandwidthGb: 2000, listMonthlyCents: 800, priceMonthlyCents: 800, effectiveMonthlyCents: 960, discountCents: 0, discountEndsAt: null },
+      { slug: "small", name: "Small", vcpu: 2, ramMb: 4096, diskGb: 50, bandwidthGb: 2000, listMonthlyCents: 1000, priceMonthlyCents: 800, effectiveMonthlyCents: 800, discountCents: 200, discountEndsAt: null },
     ]);
     vps.customResizeOptions.mockResolvedValue({ limits: CUSTOM_LIMITS, min: { vcpu: 1, ramGb: 1, diskGb: 25 }, unavailable: null });
     vps.previewVpsResizePrice.mockResolvedValue({
@@ -729,9 +723,7 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
       bandwidthGb: 2000,
       listMonthlyCents: 104900,
       priceMonthlyCents: 83920,
-      priceHourlyCents: null,
       effectiveMonthlyCents: 83920,
-      hourlyNano: "1149589041",
       discountCents: 20980,
       discountEndsAt: "2027-02-01T00:00:00.000Z",
       fits: true,

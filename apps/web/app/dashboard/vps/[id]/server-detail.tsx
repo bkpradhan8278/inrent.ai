@@ -54,7 +54,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import Link from "@/components/ui/link";
 import {
   formatCents,
-  formatHourly,
   formatRam,
   formatTransfer,
   JOB_LABEL,
@@ -769,10 +768,6 @@ export function ServerDetail({
                       </dd>
                     </div>
                   ) : null}
-                  <div className="flex items-center justify-between gap-3">
-                    <dt className="text-fg-subtle">Hourly</dt>
-                    <dd className="text-fg">{formatHourly(s.hourlyNano)}</dd>
-                  </div>
                   <div className="flex items-center justify-between gap-3">
                     <dt className="text-fg-subtle">Charged this month</dt>
                     <dd className="text-fg">

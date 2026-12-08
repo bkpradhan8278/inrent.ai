@@ -1,6 +1,6 @@
 import {
   formatLifecycleDate,
-  formatMoney,
+  formatPaise,
   parseSuspendedDeleteDays,
   planSuspendedServer,
   VPS_BACKUPS_KEPT_AFTER_OFF_DAYS,
@@ -14,9 +14,9 @@ import { recordAudit } from "../audit";
 import { requireAdminPermission } from "../authz";
 import { ValidationError } from "../errors";
 import { notify } from "../notifications";
-import { vpsResumeThresholdNano } from "./billing";
+import { vpsResumeNeeds } from "./billing";
 import { VPS_JOB_PRIORITY } from "./lanes";
-import { effectivePrice, hourlyNano } from "./pricing";
+import { shortfallCents } from "./pricing";
 
 /**
  * Cloud VPS lifecycle policy, run by the hourly VPS janitor.
@@ -116,39 +116,35 @@ export async function enforceSuspendedServerLifecycle(
       name: true,
       organizationId: true,
       suspendedAt: true,
-      priceMonthlyCents: true,
-      priceHourlyCents: true,
-      backupsEnabled: true,
       jobs: { where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } },
     },
     orderBy: { suspendedAt: "asc" },
     take: 500,
   });
 
-  const shortfall = new Map<string, bigint>();
-  async function topUpNeeded(organizationId: string): Promise<bigint> {
-    const known = shortfall.get(organizationId);
-    if (known !== undefined) return known;
-    const [threshold, wallet] = await Promise.all([
-      vpsResumeThresholdNano(organizationId),
+  /**
+   * What must be added to start this server again (null = nothing: it is free, still paid, or the
+   * wallet covers it). Servers suspended before it are resumed first, so their cost counts too.
+   */
+  async function topUpNeeded(organizationId: string, id: string): Promise<number | null> {
+    const [needs, wallet] = await Promise.all([
+      vpsResumeNeeds(organizationId, now),
       prisma.creditBalance.findUnique({ where: { organizationId }, select: { balanceNano: true } }),
     ]);
+    const need = needs.get(id);
     const balance = wallet?.balanceNano ?? 0n;
-    // Mirrors resumeFundedVpsServers: a positive balance that covers a day of every server.
-    const needed = balance > 0n && balance >= threshold ? 0n : threshold - balance;
-    shortfall.set(organizationId, needed);
-    return needed;
+    if (!need || need.costNano === 0n || balance >= need.costNano) return null;
+    return shortfallCents(need.upToNano, balance);
   }
 
   let reminded = 0;
   let deleted = 0;
   for (const s of servers) {
     if (!s.suspendedAt || s.jobs.length) continue;
-    if (hourlyNano(effectivePrice(s)) === 0n) continue; // Free servers are never billed or deleted.
     const plan = planSuspendedServer(s.suspendedAt, now, days);
     if (!plan?.reminderDay) continue;
-    const topUp = await topUpNeeded(s.organizationId);
-    if (topUp <= 0n) continue; // The wallet covers it again: it is about to be resumed.
+    const topUp = await topUpNeeded(s.organizationId, s.id);
+    if (topUp === null) continue; // Free, still paid, or covered again: it is about to be resumed.
 
     if (plan.deleteDue && plan.finalDay !== null) {
       const notice = await prisma.notification.findUnique({
@@ -156,12 +152,7 @@ export async function enforceSuspendedServerLifecycle(
         select: { createdAt: true },
       });
       if (notice && notice.createdAt.getTime() <= now.getTime() - VPS_FINAL_NOTICE_MS) {
-        if (await queueAutoDelete(s.id, s.suspendedAt, days)) {
-          deleted++;
-          // The deleted server no longer counts toward the resume threshold: the organization's
-          // other servers get a fresh threshold and balance (the wallet may cover them now).
-          shortfall.delete(s.organizationId);
-        }
+        if (await queueAutoDelete(s.id, s.suspendedAt, days, now)) deleted++;
         continue;
       }
     }
@@ -176,7 +167,7 @@ export async function enforceSuspendedServerLifecycle(
       organizationId: s.organizationId,
       type: "vps.deletion_scheduled",
       title: final ? `${s.name} will be deleted tomorrow` : `${s.name} will be deleted on ${date}`,
-      body: `This server has been suspended for ${suspendedDays} day${suspendedDays === 1 ? "" : "s"} because the wallet ran out. Unless the wallet covers it again, it is deleted on ${date} together with its disk, snapshots and backups, and its IP address is released. This cannot be undone. Add ${formatMoney(topUp)} or more and it starts again automatically within ten minutes.`,
+      body: `This server has been suspended for ${suspendedDays} day${suspendedDays === 1 ? "" : "s"} because its renewal was not paid. Unless the wallet covers a new month, it is deleted on ${date} together with its disk, snapshots and backups, and its IP addresses are released. This cannot be undone. Add ${formatPaise(topUp)} or more and it starts again automatically within ten minutes.`,
       link: `/dashboard/vps/${s.id}`,
       dedupeKey: reminderKey(s.id, s.suspendedAt, plan.reminderDay, days),
       email: {
@@ -200,7 +191,7 @@ export async function enforceSuspendedServerLifecycle(
  * Queues the normal delete job for a server whose billing suspension ran out, after checking again
  * under a row lock that nothing changed since it was read (a resume, a new suspension, a job).
  */
-async function queueAutoDelete(id: string, suspendedAt: Date, days: number): Promise<boolean> {
+async function queueAutoDelete(id: string, suspendedAt: Date, days: number, now: Date): Promise<boolean> {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${id}::uuid FOR UPDATE`;
     const fresh = await tx.vpsInstance.findUnique({
@@ -224,15 +215,14 @@ async function queueAutoDelete(id: string, suspendedAt: Date, days: number): Pro
       fresh.jobs.length
     )
       return false;
-    // A top-up may have landed since the janitor read the wallet: if it now covers starting the
-    // organization's servers again (the rule resumeFundedVpsServers uses), keep this one.
-    const threshold = await vpsResumeThresholdNano(fresh.organizationId, tx);
+    // A top-up may have landed since the janitor read the wallet: if it now covers a new month of
+    // this server (the rule resumeFundedVpsServers uses), keep it.
+    const need = (await vpsResumeNeeds(fresh.organizationId, now, tx)).get(id);
     const wallet = await tx.creditBalance.findUnique({
       where: { organizationId: fresh.organizationId },
       select: { balanceNano: true },
     });
-    const balance = wallet?.balanceNano ?? 0n;
-    if (balance > 0n && balance >= threshold) return false;
+    if (!need || (wallet?.balanceNano ?? 0n) >= need.costNano) return false;
     await tx.vpsInstance.update({ where: { id }, data: { status: "DELETING" } });
     await tx.vpsJob.create({
       data: {

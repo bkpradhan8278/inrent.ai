@@ -7,7 +7,7 @@ import {
 import { prisma } from "@inrent/db";
 import { createOrg, createUser, resetDatabase } from "../../src/testing";
 import { adminCreateTestServer } from "../../src/vps/admin";
-import { settleInstance, sweepVpsDiscounts } from "../../src/vps/billing";
+import { sweepVpsBilling, sweepVpsDiscounts } from "../../src/vps/billing";
 import {
   createVpsCoupon,
   deactivateVpsCoupon,
@@ -43,7 +43,6 @@ import {
   previewVpsOrderPrice,
   setCouponGuessStore,
 } from "../../src/vps/orderPrice";
-import { orderDepositNano } from "../../src/vps/pricing";
 import { DriverError, SimulatorDriver } from "../../src/vps/virt";
 import { invalidateWindowsSettingCache } from "../../src/vps/windows";
 
@@ -64,8 +63,8 @@ vi.mock("bullmq", async (importOriginal) => {
 
 /**
  * Cloud VPS custom sizes (the owner's formula) and coupons/offers against a real database, on the
- * simulator driver: prices, placement, use limits under concurrency, the discount ending (billed
- * at the list price after it, never an hour twice), resize, and failed builds giving a coupon back.
+ * simulator driver: prices, placement, use limits under concurrency, the discount ending with the
+ * months it covers, resize, and failed builds giving a coupon back.
  */
 process.env.SIMULATOR_SPEED = "100000";
 
@@ -651,9 +650,8 @@ describe("offers", () => {
       fitsRegion: true,
     });
     expect(p.discount!.endsAt).not.toBeNull();
-    // The deposit is a day at the list price, not the discounted one.
-    expect(BigInt(p.depositNano)).toBe(orderDepositNano(104_900));
-    expect(BigInt(p.depositNano)).toBeGreaterThan(BigInt(p.hourlyNano) * 24n);
+    // One discounted month now, the list price from the second.
+    expect(p).toMatchObject({ dueNowCents: 94_410, renewalMonthlyCents: 104_900, shortfallCents: 0 });
   });
 });
 
@@ -662,53 +660,40 @@ describe("discount ending", () => {
     const { admin, user, org } = await setup();
     await coupon(admin.id, { code: "MONTH", durationMonths: 1 });
     const server = await running(user.id, org.id, { plan: "small", coupon: "MONTH" });
-    // ₹584 a month = ₹0.80 an hour while discounted; ₹730 = ₹1 an hour after.
-    const now = new Date();
-    const t0 = new Date(now.getTime() - 10 * HOUR);
-    const endsAt = new Date(t0.getTime() + 4.5 * HOUR);
-    await prisma.vpsInstance.update({
-      where: { id: server.id },
-      data: { billedThrough: t0, discountEndsAt: endsAt },
-    });
-    return { user, org, server, now, t0, endsAt };
+    expect(server.discountEndsAt).toEqual(server.billedThrough);
+    return { org, server, end: server.billedThrough };
   }
 
-  it("charges the discounted price up to the end, then the list price, never an hour twice", async () => {
-    const { org, server, now, t0 } = await discounted();
+  it("keeps the discount for the month paid with it, then renews at the list price, once", async () => {
+    const { org, server, end } = await discounted();
     const start = await balanceOf(org.id);
-    expect(await sweepVpsDiscounts(now)).toEqual({ ended: 1 });
-    // 4.5 discounted hours → 5 (the started hour in the customer's favour) at ₹0.80.
-    expect(start - (await balanceOf(org.id))).toBe(4n * RUPEE);
-    const after = await row(server.id);
-    expect(after).toMatchObject({
+    // The discount sweep leaves a server that renews to its renewal.
+    expect(await sweepVpsDiscounts(end)).toEqual({ ended: 0 });
+    await Promise.all([sweepVpsBilling(end), sweepVpsBilling(end), sweepVpsDiscounts(end)]);
+    expect(start - (await balanceOf(org.id))).toBe(730n * RUPEE);
+    expect(await row(server.id)).toMatchObject({
       priceMonthlyCents: 73_000,
       discountPct: null,
       discountCents: null,
       discountEndsAt: null,
       couponId: expect.any(String),
     });
-    expect(after.billedThrough.getTime()).toBe(t0.getTime() + 5 * HOUR);
-    // The rest at the list price: 5 hours at ₹1.
-    await settleInstance(server.id, { now });
-    expect(start - (await balanceOf(org.id))).toBe(9n * RUPEE);
-    // Again: nothing more.
-    expect(await sweepVpsDiscounts(now)).toEqual({ ended: 0 });
-    await settleInstance(server.id, { now });
-    expect(start - (await balanceOf(org.id))).toBe(9n * RUPEE);
     expect(await prisma.notification.count({ where: { type: "vps.discount_ended" } })).toBe(1);
     expect(
       await prisma.auditLog.count({ where: { action: "vps.discount_ended", targetId: server.id } }),
     ).toBe(1);
   });
 
-  it("is ended by an ordinary charge too, with the same total, and two sweeps at once end it once", async () => {
-    const { org, server, now } = await discounted();
-    const start = await balanceOf(org.id);
-    await Promise.all([settleInstance(server.id, { now }), sweepVpsDiscounts(now)]);
-    await settleInstance(server.id, { now });
-    expect(start - (await balanceOf(org.id))).toBe(9n * RUPEE);
+  it("is ended by the sweep for a suspended server, but not inside its paid month", async () => {
+    const { server, end } = await discounted();
+    await prisma.vpsInstance.update({
+      where: { id: server.id },
+      data: { status: "SUSPENDED", suspendedReason: "admin" },
+    });
+    expect(await sweepVpsDiscounts(new Date(end.getTime() - 1))).toEqual({ ended: 0 });
+    const both = await Promise.all([sweepVpsDiscounts(end), sweepVpsDiscounts(end)]);
+    expect(both[0]!.ended + both[1]!.ended).toBe(1);
     expect((await row(server.id)).priceMonthlyCents).toBe(73_000);
-    expect(await prisma.notification.count({ where: { type: "vps.discount_ended" } })).toBe(1);
   });
 });
 
@@ -769,7 +754,7 @@ describe("resize with discounts and custom sizes", () => {
     });
   });
 
-  it("keeps a fixed amount up to the new price, and bills the list price once the discount has ended", async () => {
+  it("keeps a fixed amount up to the new price, also when the discount ends with the paid month", async () => {
     const { admin, user, org } = await setup();
     await coupon(admin.id, {
       code: null,
@@ -790,7 +775,8 @@ describe("resize with discounts and custom sizes", () => {
       discountCents: 20_000,
     });
 
-    // The discount ends while a resize waits for the worker: the new price is the list price.
+    // The discount's end passes while a resize waits for the worker: the paid month keeps it, and
+    // the next one is renewed at the list price.
     const other = await stopped(user.id, org.id, { name: "web-2", plan: "small" });
     await resizeInstance(user.id, org.id, other.id, "big");
     await prisma.vpsInstance.update({
@@ -798,6 +784,9 @@ describe("resize with discounts and custom sizes", () => {
       data: { discountEndsAt: new Date(Date.now() - 1000) },
     });
     await drain();
+    const resized = await row(other.id);
+    expect(resized).toMatchObject({ priceMonthlyCents: 126_000, listPriceMonthlyCents: 146_000 });
+    await sweepVpsBilling(resized.billedThrough);
     expect(await row(other.id)).toMatchObject({
       priceMonthlyCents: 146_000,
       listPriceMonthlyCents: 146_000,
@@ -936,8 +925,8 @@ describe("coupon abuse", () => {
       plan: "small",
       coupon: "FREE",
     });
-    expect(p).toMatchObject({ monthlyCents: 0, listMonthlyCents: 73_000 });
-    expect(BigInt(p.depositNano)).toBe(orderDepositNano(73_000));
+    // Nothing is charged, but a day of the list price (₹730 ÷ 30) must be in the wallet.
+    expect(p).toMatchObject({ monthlyCents: 0, listMonthlyCents: 73_000, dueNowCents: 0, shortfallCents: 2_434 });
     expect(await prisma.vpsInstance.count()).toBe(0);
   });
 
@@ -1097,7 +1086,7 @@ describe("resize and the coupon's plans", () => {
     expect(audit.metadata).toMatchObject({ reason: "resize_not_eligible", to: { plan: "big" } });
   });
 
-  it("keeps a discount whose end has passed but that billing has not ended yet (the resize worker)", async () => {
+  it("keeps a discount whose end has passed until the month paid with it is over", async () => {
     const { admin, user, org } = await setup();
     await coupon(admin.id, { code: "MONTH", durationMonths: 1 });
     const server = await running(user.id, org.id, { plan: "small", coupon: "MONTH" });
@@ -1105,13 +1094,14 @@ describe("resize and the coupon's plans", () => {
       where: { id: server.id },
       data: { discountEndsAt: new Date(Date.now() - 1000) },
     });
-    // The console's preview: the discount is over.
-    expect(await activeDiscountTerms(prisma, ended, { planSlug: "big" })).toBeNull();
-    // The worker, applying a resize: the hours up to the end are still discounted, so the
-    // discounted price stays until endVpsDiscount has charged them.
-    expect(await activeDiscountTerms(prisma, ended, { planSlug: "big" }, null)).toEqual({
+    expect(await activeDiscountTerms(prisma, ended, { planSlug: "big" })).toEqual({
       kind: "PERCENT",
       percentOff: 20,
+    });
+    // The resize preview: discounted for the rest of this month, the list price from the renewal.
+    expect(await previewVpsResizePrice(org.id, server.id, "big")).toMatchObject({
+      priceMonthlyCents: 116_800,
+      renewalCents: 146_000,
     });
   });
 });

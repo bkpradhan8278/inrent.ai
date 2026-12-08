@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import {
   applyVpsDiscount,
@@ -8,20 +9,33 @@ import {
   customPriceCents,
   customSpecProblem,
   formatCustomSpec,
+  formatLifecycleDate,
   isWindowsImage,
+  formatMoney,
   latestBackupSlot,
+  nextVpsPeriod,
+  paiseToNano,
   planImageProblem,
   windowsLicenseAddonCents,
   type VpsCustomLimits,
   type VpsCustomSpec,
   type VpsPriceParts,
 } from "@inrent/core";
-import { prisma, type Prisma } from "@inrent/db";
+import { prisma, type Prisma, type TransactionClient } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireOrgPermission } from "../authz";
-import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
+import { getBalance } from "../billing";
+import { ForbiddenError, NotFoundError, ServiceError, ValidationError } from "../errors";
 import { aad, encrypt } from "../secrets";
-import { settleInstance } from "./billing";
+import {
+  afterVpsCharge,
+  chargeVps,
+  insufficientCredits,
+  lockWallet,
+  renewInstance,
+  resizePending,
+  type ResizeCharge,
+} from "./billing";
 import { customLicenseCents, getVpsCustomPricing, profilePlanFor } from "./customPricing";
 import {
   ConflictError,
@@ -37,7 +51,15 @@ import {
 import { busyVpsJobWhere, getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { getVpsMaxSnapshots } from "./limits";
 import { activeDiscountTerms } from "./orderPrice";
-import { BACKUP_SURCHARGE_PCT, effectiveMonthlyCents, effectivePrice, hourlyNano } from "./pricing";
+import { getIpv4MonthlyCents } from "./ipPrice";
+import {
+  BACKUP_SURCHARGE_PCT,
+  changeCost,
+  effectiveMonthlyCents,
+  paidAfterChange,
+  periodCost,
+  shortfallCents,
+} from "./pricing";
 import {
   nodeStorageHealth,
   nodeStorageOf,
@@ -470,9 +492,31 @@ export async function deleteSnapshot(
 }
 
 /**
- * Turns automated daily backups on or off. The surcharge applies from now (hours so far are settled
- * first). Turning them off starts a 7-day clock: the automatic backups still kept are deleted after
- * it (lifecycle.ts) unless backups are turned on again, which stops it.
+ * What turning backups on costs: `dueNowCents` for the part of the paid month that is left (nothing
+ * when this month's backups were already paid, or the month is over), then 20% of the server price
+ * with each renewal.
+ */
+export async function previewBackups(organizationId: string, id: string) {
+  const [row, balance] = await Promise.all([loadInstance(id, { organizationId }), getBalance(organizationId)]);
+  const dueNowCents = row.backupsEnabled
+    ? 0
+    : changeCost(row, { priceMonthlyCents: row.priceMonthlyCents, backupsEnabled: true }, new Date()).backupsCents;
+  return {
+    enabled: row.backupsEnabled,
+    dueNowCents,
+    /** The server with backups, a month (extra IPs not counted). */
+    effectiveMonthlyCents: effectiveMonthlyCents({ priceMonthlyCents: row.priceMonthlyCents, backupsEnabled: true }),
+    paidThrough: row.billedThrough.toISOString(),
+    walletNano: balance.toString(),
+    shortfallCents: dueNowCents ? shortfallCents(paiseToNano(dueNowCents), balance) : 0,
+  };
+}
+
+/**
+ * Turns automated daily backups on or off. Turning them on pays for the part of the paid month that
+ * is left (previewBackups); turning them off refunds nothing and drops the surcharge from the next
+ * renewal. It also starts a 7-day clock: the automatic backups still kept are deleted after it
+ * (lifecycle.ts) unless backups are turned on again, which stops it.
  */
 export async function setBackups(
   userId: string,
@@ -482,19 +526,50 @@ export async function setBackups(
   meta: ActorMeta = {},
 ) {
   const row = await writable(userId, organizationId, id);
-  if (row.backupsEnabled === enabled) return { effectiveMonthlyCents: effectiveMonthlyCents(row) };
-  await settleInstance(row.id);
-  await prisma.vpsInstance.update({
-    where: { id: row.id },
-    data: { backupsEnabled: enabled, backupsDisabledAt: enabled ? null : new Date() },
+  const result = (chargedCents: number) => ({
+    effectiveMonthlyCents: effectiveMonthlyCents({ priceMonthlyCents: row.priceMonthlyCents, backupsEnabled: enabled }),
+    /** What was taken from the wallet now. */
+    chargedCents,
   });
-  await audit(organizationId, userId, enabled ? "vps.backups_on" : "vps.backups_off", row.id, meta);
-  return {
-    effectiveMonthlyCents: effectiveMonthlyCents({
-      priceMonthlyCents: row.priceMonthlyCents,
-      backupsEnabled: enabled,
-    }),
-  };
+  if (row.backupsEnabled === enabled) return result(0);
+  const done = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${row.id}::uuid FOR UPDATE`;
+    const fresh = await tx.vpsInstance.findUniqueOrThrow({ where: { id: row.id } });
+    // A second click: already done, and paid once.
+    if (fresh.backupsEnabled === enabled) return null;
+    if (fresh.status === "DELETING" || fresh.status === "DELETED")
+      throw new ConflictError("This server is being deleted.");
+    // A resize changes the price backups are a share of: let it finish first.
+    if (await resizePending(tx, row.id))
+      throw new ConflictError("Another operation is still running on this server. Wait for it to finish.");
+    const next = { priceMonthlyCents: fresh.priceMonthlyCents, backupsEnabled: enabled };
+    const cents = enabled && !fresh.staffTest ? changeCost(fresh, next, new Date()).backupsCents : 0;
+    const paid = paidAfterChange(fresh, next);
+    const charge = cents
+      ? await chargeVps(tx, {
+          organizationId,
+          instanceId: row.id,
+          cents,
+          balanceNano: await lockWallet(tx, organizationId),
+          description: `Cloud VPS · ${fresh.name} · backups until ${formatLifecycleDate(fresh.billedThrough)}`,
+          idempotencyKey: `vps:${row.id}:backups:${randomUUID()}`,
+          metadata: { kind: "backups", to: fresh.billedThrough.toISOString() },
+        })
+      : null;
+    await tx.vpsInstance.update({
+      where: { id: row.id },
+      data: {
+        backupsEnabled: enabled,
+        backupsDisabledAt: enabled ? null : new Date(),
+        backupsPaidThrough: paid.backupsPaidThrough,
+        backupsPriceCents: paid.backupsPriceCents,
+      },
+    });
+    await audit(organizationId, userId, enabled ? "vps.backups_on" : "vps.backups_off", row.id, meta, { chargedCents: cents }, tx);
+    return { cents, charge };
+  });
+  await afterVpsCharge(organizationId, done?.charge ?? null);
+  return result(done?.cents ?? 0);
 }
 
 export async function backupNow(
@@ -700,8 +775,9 @@ export type ResizeTarget = string | { plan: string; custom?: undefined } | { cus
 /**
  * What an `instance.resize` job carries: the size and list price the customer agreed to (`to`),
  * and the size to fall back to if the hypervisor cannot apply it (`from`). A running discount is
- * re-applied to `to.parts` when the resize is applied (it may have ended in between). `applied`
- * is written with the price switch, in one transaction: a failed job that has it is done.
+ * re-applied to `to.parts` when the resize is applied. `applied` is written with the price switch,
+ * in one transaction: a failed job that has it is done. One that fails without it is refunded what
+ * it charged (`charge`), once (`refunded`).
  */
 export interface ResizePayload {
   to: {
@@ -717,12 +793,13 @@ export interface ResizePayload {
     bandwidthGb: number;
     /** List price (Windows licence included, before any discount). */
     priceMonthlyCents: number;
-    priceHourlyCents: number | null;
     /** The parts of the list price: a discount applies to the base only, never the licence. */
     parts?: VpsPriceParts;
   };
   from: { planId: string | null; limitsPlanId?: string | null; vcpu: number; ramMb: number; diskGb: number };
+  charge?: ResizeCharge;
   applied?: boolean;
+  refunded?: boolean;
 }
 
 type ResizeTo = ResizePayload["to"];
@@ -734,6 +811,8 @@ type ResizeTo = ResizePayload["to"];
  */
 async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Promise<ResizeTo> {
   const t = typeof target === "string" ? { plan: target } : target;
+  // Like an order: the price includes the server's public IPv4, at today's price.
+  const includedIpCents = (await getIpv4MonthlyCents()) ?? 0;
   if (t.plan !== undefined) {
     const plan = await prisma.vpsPlan.findFirst({ where: { slug: t.plan, active: true } });
     if (!plan || plan.priceMonthlyCents === null)
@@ -747,8 +826,7 @@ async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Prom
     // Any separately configured Windows licence charge goes with the plan at resize time.
     const licenseCents = windowsLicenseAddonCents(plan, row.image, { staffTest: row.staffTest });
     const parts: VpsPriceParts = {
-      baseMonthlyCents: plan.priceMonthlyCents,
-      baseHourlyCents: plan.priceHourlyCents,
+      baseMonthlyCents: plan.priceMonthlyCents + includedIpCents,
       licenseMonthlyCents: licenseCents,
     };
     const list = applyVpsDiscount(parts, null);
@@ -762,7 +840,6 @@ async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Prom
       diskGb: plan.diskGb,
       bandwidthGb: plan.bandwidthGb,
       priceMonthlyCents: list.listMonthlyCents,
-      priceHourlyCents: list.listHourlyCents,
       parts,
     };
   }
@@ -786,8 +863,7 @@ async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Prom
   const profile = await profilePlanFor(listCents);
   if (!profile) throw new UnavailableError("Custom sizes cannot be ordered right now. Choose a plan instead.");
   const parts: VpsPriceParts = {
-    baseMonthlyCents: listCents,
-    baseHourlyCents: null,
+    baseMonthlyCents: listCents + includedIpCents,
     licenseMonthlyCents: await customLicenseCents(row.image, spec.vcpu),
   };
   return {
@@ -800,7 +876,6 @@ async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Prom
     diskGb: spec.diskGb,
     bandwidthGb: profile.bandwidthGb,
     priceMonthlyCents: applyVpsDiscount(parts, null).listMonthlyCents,
-    priceHourlyCents: null,
     parts,
   };
 }
@@ -816,43 +891,56 @@ function resizeFits(cap: NodeCapacity, row: InstanceRow, to: { vcpu: number; ram
   );
 }
 
+/** The price after a resize, with the discount the server keeps (none when its coupon does not fit the new size). */
+async function resizedPrice(
+  db: TransactionClient,
+  row: Parameters<typeof activeDiscountTerms>[1],
+  to: ResizeTo,
+) {
+  const parts = to.parts ?? { baseMonthlyCents: to.priceMonthlyCents, licenseMonthlyCents: 0 };
+  const terms = await activeDiscountTerms(db, row, { planSlug: to.planSlug ?? null });
+  return { terms, price: applyVpsDiscount(parts, terms) };
+}
+
 /**
- * A resize's price for this server: the list price, and the discount it keeps while that runs
- * (none when its coupon is not valid for the new size: the discount then ends with the resize).
+ * A resize's price for this server: the list price, the discount it keeps while that runs (none
+ * when its coupon is not valid for the new size: the discount then ends with the resize), what is
+ * due now for the rest of the paid month, and what the next renewal costs.
  */
-async function resizePrice(row: InstanceRow, to: ResizeTo) {
-  const parts = to.parts ?? {
-    baseMonthlyCents: to.priceMonthlyCents,
-    baseHourlyCents: to.priceHourlyCents,
-    licenseMonthlyCents: 0,
-  };
-  const terms = await activeDiscountTerms(prisma, row, { planSlug: to.planSlug ?? null });
-  const price = applyVpsDiscount(parts, terms);
-  // A resize keeps backups as they are, so the server is billed the new price plus any surcharge.
-  const eff = effectivePrice({
-    priceMonthlyCents: price.monthlyCents,
-    priceHourlyCents: price.hourlyCents,
-    backupsEnabled: row.backupsEnabled,
-  });
+async function resizePrice(row: InstanceRow, to: ResizeTo, balance: bigint) {
+  const { terms, price } = await resizedPrice(prisma, row, to);
+  // A resize keeps backups as they are: the surcharge follows the new price.
+  const next = { priceMonthlyCents: price.monthlyCents, backupsEnabled: row.backupsEnabled };
+  const dueNowCents = changeCost(row, next, new Date()).totalCents;
+  const renewal = nextVpsPeriod(row.billingAnchorAt, row.billedThrough);
   return {
-    /** Before any discount (Windows licence included), without the backup surcharge. */
+    /** Before any discount (public IPv4 and Windows licence included), without the backup surcharge. */
     listMonthlyCents: price.listMonthlyCents,
-    /** What the server is billed after resizing (discount applied), without the backup surcharge. */
+    /** The server's price after resizing (discount applied), without the backup surcharge. */
     priceMonthlyCents: price.monthlyCents,
-    priceHourlyCents: price.hourlyCents,
-    /** What the server costs a month after resizing (backup surcharge included when backups are on). */
-    effectiveMonthlyCents: eff.priceMonthlyCents,
-    /** Hourly rate after resizing, backup surcharge included. */
-    hourlyNano: hourlyNano(eff).toString(),
+    /** What the server costs a month after resizing (backups included when on, extra IPs not). */
+    effectiveMonthlyCents: effectiveMonthlyCents(next),
+    /** Charged when resizing: the difference for the part of the paid month that is left (0 when going down). */
+    dueNowCents,
+    /** Paise to add to the wallet before resizing (0 = covered). */
+    shortfallCents: dueNowCents ? shortfallCents(paiseToNano(dueNowCents), balance) : 0,
+    /** What the next renewal costs after the resize, backups and extra IPs included, and when it is. */
+    renewalCents: periodCost(
+      {
+        ...row,
+        priceMonthlyCents: price.monthlyCents,
+        listPriceMonthlyCents: price.listMonthlyCents,
+        discountEndsAt: terms ? row.discountEndsAt : null,
+      },
+      renewal,
+    ).totalCents,
+    renewsAt: renewal.start.toISOString(),
     /** Monthly saving from the server's running discount (0 = none). */
     discountCents: terms ? price.discountCents : 0,
     /** When that discount ends (null = no discount, or it runs for the server's life). */
     discountEndsAt: terms ? (row.discountEndsAt?.toISOString() ?? null) : null,
     /** The server's running discount does not apply to this size: it ends with the resize. */
-    discountLost:
-      !terms &&
-      row.discountCents !== null &&
-      (row.discountEndsAt === null || row.discountEndsAt > new Date()),
+    discountLost: !terms && row.discountCents !== null,
   };
 }
 
@@ -877,6 +965,7 @@ export async function resizeOptions(organizationId: string, id: string) {
     .filter((p) => p.slug !== row.plan?.slug)
     // The image's minimums (Windows Server: 40 GB, 2 GB of memory).
     .filter((p) => !planImageProblem(p, row.image));
+  const balance = await getBalance(organizationId);
   return Promise.all(
     usable.map(async (p) => {
       const to = await resolveResizeTarget(row, p.slug);
@@ -887,7 +976,7 @@ export async function resizeOptions(organizationId: string, id: string) {
         ramMb: p.ramMb,
         diskGb: p.diskGb,
         bandwidthGb: p.bandwidthGb,
-        ...(await resizePrice(row, to)),
+        ...(await resizePrice(row, to, balance)),
       };
     }),
   );
@@ -932,8 +1021,8 @@ export async function customResizeOptions(organizationId: string, id: string): P
 
 /**
  * The price of resizing this server to a plan or custom size (the console's live preview): list
- * price, the price with its running discount, the total with backups, and whether its machine has
- * room now. Throws what resizeInstance would refuse.
+ * price, the price with its running discount, the total with backups, what is due now, and whether
+ * its machine has room now. Throws what resizeInstance would refuse.
  */
 export async function previewVpsResizePrice(organizationId: string, id: string, target: ResizeTarget) {
   const row = await loadInstance(id, { organizationId });
@@ -948,7 +1037,7 @@ export async function previewVpsResizePrice(organizationId: string, id: string, 
     ramMb: to.ramMb,
     diskGb: to.diskGb,
     bandwidthGb: to.bandwidthGb,
-    ...(await resizePrice(row, to)),
+    ...(await resizePrice(row, to, await getBalance(organizationId))),
     /** The server's machine has room for the new size now. */
     fits: Boolean(cap && resizeFits(cap, row, to) && !(cap.vmStorageCritical && to.diskGb > row.diskGb)),
   };
@@ -956,10 +1045,11 @@ export async function previewVpsResizePrice(organizationId: string, id: string, 
 
 /**
  * Moves a powered-off server to another plan or a custom size. CPU and memory change; the disk
- * grows (never shrinks). The new size is reserved on the machine now, but the plan and price
- * change only when the worker has applied it (jobs.ts); hours until then are charged at the old
- * price. A running discount carries over to the new price (re-applied then). If the resize fails,
- * the reservation is released and nothing about the server's price changes.
+ * grows (never shrinks). The new size is reserved on the machine now, and a dearer one pays the
+ * difference for the rest of the paid month now; the plan and price change only when the worker has
+ * applied it (jobs.ts). A cheaper size refunds nothing: its price counts from the next renewal. A
+ * running discount carries over to the new price. If the resize fails, the reservation is released,
+ * what it charged is refunded and nothing about the server's price changes.
  */
 export async function resizeInstance(
   userId: string,
@@ -978,6 +1068,8 @@ export async function resizeInstance(
   if (unavailable) throw new ForbiddenError(unavailable);
   const to = await resolveResizeTarget(row, target);
   if (!row.nodeId) throw new UnavailableError("The server is not assigned to a machine.");
+  // A renewal that is due is paid first: the difference below is for a paid month.
+  if (row.billedThrough <= new Date()) await renewInstance(row.id);
 
   const payload: ResizePayload = {
     to,
@@ -992,7 +1084,7 @@ export async function resizeInstance(
 
   // Check and reserve in ONE transaction, with the node and the server locked: a concurrent order
   // cannot take the headroom, and a second resize cannot slip in behind this one.
-  await prisma.$transaction(async (tx) => {
+  const charge = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "VpsNode" WHERE id = ${row.nodeId}::uuid FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${row.id}::uuid FOR UPDATE`;
     const busy = await tx.vpsJob.count({
@@ -1012,18 +1104,65 @@ export async function resizeInstance(
         "The machine this server runs on has no room for that size right now. Try a smaller step, or contact support.",
       );
     }
-    // Reserve the resources (capacity counts the server row); the price stays as it is for now.
+    // Everything about money from the locked row: the period and prices may have changed since the
+    // page was loaded.
+    const fresh = await tx.vpsInstance.findUniqueOrThrow({ where: { id: row.id } });
+    if (fresh.status !== "STOPPED") throw new ConflictError("The server changed meanwhile. Try again.");
+    const now = new Date();
+    if (fresh.billedThrough <= now)
+      throw new ServiceError(
+        "insufficient_credits",
+        "This server's renewal has not been paid yet. Add credits to renew it, then resize it.",
+        402,
+      );
+    const { price } = await resizedPrice(tx, fresh, to);
+    const next = { priceMonthlyCents: price.monthlyCents, backupsEnabled: fresh.backupsEnabled };
+    const cents = changeCost(fresh, next, now).totalCents;
+    payload.charge = {
+      cents,
+      periodEnd: fresh.billedThrough.toISOString(),
+      before: {
+        periodPriceCents: fresh.periodPriceCents,
+        backupsPaidThrough: fresh.backupsPaidThrough?.toISOString() ?? null,
+        backupsPriceCents: fresh.backupsPriceCents,
+      },
+    };
+    // Reserve the resources (capacity counts the server row); the price stays as it is for now, but
+    // the period counts as paid at the new one (a failed resize puts that back with its refund).
     await tx.vpsInstance.update({
       where: { id: row.id },
-      data: { vcpu: to.vcpu, ramMb: to.ramMb, diskGb: to.diskGb, lastError: null },
+      data: {
+        vcpu: to.vcpu,
+        ramMb: to.ramMb,
+        diskGb: to.diskGb,
+        lastError: null,
+        ...paidAfterChange(fresh, next),
+      },
     });
-    await tx.vpsJob.create({
+    const job = await tx.vpsJob.create({
       data: {
         kind: "instance.resize",
         instanceId: row.id,
         organizationId,
         payload: payload as unknown as Prisma.InputJsonValue,
       },
+    });
+    const balanceNano = cents ? await lockWallet(tx, organizationId) : 0n;
+    const costNano = paiseToNano(cents);
+    if (balanceNano < costNano)
+      throw insufficientCredits(
+        `Resizing to ${to.planName} costs ${formatMoney(costNano)} now, for the rest of the paid month.`,
+        costNano,
+        balanceNano,
+      );
+    const charged = await chargeVps(tx, {
+      organizationId,
+      instanceId: row.id,
+      cents,
+      balanceNano,
+      description: `Cloud VPS · ${fresh.name} · resize to ${to.planName} until ${formatLifecycleDate(fresh.billedThrough)}`,
+      idempotencyKey: `vps:${row.id}:resize:${job.id}`,
+      metadata: { kind: "resize", jobId: job.id, to: fresh.billedThrough.toISOString() },
     });
     await audit(
       organizationId,
@@ -1036,8 +1175,11 @@ export async function resizeInstance(
         to: to.planSlug ?? "custom",
         ...(to.planId === null ? { custom: { vcpu: to.vcpu, ramMb: to.ramMb, diskGb: to.diskGb } } : {}),
         listPriceMonthlyCents: to.priceMonthlyCents,
+        chargedCents: cents,
       },
       tx,
     );
+    return charged;
   });
+  await afterVpsCharge(organizationId, charge);
 }

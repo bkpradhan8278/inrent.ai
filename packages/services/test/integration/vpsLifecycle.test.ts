@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { addMonthsUtc } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { setOrganizationSuspended } from "../../src/admin";
 import { aad, encrypt } from "../../src/secrets";
 import { createOrg, createUser, resetDatabase } from "../../src/testing";
-import { enforceVpsBalances, vpsResumeThresholdNano } from "../../src/vps/billing";
+import { enforceVpsBalances } from "../../src/vps/billing";
 import { adminVpsInstanceAction } from "../../src/vps/admin";
 import { createInstance } from "../../src/vps/instances";
 import { claimVpsJob, runVpsJob, vpsJanitor } from "../../src/vps/jobs";
@@ -108,7 +109,7 @@ async function drain(max = 30): Promise<string[]> {
   return outcomes;
 }
 
-async function setup(balanceNano = 1000n * RUPEE) {
+async function setup(balanceNano = 10_000n * RUPEE) {
   await catalog();
   const user = await createUser();
   const { org } = await createOrg(user.id, { balanceNano });
@@ -131,8 +132,13 @@ const setBalance = (organizationId: string, balanceNano: bigint) =>
 
 const row = (id: string) => prisma.vpsInstance.findUniqueOrThrow({ where: { id } });
 
-/** Suspends a server for an empty wallet through the real wallet rules. */
+/** Suspends servers for an empty wallet through the real wallet rules: their month and grace are over. */
 async function suspendForBilling(organizationId: string) {
+  const end = new Date(Date.now() - 1.1 * DAY);
+  await prisma.vpsInstance.updateMany({
+    where: { organizationId, status: { in: ["RUNNING", "STOPPED"] } },
+    data: { billedThrough: end, billingAnchorAt: addMonthsUtc(end, -1), graceStartedAt: end },
+  });
   await setBalance(organizationId, -1000n * RUPEE);
   expect((await enforceVpsBalances()).suspended).toBeGreaterThan(0);
   await drain();
@@ -191,7 +197,7 @@ describe("Servers left suspended for an empty wallet", () => {
     expect(suspended.suspendedAt).toBeInstanceOf(Date);
     expect(Date.now() - suspended.suspendedAt!.getTime()).toBeLessThan(60_000);
 
-    await setBalance(org.id, 100n * RUPEE);
+    await setBalance(org.id, 1_000n * RUPEE);
     await enforceVpsBalances();
     await drain();
     expect(await row(server.id)).toMatchObject({ status: "RUNNING", suspendedAt: null });
@@ -223,7 +229,7 @@ describe("Servers left suspended for an empty wallet", () => {
     }
     const sent = await reminders(org.id);
     expect(sent.map((n) => n.dedupeKey?.split(":").pop())).toEqual(["d1of14", "d3of14", "d7of14", "d13of14"]);
-    expect(sent[0]!.body).toMatch(/suspended for 1 day because the wallet ran out/);
+    expect(sent[0]!.body).toMatch(/suspended for 1 day because its renewal was not paid/);
     expect(sent[0]!.body).toMatch(/deleted on \d{1,2} \w{3,4} \d{4}/);
     expect(sent[0]!.body).toMatch(/Add ₹[\d,.]+ or more/);
     expect(sent[3]!.title).toBe("web-1 will be deleted tomorrow");
@@ -264,7 +270,7 @@ describe("Servers left suspended for an empty wallet", () => {
     const notice = await prisma.notification.findFirstOrThrow({
       where: { organizationId: org.id, type: "vps.deleted" },
     });
-    expect(notice.body).toMatch(/suspended for 14 days because the wallet ran out/);
+    expect(notice.body).toMatch(/suspended for 14 days because its renewal was not paid/);
     const deleted = (await events()).find((e) => e.type === "server.deleted");
     expect(deleted?.data).toMatchObject({
       reason: "suspended_expired",
@@ -303,7 +309,7 @@ describe("Servers left suspended for an empty wallet", () => {
     const later = new Date(at.getTime() + 15 * DAY);
 
     // Topped up: the billing sweep starts it again within ten minutes; nothing is deleted.
-    await setBalance(org.id, 100n * RUPEE);
+    await setBalance(org.id, 1_000n * RUPEE);
     expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 0 });
 
     // A resume already queued wins as well.
@@ -421,7 +427,7 @@ describe("Servers left suspended for an empty wallet", () => {
     expect(await prisma.vpsJob.count({ where: { instanceId: server.id, kind: "instance.delete" } })).toBe(1);
   });
 
-  it("re-checks the wallet after each deletion, keeping a server the wallet now covers", async () => {
+  it("keeps every server the wallet covers on its own; one is resumed, the other is judged again", async () => {
     const { user, org } = await setup();
     const a = await runningServer(user.id, org.id, "web-1");
     const b = await runningServer(user.id, org.id, "web-2");
@@ -429,21 +435,19 @@ describe("Servers left suspended for an empty wallet", () => {
     await suspendedDaysAgo(a.id, 13.5);
     await suspendedDaysAgo(b.id, 13.4);
     expect(await enforceSuspendedServerLifecycle()).toEqual({ reminded: 2, deleted: 0 });
+    // web-1 is resumed first, so starting web-2 takes the money for both.
+    const own = (await reminders(org.id)).map((n) => /Add (₹[\d,.]+) or more/.exec(n.body ?? "")?.[1]);
+    expect(own).toEqual(["₹1,730", "₹2,460"]);
 
-    // A partial top-up: one and a half days of one server, not enough to resume both.
-    const both = await vpsResumeThresholdNano(org.id);
-    await setBalance(org.id, (both * 3n) / 4n); // Covers one server for a day, not two.
-
+    // A partial top-up: a month of one server, not of both.
+    await setBalance(org.id, 1_000n * RUPEE);
     const later = new Date(Date.now() + 1.5 * DAY);
-    expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 1 });
-    expect((await row(a.id)).status).toBe("DELETING");
-    expect(await row(b.id)).toMatchObject({ status: "SUSPENDED", suspendedReason: "billing" });
-
-    // With web-1 gone, the wallet covers web-2: the billing sweep starts it again.
-    await drain();
+    expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 0 });
     await enforceVpsBalances();
     await drain();
-    expect((await row(b.id)).status).toBe("RUNNING");
+    expect((await row(a.id)).status).toBe("RUNNING");
+    expect(await enforceSuspendedServerLifecycle(later)).toEqual({ reminded: 0, deleted: 1 });
+    expect((await row(b.id)).status).toBe("DELETING");
   });
 
   it("runs from the hourly janitor", async () => {
@@ -555,7 +559,7 @@ describe("Server and backup webhooks", () => {
     expect(Math.round((deleteAt.getTime() - Date.now()) / DAY)).toBe(14);
 
     // Resumed.
-    await setBalance(org.id, 1000n * RUPEE);
+    await setBalance(org.id, 10_000n * RUPEE);
     await enforceVpsBalances();
     await drain();
     expect((await events()).filter((e) => e.type === "server.resumed")).toHaveLength(1);

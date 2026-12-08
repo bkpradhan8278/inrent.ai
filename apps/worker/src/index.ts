@@ -90,6 +90,8 @@ const workers = [
     const started = Date.now();
     switch (job.name) {
       case "vps-billing": {
+        // Renews servers whose paid month is over, then the wallet rules: grace and suspension,
+        // reminders, and starting servers the wallet covers again.
         const billed = await sweepVpsBilling();
         const balances = await enforceVpsBalances();
         if (billed.charged || balances.suspended || balances.resumed || balances.warned) logger.info({ ...balances, charged: billed.charged, totalNano: billed.totalNano.toString() }, "vps billing");
@@ -120,8 +122,8 @@ const workers = [
         break;
       }
       case "vps-discounts": {
-        // Coupon and offer discounts that have run their course: the hours up to the end are
-        // charged at the discounted price, then the server goes back to its list price.
+        // Coupon and offer discounts of servers that do not renew (suspended, failed, deleted): a
+        // renewal ends the others itself.
         const discounts = await sweepVpsDiscounts();
         if (discounts.ended) logger.info(discounts, "vps discounts ended");
         break;

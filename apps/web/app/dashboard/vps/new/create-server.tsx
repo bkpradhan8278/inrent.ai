@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import Link from "@/components/ui/link";
 import { discountTerms, discountUntil, offerConditions } from "@/components/vps/discount";
-import { formatCents, formatHourly, formatRam, formatTransfer, osIcon } from "@/components/vps/format";
+import { formatCents, formatRam, formatTransfer, osIcon } from "@/components/vps/format";
 import { hrefFor } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
 import { createServerAction, previewServerPriceAction } from "../actions";
@@ -203,7 +203,7 @@ export function CreateServer({
   const customUnfit = customImageProblem(spec, imageInfo ?? null);
 
   // The live price, worked out on the server (createInstance works it out again): list price, the
-  // coupon or best automatic offer, the final price and the deposit.
+  // coupon or best automatic offer, the final price and what is due now.
   const previewInput = customOn ? { custom: spec } : plan ? { plan } : null;
   const previewKey = previewInput ? JSON.stringify({ ...previewInput, image: fromIso ? null : image || null, coupon: coupon || null, region }) : "";
   const [preview, setPreview] = React.useState<{ key: string; data?: VpsOrderPricePreview; error?: string } | null>(null);
@@ -224,8 +224,7 @@ export function CreateServer({
   const priceLoading = Boolean(previewKey) && !current;
 
   const balance = BigInt(balanceNano);
-  const deposit = quote ? BigInt(quote.depositNano) : !customOn && selectedPlan?.hourlyNano ? BigInt(selectedPlan.hourlyNano) * 24n : 0n;
-  const enough = balance >= deposit;
+  const enough = (quote?.shortfallCents ?? 0) === 0;
   const nameOk = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
   const sizeOk = customOn
     ? Boolean(customShown && regionInfo?.customAvailable && !customUnfit && quote && quote.fitsRegion !== false)
@@ -236,7 +235,6 @@ export function CreateServer({
     regionInfo && (fromIso ? isoInstall.allowed && isoInfo : selectedImage) && sizeOk && couponOk && !current?.error && nameOk && enough,
   );
   const monthlyCents = quote ? quote.monthlyCents : !customOn && selectedPlan && selectedPlan.priceMonthlyCents !== null ? selectedPlan.priceMonthlyCents + licenseCents : null;
-  const hourly = quote?.hourlyNano ?? (customOn ? null : selectedPlan?.hourlyNano);
   const planNames = new Map(catalog.plans.map((p) => [p.slug, p.name]));
 
   function applyCoupon() {
@@ -451,7 +449,7 @@ export function CreateServer({
                     <span className="font-display text-[1.4rem] font-semibold tabular-nums text-fg">{formatCents(p.priceMonthlyCents)}</span>
                     <span className="text-[12px] text-fg-subtle">/mo</span>
                   </div>
-                  <div className="text-[11.5px] text-fg-subtle">{p.hourlyNano ? `${formatHourly(p.hourlyNano)}/hour` : "Not on sale yet"}</div>
+                  <div className="text-[11.5px] text-fg-subtle">{p.priceMonthlyCents === null ? "Not on sale yet" : "Paid monthly"}</div>
                   <ul className="mt-3 grid gap-1 text-[12.5px] text-fg-muted">
                     <li className="flex items-center gap-1.5">
                       <Cpu className="size-3.5 text-fg-subtle" /> {p.vcpu} {p.category === "DEDICATED" ? "dedicated" : "shared"} vCPU
@@ -518,7 +516,7 @@ export function CreateServer({
                 <span className="flex items-baseline gap-1">
                   {priceLoading ? <Loader2 className="size-3.5 animate-spin self-center text-fg-subtle" aria-label="Updating price" /> : null}
                   <span className="font-display text-[1.3rem] font-semibold tabular-nums text-fg">{quote ? formatCents(quote.monthlyCents) : "—"}</span>
-                  <span className="text-[12px] text-fg-subtle">/mo{quote ? ` · ${formatHourly(quote.hourlyNano)}/hour` : ""}</span>
+                  <span className="text-[12px] text-fg-subtle">/mo</span>
                 </span>
               </div>
               {customUnfit || current?.error || quote?.fitsRegion === false ? (
@@ -688,7 +686,6 @@ export function CreateServer({
                 <span className="font-display text-[1.6rem] font-semibold tabular-nums text-fg">{formatCents(monthlyCents)}</span>
               </span>
             </div>
-            <div className="text-right text-[12px] text-fg-subtle">{hourly ? `${formatHourly(hourly)} per hour, capped at the monthly price` : null}</div>
             {quote?.discount ? (
               <p className="mt-2 text-[12px] text-fg-muted" data-testid="discount-note">
                 {discountTerms(quote.discount)}
@@ -707,7 +704,7 @@ export function CreateServer({
               {enough ? <Wallet className="mt-0.5 size-3.5 shrink-0" /> : <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />}
               <span>
                 Wallet balance <strong className="font-semibold">{rupees(balance)}</strong>.{" "}
-                {enough ? "Paid from the same wallet as your AI usage." : <>You need at least {rupees(deposit)} (one day of this server{quote?.discount ? " at its list price" : ""}). <Link href="/dashboard/billing" className="underline underline-offset-2">Add credits</Link></>}
+                {enough ? "Paid from the same wallet as your AI usage." : <>Add {formatCents(quote?.shortfallCents ?? 0)} to your wallet to create this server. <Link href="/dashboard/billing" className="underline underline-offset-2">Add credits</Link></>}
               </span>
             </div>
             <Button className="mt-4 w-full" size="lg" disabled={!ready || pending} onClick={submit}>

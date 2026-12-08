@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SectionHeading } from "@/components/ui/misc";
 import { discountTerms, offerConditions } from "@/components/vps/discount";
-import { formatCents, formatHourly, formatRam, formatTransfer } from "@/components/vps/format";
+import { formatCents, formatRam, formatTransfer } from "@/components/vps/format";
 
 export const revalidate = 300;
 
@@ -173,7 +173,6 @@ export default async function VpsMarketingPage() {
                             <span className="font-display text-[1.15rem] font-semibold">{formatCents(p.priceMonthlyCents)}</span>
                             <span className="text-[12px] text-fg-subtle"> / mo</span>
                           </div>
-                          <div className="font-mono text-[11.5px] tabular-nums text-fg-subtle">{formatHourly(p.hourlyNano)} / hour</div>
                         </div>
                       </li>
                     ))}

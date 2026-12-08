@@ -7,12 +7,13 @@ import {
   planLimitsOf,
   scheduledDeletionAt,
   type IsoChecksumAlgorithm,
+  formatLifecycleDate,
 } from "@inrent/core";
 import { Prisma, prisma, type VpsInstanceStatus } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { notify } from "../notifications";
 import { aad, decrypt } from "../secrets";
-import { BILLABLE, settleInstance } from "./billing";
+import { refundFailedResize, refundUnbuiltServer, refundUnstartableServer, sweepResizeRefunds } from "./billing";
 import { emitCopyEvent, emitServerEvent, serverEventServer } from "./events";
 import {
   enforceSuspendedServerLifecycle,
@@ -352,21 +353,22 @@ async function restoreSize(driver: VirtDriver, inst: Loaded) {
  * Switches a resized server to its new plan (or custom size) and price, in one transaction with
  * the job's `applied` mark (a failed job that has it is not rolled back). A running discount is
  * re-applied to the new list price: a percentage to the new base price, a fixed amount up to the
- * new base price; never to a separate Windows licence charge. A discount whose end has passed but that billing
- * has not ended yet is kept: endVpsDiscount still charges the hours up to its end at the
- * discounted price, then switches to the new list price. A discount whose coupon is not valid for
+ * new base price; never to a separate Windows licence charge. What the current period still owed for
+ * the new size was paid when the resize was requested. A discount whose coupon is not valid for
  * the new size (not one of its plans, or a custom size it does not allow) ends with the resize.
  */
 async function applyResizePrice(job: VpsJobRow, instanceId: string, to: ResizePayload["to"]) {
   // Jobs queued before prices were split into parts: the list price, all of it discountable.
   const parts = to.parts ?? {
     baseMonthlyCents: to.priceMonthlyCents,
-    baseHourlyCents: to.priceHourlyCents,
     licenseMonthlyCents: 0,
   };
   const payload = { ...job.payload, applied: true };
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${instanceId}::uuid FOR UPDATE`;
+    // Given up meanwhile (this worker looked dead) and refunded: the new size must not be applied.
+    const current = await tx.vpsJob.findUnique({ where: { id: job.id }, select: { status: true } });
+    if (current?.status === "FAILED") throw new DriverError("The resize was given up while it was running.", false);
     const row = await tx.vpsInstance.findUniqueOrThrow({
       where: { id: instanceId },
       select: {
@@ -375,7 +377,6 @@ async function applyResizePrice(job: VpsJobRow, instanceId: string, to: ResizePa
         couponId: true,
         discountCents: true,
         discountPct: true,
-        discountEndsAt: true,
       },
     });
     // Jobs queued before the payload named the plan's slug: look it up.
@@ -386,7 +387,7 @@ async function applyResizePrice(job: VpsJobRow, instanceId: string, to: ResizePa
           ? ((await tx.vpsPlan.findUnique({ where: { id: to.planId }, select: { slug: true } }))
               ?.slug ?? null)
           : null;
-    const terms = await activeDiscountTerms(tx, row, { planSlug }, null);
+    const terms = await activeDiscountTerms(tx, row, { planSlug });
     const price = applyVpsDiscount(parts, terms);
     const dropped = !terms && row.discountCents !== null;
     await tx.vpsInstance.update({
@@ -396,9 +397,7 @@ async function applyResizePrice(job: VpsJobRow, instanceId: string, to: ResizePa
         limitsPlanId: to.planId ? null : (to.limitsPlanId ?? null),
         bandwidthGb: to.bandwidthGb,
         priceMonthlyCents: price.monthlyCents,
-        priceHourlyCents: price.hourlyCents,
         listPriceMonthlyCents: price.listMonthlyCents,
-        listPriceHourlyCents: price.listHourlyCents,
         ...(terms ? { discountCents: price.discountCents } : {}),
         ...(dropped ? { discountPct: null, discountCents: null, discountEndsAt: null } : {}),
         lastError: null,
@@ -453,9 +452,8 @@ async function scrub(job: VpsJobRow) {
 }
 
 /**
- * Moves a server to a new status and keeps the billing cursor honest: leaving the billable states
- * settles the hours used; entering them starts the clock now. Entering SUSPENDED starts the
- * suspension clock (the lifecycle policy deletes servers left suspended for billing); leaving it
+ * Moves a server to a new status. The paid period stays as it is, whatever the status (billing.ts).
+ * Entering SUSPENDED starts the suspension clock (the lifecycle policy deletes servers left suspended for billing); leaving it
  * clears the clock. Returns whether the row moved (`onlyIf` may have kept it as it was).
  */
 async function setStatus(
@@ -464,9 +462,6 @@ async function setStatus(
   extra: Prisma.VpsInstanceUpdateInput = {},
   onlyIf?: VpsInstanceStatus[],
 ): Promise<boolean> {
-  const was = BILLABLE.includes(inst.status);
-  const will = BILLABLE.includes(next);
-  if (was && !will) await settleInstance(inst.id, { final: true });
   const moved = await prisma.vpsInstance.updateMany({
     where: { id: inst.id, ...(onlyIf ? { status: { in: onlyIf } } : {}) },
     data: {
@@ -477,7 +472,6 @@ async function setStatus(
         : { suspendedAt: null }),
       ...(extra as Prisma.VpsInstanceUpdateManyMutationInput),
       status: next,
-      ...(!was && will ? { billedThrough: new Date() } : {}),
     },
   });
   return moved.count > 0;
@@ -548,7 +542,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       }
       return { ref, simulated: driver.simulated, setup: "installer" };
     }
-    // The server is running (and billed) from here, but not ready yet: cloud-init (Linux), or
+    // The server is running from here, but not ready yet: cloud-init (Linux), or
     // sysprep's specialize pass and Cloudbase-Init (Windows), still set it up inside. The
     // first-boot watch (checkGuestSetup, provision.ts) sees it finish, then sends the server.ready
     // event and the notice. The organization may have been suspended while this build ran; its
@@ -570,7 +564,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     const action = job.payload.action as "start" | "stop" | "reboot" | "force_stop";
     if (!inst.driverRef) throw new DriverError("The server has no VM yet.", false);
     // A start (or a reboot, which also leaves it running) queued or retrying before a suspension
-    // must not bring the server back: it would run unbilled, or in a suspended organization. The
+    // must not bring the server back: it would run unpaid, or in a suspended organization. The
     // row was read just now, after any suspension that ran ahead of this job.
     if ((action === "start" || action === "reboot") && inst.status === "SUSPENDED")
       throw new JobSkipped("server is suspended");
@@ -715,6 +709,8 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // Restored while this suspension waited in the queue: nothing to hold any more.
     if (reason === "org" && !inst.organization.suspendedAt)
       return { skipped: "organization restored" };
+    // Paid while this suspension waited in the queue.
+    if (reason === "billing" && inst.billedThrough > new Date()) return { skipped: "renewed" };
     // Stop whatever VM the server has, whatever its status says: a start or build that ran just
     // before may have left it running. stopVm does nothing for a VM that is off or gone.
     if (inst.driverRef) await driver.stopVm(inst.driverRef, true);
@@ -758,7 +754,8 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       return { skipped: true, reason: "organization suspended" };
     }
     if (!inst.driverRef) {
-      // Suspended before its VM was built: there is nothing to start.
+      // Suspended before its VM was built: there is nothing to start, and nothing to pay for.
+      await refundUnstartableServer(inst.id);
       await setStatus(inst, "ERROR", {
         suspendedReason: null,
         lastError: "This server has no virtual machine. Delete it and create a new one.",
@@ -771,6 +768,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     const built = await vmBuilt(inst.id);
     if (built === "pending") return { skipped: true, reason: "the server's build has not finished" };
     if (!built) {
+      await refundUnstartableServer(inst.id);
       await setStatus(inst, "ERROR", {
         suspendedReason: null,
         lastError:
@@ -788,7 +786,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       organizationId: inst.organizationId,
       type: "vps.resumed",
       title: `${inst.name} is running again`,
-      body: "The server was suspended and has been started again. Hourly billing resumed.",
+      body: `The server was suspended and has been started again. It is paid until ${formatLifecycleDate(inst.billedThrough)}.`,
       link: `/dashboard/vps/${inst.id}`,
       dedupeKey: `vps-resumed:${inst.id}:${job.id}`,
       email: { audience: "billing", actionLabel: "Open server" },
@@ -834,8 +832,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         where: { instanceId: inst.id },
         data: {
           status: "QUARANTINE",
-          instanceId: null,
-          isPrimary: false,
+          ...UNASSIGNED_IP,
           rdns: "",
           releasedAt: new Date(),
         },
@@ -854,8 +851,8 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       type: "vps.deleted",
       title: `${inst.name} was deleted`,
       body: expired
-        ? `The server had been suspended${days ? ` for ${days} days` : ""} because the wallet ran out, so it was deleted as announced, together with its disk, snapshots and backups. Its IP address is released and nothing more is charged for it.`
-        : "The server, its disk, snapshots and backups were removed and billing for it has stopped. Its IP address is released.",
+        ? `The server had been suspended${days ? ` for ${days} days` : ""} because its renewal was not paid, so it was deleted as announced, together with its disk, snapshots and backups. Its IP addresses are released and nothing more is charged for it.`
+        : "The server, its disk, snapshots and backups were removed and it does not renew any more. Its IP addresses are released.",
       link: "/dashboard/vps",
       dedupeKey: `vps-deleted:${inst.id}`,
       email: { audience: expired ? "billing" : "admins", actionLabel: "View servers" },
@@ -885,9 +882,6 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
           : limitsOfInstance(inst),
       );
     if (to && !job.payload.applied) {
-      // Hours so far are charged at the old price (and an ended discount is ended); the new one
-      // applies from now.
-      await settleInstance(inst.id);
       await applyResizePrice(job, inst.id, to);
       const from = (job.payload as Partial<ResizePayload>).from;
       const previous = from?.planId
@@ -1179,6 +1173,19 @@ async function skipRestoreIfHeld(job: VpsJobRow, inst: Loaded): Promise<void> {
   throw new JobSkipped(why);
 }
 
+/** A server in one of these states has been built. */
+const BUILT: VpsInstanceStatus[] = ["RUNNING", "STOPPED", "REINSTALLING"];
+
+/** What an address loses when it leaves its server. */
+const UNASSIGNED_IP = {
+  instanceId: null,
+  isPrimary: false,
+  paidThrough: null,
+  priceMonthlyCents: null,
+  configuredAt: null,
+  configNote: null,
+};
+
 /** What to do when a job has used all its attempts. */
 export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<void> {
   // A password that was never applied must not stay in the job, even encrypted.
@@ -1206,38 +1213,44 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
   if (!inst) return;
   const message = error.slice(0, 500);
   // The progress bar shows the step the build stopped at.
-  if (job.kind === "instance.provision" || job.kind === "instance.reinstall")
+  if (job.kind === "instance.reinstall" || (job.kind === "instance.provision" && !BUILT.includes(inst.status)))
     await failProvision(inst.id).catch(() => undefined);
   if (job.kind === "instance.provision") {
-    // The customer never got a server and billing never started. Release the address only when no
-    // VM was made: a half-built VM is configured with it, and handing it to another customer would
-    // put two machines on one IP. That address is released when this server is deleted.
-    // A coupon or offer it was ordered with is given back: it does not count against the
-    // coupon's limits, and the server no longer has the discount.
-    await prisma.$transaction([
-      prisma.vpsInstance.update({
+    // The customer never got a server: the whole order is refunded and its coupon given back, in one
+    // transaction with the status. Release the addresses only when no VM was made: a half-built VM
+    // is configured with them, and handing one to another customer would put two machines on one
+    // IP. They are then released when this server is deleted.
+    const outcome = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${inst.id}::uuid FOR UPDATE`;
+      const { status, driverRef } = await tx.vpsInstance.findUniqueOrThrow({
         where: { id: inst.id },
-        data: { status: "ERROR", lastError: message },
-      }),
-      prisma.vpsCouponRedemption.deleteMany({ where: { instanceId: inst.id } }),
-      prisma.$executeRaw`
-        UPDATE "VpsInstance" SET "priceMonthlyCents" = "listPriceMonthlyCents", "priceHourlyCents" = "listPriceHourlyCents",
-          "discountPct" = NULL, "discountCents" = NULL, "discountEndsAt" = NULL, "couponId" = NULL
-        WHERE id = ${inst.id}::uuid AND "couponId" IS NOT NULL AND "listPriceMonthlyCents" IS NOT NULL`,
-      ...(inst.driverRef
-        ? []
-        : [
-            prisma.vpsIpAddress.updateMany({
-              where: { instanceId: inst.id },
-              data: { status: "FREE", instanceId: null, isPrimary: false },
-            }),
-          ]),
-    ]);
+        select: { status: true, driverRef: true },
+      });
+      if (status === "DELETING" || status === "DELETED") return "deleting";
+      if (status !== "PROVISIONING" && status !== "SUSPENDED" && status !== "ERROR") {
+        // The build had finished and its worker died before the job closed: the customer has the
+        // server. Record the build as done (later resumes and refunds look at it).
+        await tx.vpsJob.updateMany({
+          where: { id: job.id, status: "FAILED" },
+          data: { status: "DONE", error: null, result: { ref: driverRef } },
+        });
+        return "built";
+      }
+      await refundUnbuiltServer(tx, inst.id);
+      await tx.vpsInstance.update({ where: { id: inst.id }, data: { status: "ERROR", lastError: message } });
+      if (!driverRef)
+        await tx.vpsIpAddress.updateMany({
+          where: { instanceId: inst.id },
+          data: { status: "FREE", ...UNASSIGNED_IP },
+        });
+      return "failed";
+    });
+    if (outcome !== "failed") return;
     await notify({
       organizationId: inst.organizationId,
       type: "vps.failed",
       title: `${inst.name} could not be created`,
-      body: "Provisioning failed and nothing was charged. Delete it and try again, or contact support.",
+      body: "The server could not be built, so its price was refunded to your wallet in full. Delete it and order again, or contact support.",
       link: `/dashboard/vps/${inst.id}`,
       dedupeKey: `vps-failed:${inst.id}`,
       email: { audience: "admins", actionLabel: "Open server" },
@@ -1263,6 +1276,8 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
     return;
   }
   if (job.kind === "instance.resize") {
+    // First what it charged (nothing when it was applied after all).
+    await refundFailedResize(job.id);
     const { from, to, applied } = job.payload as Partial<ResizePayload>;
     const row = await prisma.vpsInstance.findUnique({
       where: { id: inst.id },
@@ -1329,7 +1344,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
           where: { id: inst.id },
           data: {
             lastError:
-              `${failed} part-way and could not be undone. Your price has not changed; INRENT staff need to finish or undo the resize, so contact support before starting the server: ${message}`.slice(
+              `${failed} part-way and could not be undone. Your price has not changed and anything charged for it was refunded; INRENT staff need to finish or undo the resize, so contact support before starting the server: ${message}`.slice(
                 0,
                 500,
               ),
@@ -1652,7 +1667,30 @@ export async function recoverStaleVpsJobs(
       error,
     ).catch(() => {});
   }
+  await finishFailedJobs(now);
   return { requeued, failed };
+}
+
+/**
+ * Jobs that failed for good but whose worker died before it dealt with the failure: a build whose
+ * server still waits (the customer is owed the refund), and a resize that was not refunded.
+ */
+async function finishFailedJobs(now: Date): Promise<void> {
+  const builds = await prisma.vpsJob.findMany({
+    where: {
+      kind: "instance.provision",
+      status: "FAILED",
+      finishedAt: { lt: new Date(now.getTime() - VPS_JOB_STALE_MS) },
+      instance: { status: "PROVISIONING", deletedAt: null },
+    },
+    take: 50,
+  });
+  for (const j of builds)
+    await onVpsJobExhausted(
+      { ...j, payload: (j.payload ?? {}) as Record<string, unknown> },
+      j.error ?? "The build failed.",
+    ).catch((e) => console.error(`Could not finish the failed build ${j.id}: ${e instanceof Error ? e.message : String(e)}`));
+  await sweepResizeRefunds();
 }
 
 /**

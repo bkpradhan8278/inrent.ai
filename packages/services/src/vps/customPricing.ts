@@ -16,6 +16,7 @@ import { prisma, type Prisma, type TransactionClient } from "@inrent/db";
 import { recordAudit } from "../audit";
 import { requireAdminPermission } from "../authz";
 import { ValidationError } from "../errors";
+import { getIpv4MonthlyCents } from "./ipPrice";
 
 /**
  * Cloud VPS custom servers: the platform setting "vps.custom_pricing" (the owner's formula
@@ -153,7 +154,7 @@ export interface CustomServerOffer {
   /** Custom sizes can be ordered now. */
   enabled: boolean;
   limits: VpsCustomLimits;
-  /** Monthly price of the smallest allowed size in paise ("from ₹X"), null when not on sale. */
+  /** Monthly price of the smallest allowed size with its public IPv4 ("from ₹X"), in paise; null when not on sale. */
   fromMonthlyCents: number | null;
 }
 
@@ -170,7 +171,8 @@ export async function customServerOffer(): Promise<CustomServerOffer> {
     enabled,
     limits: { ...l },
     fromMonthlyCents: enabled
-      ? customPriceCents(p, { vcpu: l.vcpuMin, ramGb: l.ramGbMin, diskGb: l.diskGbMin })
+      ? customPriceCents(p, { vcpu: l.vcpuMin, ramGb: l.ramGbMin, diskGb: l.diskGbMin }) +
+        ((await getIpv4MonthlyCents()) ?? 0)
       : null,
   };
 }
@@ -198,7 +200,7 @@ export interface ProfilePlan {
 /**
  * The plan a custom server takes its transfer and disk/network limits from: the active priced
  * shared plan with the highest price not above the custom size's list price (before any discount,
- * without a licence), or the cheapest one when every plan is dearer. Null when no shared plan is
+ * without a licence or the included IPv4), or the cheapest one when every plan is dearer. Null when no shared plan is
  * on sale (then custom servers cannot be ordered: they would be built without limits).
  * `listMonthlyCents` null (staff test, formula not set up): the cheapest plan.
  */

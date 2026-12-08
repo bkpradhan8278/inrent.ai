@@ -22,6 +22,7 @@ export * from "./vpsCapacity";
 export * from "./vpsStorage";
 export * from "./vpsCustomPricing";
 export * from "./vpsDiscounts";
+export * from "./vpsBilling";
 export * from "./gst";
 export * from "./openai";
 export * from "./phone";

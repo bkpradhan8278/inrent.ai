@@ -1516,9 +1516,9 @@ model VpsInstance {
   // suspended for billing are deleted "vps.suspended_delete_days" after this. Null when not suspended.
   suspendedAt           DateTime?
   lastError             String?
-  // Prices fixed at order time, in paise: hourly rate (null = monthly / 730), capped at the monthly
-  // price per calendar month.
-  // While a discount runs these are the discounted prices; the list prices are below.
+  // Monthly price fixed at order (or resize) time, in paise, with the included public IPv4 and
+  // without backups or extra IPs. While a discount runs this is the discounted price; the list
+  // price is below. The hourly columns are no longer used (servers are paid by the month).
   priceMonthlyCents     Int
   priceHourlyCents      Int?
   // Price before any discount (Windows licence included). Null on servers ordered before coupons.
@@ -1532,8 +1532,22 @@ model VpsInstance {
   // The coupon or offer the server was ordered with (kept after the discount ends, for history).
   couponId              String?            @db.Uuid
   coupon                VpsCoupon?         @relation(fields: [couponId], references: [id], onDelete: SetNull)
-  // Billing cursor: every hour before this instant has been charged to the wallet.
+  // Paid through: the end of the month paid in advance (renewed by the worker when it passes).
   billedThrough         DateTime           @default(now())
+  // Start of the current run of consecutive paid months: the nth one ends n calendar months after
+  // it, so a server ordered on the 31st does not drift (packages/core/src/vpsBilling.ts).
+  billingAnchorAt       DateTime           @default(now())
+  // The monthly price (without backups) the current period was paid at. A resize up pays the
+  // difference to it; a resize down leaves it, so going back up in the same period is free.
+  periodPriceCents      Int                @default(0)
+  // Backups paid until here, as a share of backupsPriceCents (the server price they were paid on).
+  backupsPaidThrough    DateTime?
+  backupsPriceCents     Int?
+  // When the wallet first could not pay the renewal that is due now: the 24 hours of grace run from
+  // here. Null when no renewal is owed.
+  graceStartedAt        DateTime?
+  // The order was refunded because the server was never built. Such a server is never started.
+  orderRefundedAt       DateTime?
   createdAt             DateTime           @default(now())
   updatedAt             DateTime           @updatedAt
   deletedAt             DateTime?
@@ -1552,6 +1566,7 @@ model VpsInstance {
   @@index([status])
   @@index([isoId])
   @@index([discountEndsAt])
+  @@index([billedThrough])
   @@index([couponId])
   @@index([limitsPlanId])
 }
@@ -1705,6 +1720,14 @@ model VpsIpAddress {
   rdns       String       @default("")
   releasedAt DateTime?
   createdAt  DateTime     @default(now())
+
+  // Extra addresses only (the primary one is part of the server price): paid until here, at the
+  // monthly price fixed when it was bought (0 on staff test servers).
+  paidThrough       DateTime?
+  priceMonthlyCents Int?
+  // When the address was seen working inside the server, or a note saying why it is not set up.
+  configuredAt      DateTime?
+  configNote        String?
 
   @@index([regionId, status])
   @@index([instanceId])

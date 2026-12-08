@@ -10,6 +10,7 @@ import {
   normalizeCouponCode,
   planImageProblem,
   VPS_COUPON_CODE,
+  VPS_MAX_EXTRA_IPS,
   windowsLicenseAddonCents,
   type ImageShape,
   type RateLimitStore,
@@ -21,15 +22,18 @@ import {
 } from "@inrent/core";
 import { prisma, type TransactionClient, type VpsCategory, type VpsCoupon } from "@inrent/db";
 import { requireOrgPermission } from "../authz";
+import { getBalance } from "../billing";
 import { ServiceError, ValidationError } from "../errors";
 import { customLicenseCents, getVpsCustomPricing, profilePlanFor } from "./customPricing";
 import { customerMayOrder, nodeCapacity, UnavailableError } from "./instances";
-import { hourlyNano, orderDepositNano } from "./pricing";
+import { getIpv4MonthlyCents } from "./ipPrice";
+import { orderRequiredNano, shortfallCents } from "./pricing";
 import { RedisRateLimitStore } from "../redis";
 
 /**
- * What a Cloud VPS order costs: the size (a plan, or a custom size priced by the owner's formula),
- * the Windows licence, and the one coupon or offer that applies. Shared by createInstance (which
+ * What a Cloud VPS order costs: the size (a plan, or a custom size priced by the owner's formula)
+ * with its included public IPv4, the Windows licence, the one coupon or offer that applies, and the
+ * extra IPv4 addresses (never discounted). Shared by createInstance (which
  * re-checks the discount under locks), the order page's live preview and resize. Prices are
  * always worked out here, on the server: a price from the client is never trusted.
  */
@@ -54,7 +58,20 @@ export interface OrderSize {
   limitsPlanId: string | null;
   /** The price before any discount: the part a discount applies to, plus the Windows licence. */
   parts: VpsPriceParts;
+  /** The part of parts.baseMonthlyCents that is the included public IPv4. */
+  includedIpCents: number;
 }
+
+/** The number of extra IPv4 addresses of an order: 0 to 9. */
+export function extraIpCount(value: number | null | undefined): number {
+  const n = value ?? 0;
+  if (!Number.isInteger(n) || n < 0 || n > VPS_MAX_EXTRA_IPS)
+    throw new ValidationError(`Choose 0 to ${VPS_MAX_EXTRA_IPS} extra IP addresses.`);
+  return n;
+}
+
+/** Extra IPv4 addresses were asked for while staff have set no price for them. */
+export const EXTRA_IPS_NOT_FOR_SALE = "Extra IP addresses are not on sale right now.";
 
 /** Which of `plan` and `custom` was given; refuses neither or both. */
 export function sizeChoiceOf(input: {
@@ -80,6 +97,8 @@ export async function resolveOrderSize(
   opts: { staffTest?: boolean } = {},
 ): Promise<OrderSize> {
   const staffTest = Boolean(opts.staffTest);
+  // The public IPv4 every server comes with is part of its price, and of what a discount covers.
+  const includedIpCents = (await getIpv4MonthlyCents()) ?? 0;
   if (choice.plan !== undefined) {
     const plan = await prisma.vpsPlan.findFirst({ where: { slug: choice.plan, active: true } });
     if (!plan) throw new ValidationError(`Unknown plan "${choice.plan}".`);
@@ -101,10 +120,10 @@ export async function resolveOrderSize(
       bandwidthGb: plan.bandwidthGb,
       limitsPlanId: null,
       parts: {
-        baseMonthlyCents: plan.priceMonthlyCents ?? 0,
-        baseHourlyCents: plan.priceHourlyCents,
+        baseMonthlyCents: (plan.priceMonthlyCents ?? 0) + includedIpCents,
         licenseMonthlyCents: licenseCents,
       },
+      includedIpCents,
     };
   }
 
@@ -134,10 +153,10 @@ export async function resolveOrderSize(
     bandwidthGb: profile.bandwidthGb,
     limitsPlanId: profile.id,
     parts: {
-      baseMonthlyCents: listCents ?? 0,
-      baseHourlyCents: null,
+      baseMonthlyCents: (listCents ?? 0) + includedIpCents,
       licenseMonthlyCents: staffTest ? 0 : await customLicenseCents(image, spec.vcpu),
     },
+    includedIpCents,
   };
 }
 
@@ -181,7 +200,7 @@ const termsOf = (
  * Whether an order comes from a new customer: neither the organization, nor the person ordering,
  * nor any other organization they belong to ever had a server, deleted ones included. A new
  * organization made by an existing customer is not a new customer. Staff test servers and servers
- * whose build failed or was cancelled before it ran (never billed) do not count.
+ * that were never built (refunded) do not count.
  */
 async function isNewCustomer(
   db: TransactionClient,
@@ -191,6 +210,7 @@ async function isNewCustomer(
   const had = await db.vpsInstance.count({
     where: {
       staffTest: false,
+      orderRefundedAt: null,
       jobs: { none: { kind: "instance.provision", status: "FAILED" } },
       OR: [
         { organizationId },
@@ -432,10 +452,9 @@ export function appliedDiscountOf(d: ChosenDiscount): AppliedDiscount {
 /**
  * The discount terms a server keeps when it moves to `target` (resize): PERCENT from the server,
  * FIXED from its redemption (the amount as ordered, not a saving that was capped at a smaller
- * price). Null when it has none, it has ended by `now`, or the coupon is not valid for the new
- * size (not one of its plans, or a custom size it does not allow): the discount then ends with the
- * resize. `now: null` keeps a discount whose end has passed but that billing has not ended yet
- * (the hours up to its end are still charged at the discounted price; endVpsDiscount ends it).
+ * price). Null when it has none, or the coupon is not valid for the new size (not one of its plans,
+ * or a custom size it does not allow): the discount then ends with the resize. A discount counts
+ * until billing ends it, when the period paid with it is over.
  */
 export async function activeDiscountTerms(
   db: TransactionClient,
@@ -444,13 +463,10 @@ export async function activeDiscountTerms(
     couponId: string | null;
     discountCents: number | null;
     discountPct: number | null;
-    discountEndsAt: Date | null;
   },
   target: { planSlug: string | null },
-  now: Date | null = new Date(),
 ): Promise<VpsDiscountTerms | null> {
   if (row.discountCents === null) return null;
-  if (now && row.discountEndsAt && row.discountEndsAt <= now) return null;
   const r = await db.vpsCouponRedemption.findUnique({
     where: { instanceId: row.id },
     select: { kind: true, amountOffCents: true, percentOff: true, couponId: true },
@@ -487,8 +503,10 @@ export interface VpsOrderPriceInput {
   image?: string | null;
   /** A coupon code the customer typed. */
   coupon?: string | null;
-  /** A region slug: also says whether the size fits there now. */
+  /** A region slug: also says whether the size fits there now, and how many addresses are free. */
   region?: string | null;
+  /** Extra public IPv4 addresses, 0 to 9 (default 0). */
+  extraIps?: number | null;
 }
 
 export interface VpsOrderPricePreview {
@@ -498,20 +516,34 @@ export interface VpsOrderPricePreview {
   ramMb: number;
   diskGb: number;
   bandwidthGb: number;
-  /** Before the discount, Windows licence included. */
+  /** The server's price before the discount (its public IPv4 and any Windows licence included). */
   listMonthlyCents: number;
-  listHourlyCents: number | null;
   /** The Windows licence add-on (never discounted). */
   licenseMonthlyCents: number;
-  /** What the server would be billed (before backups, which add 20% when turned on). */
+  /** The server's price with the discount, its public IPv4 included (backups add 20% when turned on). */
   monthlyCents: number;
-  hourlyCents: number | null;
+  /** The part of listMonthlyCents that is the included public IPv4. */
+  includedIpCents: number;
+  /** Extra public IPv4 addresses in this order, and what they cost a month (never discounted). */
+  extraIps: number;
+  /** The price of one extra address a month; null while they are not for sale. */
+  extraIpUnitCents: number | null;
+  extraIpsCents: number;
+  /** The first month: server and extra addresses. This is what is charged when ordering. */
+  totalMonthlyCents: number;
+  dueNowCents: number;
+  /** What the second month costs (more than the first when the discount covers one month only). */
+  renewalMonthlyCents: number;
+  /** ISO time of the first renewal if the server were ordered now. */
+  renewsAt: string;
+  /** Free public IPv4 addresses in `region`, the included one counted too (null when no region was given). */
+  freeIps: number | null;
+  walletNano: string;
   /**
-   * Hourly rate in nano-rupees (discount applied) and the order deposit, as strings: the deposit is
-   * one day at the list price, whatever the discount.
+   * Paise to add to the wallet before ordering (0 = covered). The wallet must hold the charge, and at
+   * least one day of the list price whatever the discount.
    */
-  hourlyNano: string;
-  depositNano: string;
+  shortfallCents: number;
   discount: AppliedDiscount | null;
   /** Why the typed coupon cannot be used (the price is then shown with the best offer, if any). */
   couponError: string | null;
@@ -532,6 +564,7 @@ export async function previewVpsOrderPrice(
 ): Promise<VpsOrderPricePreview> {
   await requireOrgPermission(userId, organizationId, "compute:read");
   const choice = sizeChoiceOf(input);
+  const extraIps = extraIpCount(input.extraIps);
   const image = input.image
     ? await prisma.vpsImage.findFirst({ where: { slug: input.image, enabled: true } })
     : null;
@@ -539,14 +572,16 @@ export async function previewVpsOrderPrice(
   // does not exist.
   if (input.image && (!image || !(await customerMayOrder(image))))
     throw new ValidationError(`Unknown image "${input.image}".`);
-  const size = await resolveOrderSize(choice, image);
+  const [size, extraIpUnitCents] = await Promise.all([resolveOrderSize(choice, image), getIpv4MonthlyCents()]);
+  if (extraIps && extraIpUnitCents === null) throw new UnavailableError(EXTRA_IPS_NOT_FOR_SALE);
+  const now = new Date();
   const ctx: OrderDiscountContext = {
     organizationId,
     userId,
     planSlug: size.planSlug,
     planName: size.name,
     parts: size.parts,
-    now: new Date(),
+    now,
   };
   let couponError: CouponError | null = null;
   let chosen: ChosenDiscount | null = null;
@@ -559,11 +594,13 @@ export async function previewVpsOrderPrice(
   }
   const price = chosen?.price ?? applyVpsDiscount(size.parts, null);
   let fitsRegion: boolean | null = null;
+  let freeIps: number | null = null;
   if (input.region) {
     const region = await prisma.vpsRegion.findFirst({
       where: { slug: input.region, enabled: true },
     });
     if (!region) throw new ValidationError(`Unknown region "${input.region}".`);
+    freeIps = await prisma.vpsIpAddress.count({ where: { regionId: region.id, status: "FREE", version: 4 } });
     const nodes = await nodeCapacity(prisma, region.id);
     fitsRegion = nodes.some(
       (n) =>
@@ -576,13 +613,11 @@ export async function previewVpsOrderPrice(
         n.diskGb.used + size.diskGb <= n.diskGb.total,
     );
   }
-  const billed = { priceMonthlyCents: price.monthlyCents, priceHourlyCents: price.hourlyCents };
-  // The deposit is a day at the list price: a discount (even 100%) never lowers what must be in
-  // the wallet to order (createInstance).
-  const list = {
-    priceMonthlyCents: price.listMonthlyCents,
-    priceHourlyCents: price.listHourlyCents,
-  };
+  const extraIpsCents = extraIps * (extraIpUnitCents ?? 0);
+  const totalMonthlyCents = price.monthlyCents + extraIpsCents;
+  const renewsAt = addMonthsUtc(now, 1);
+  const discounted = chosen && (chosen.endsAt === null || chosen.endsAt > renewsAt);
+  const balance = await getBalance(organizationId);
   return {
     custom: size.custom,
     name: size.name,
@@ -591,12 +626,19 @@ export async function previewVpsOrderPrice(
     diskGb: size.diskGb,
     bandwidthGb: size.bandwidthGb,
     listMonthlyCents: price.listMonthlyCents,
-    listHourlyCents: price.listHourlyCents,
     licenseMonthlyCents: size.parts.licenseMonthlyCents,
     monthlyCents: price.monthlyCents,
-    hourlyCents: price.hourlyCents,
-    hourlyNano: hourlyNano(billed).toString(),
-    depositNano: orderDepositNano(list).toString(),
+    includedIpCents: size.includedIpCents,
+    extraIps,
+    extraIpUnitCents,
+    extraIpsCents,
+    totalMonthlyCents,
+    dueNowCents: totalMonthlyCents,
+    renewalMonthlyCents: (discounted ? price.monthlyCents : price.listMonthlyCents) + extraIpsCents,
+    renewsAt: renewsAt.toISOString(),
+    freeIps,
+    walletNano: balance.toString(),
+    shortfallCents: shortfallCents(orderRequiredNano(totalMonthlyCents, price.listMonthlyCents), balance),
     discount: chosen ? appliedDiscountOf(chosen) : null,
     couponError: couponError?.message ?? null,
     couponErrorCode: couponError?.code ?? null,

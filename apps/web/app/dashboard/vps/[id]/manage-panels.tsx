@@ -29,7 +29,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { formatCents, formatHourly, formatRam } from "@/components/vps/format";
+import { formatCents, formatRam } from "@/components/vps/format";
 import { formatDateTime } from "@/lib/format";
 import { TimeAgo } from "@/components/ui/time-ago";
 import { cn } from "@/lib/utils";
@@ -597,7 +597,6 @@ interface Option {
   /** What the server costs after resizing: backup surcharge included when backups are on. */
   effectiveMonthlyCents: number;
   /** Hourly rate after resizing, backup surcharge included. */
-  hourlyNano: string;
   /** Monthly saving from the server's running discount (0 = none). */
   discountCents?: number;
   /** The server's running discount is not valid for this size: it ends with the resize. */
@@ -748,7 +747,7 @@ export function ResizePanel({
               <div className="mt-0.5 font-display text-[1.2rem] font-semibold tabular-nums text-fg">
                 {formatCents(o.effectiveMonthlyCents)}
                 <span className="text-[12px] font-normal text-fg-subtle">
-                  /mo · {formatHourly(o.hourlyNano)}/h
+                  /mo
                 </span>
               </div>
               {o.effectiveMonthlyCents !== o.priceMonthlyCents || o.discountCents || o.discountLost ? (

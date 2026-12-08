@@ -1,5 +1,6 @@
 /** Cloud VPS: servers on INRENT's own hardware, paid from the same wallet as the AI API. */
 export * from "./pricing";
+export * from "./ipPrice";
 export * from "./instances";
 export * from "./billing";
 export * from "./sshKeys";

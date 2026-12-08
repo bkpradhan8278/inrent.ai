@@ -176,7 +176,7 @@ async function catalog() {
     })),
   });
   const user = await createUser();
-  const { org } = await createOrg(user.id, { balanceNano: 1000n * RUPEE });
+  const { org } = await createOrg(user.id, { balanceNano: 10_000n * RUPEE });
   return { region: r, node, user, org };
 }
 

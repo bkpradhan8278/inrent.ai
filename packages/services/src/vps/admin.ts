@@ -23,7 +23,7 @@ import { requireAdminPermission } from "../authz";
 import { NotFoundError, ValidationError } from "../errors";
 import { notify } from "../notifications";
 import { aad, encrypt } from "../secrets";
-import { settleInstance } from "./billing";
+import { neverBuilt, refundUnbuiltServer, releaseHeldServer } from "./billing";
 import { emitServerEvent } from "./events";
 import {
   ConflictError,
@@ -35,6 +35,7 @@ import {
 import { getCustomerIsoUrlsEnabled, listIsosAdmin } from "./iso";
 import { onVpsJobExhausted, reconcileNetworkPolicy } from "./jobs";
 import { getVpsBackupPolicy, vpsJobLane } from "./lanes";
+import { getIpv4MonthlyCents } from "./ipPrice";
 import { getSuspendedDeleteDays } from "./lifecycle";
 import { getVpsCreateCaps, getVpsMaxSnapshots, MAX_SERVERS_PER_ORG, orgVpsLimits } from "./limits";
 import { nodeStorageHealth } from "./storage";
@@ -105,7 +106,8 @@ export async function vpsAdminOverview(adminId: string) {
       getSuspendedDeleteDays(),
       getVpsCreateCaps(),
     ]);
-  const [backupPolicy, storage, maxSnapshots] = await Promise.all([
+  const [ipv4MonthlyCents, backupPolicy, storage, maxSnapshots] = await Promise.all([
+    getIpv4MonthlyCents(),
     getVpsBackupPolicy(),
     nodeStorageHealth(prisma, nodes),
     getVpsMaxSnapshots(),
@@ -126,6 +128,8 @@ export async function vpsAdminOverview(adminId: string) {
     windows,
     /** Days after which servers suspended for billing are deleted (0 = never). */
     suspendedDeleteDays: deleteDays,
+    /** Price of one public IPv4 a month, in paise ("vps.ipv4_monthly_cents"); null = not set. */
+    ipv4MonthlyCents,
     /** Ordering caps: servers before the first payment, servers per rolling 24 hours. */
     createCaps: { ...createCaps, maxPerOrg: MAX_SERVERS_PER_ORG() },
     /** Snapshots one server may keep ("vps.max_snapshots"; 0 = off). */
@@ -1213,30 +1217,38 @@ export async function adminVpsInstanceAction(
   if (action === "unsuspend" && inst.status !== "SUSPENDED")
     throw new ConflictError("This server is not suspended.");
   if (action === "delete") {
-    await settleInstance(inst.id, { final: true });
-    await prisma.$transaction([
-      prisma.vpsJob.updateMany({
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${inst.id}::uuid FOR UPDATE`;
+      const { status } = await tx.vpsInstance.findUniqueOrThrow({ where: { id: inst.id }, select: { status: true } });
+      // A server that was never built is refunded, also when staff delete it.
+      if (await neverBuilt(tx, inst.id, status)) await refundUnbuiltServer(tx, inst.id);
+      await tx.vpsJob.updateMany({
         where: { instanceId: inst.id, status: "QUEUED" },
         data: {
           status: "FAILED",
           error: "Cancelled: server deleted by staff",
           finishedAt: new Date(),
         },
-      }),
-      prisma.vpsInstance.update({ where: { id: inst.id }, data: { status: "DELETING" } }),
-      prisma.vpsJob.create({
+      });
+      await tx.vpsInstance.update({ where: { id: inst.id }, data: { status: "DELETING" } });
+      await tx.vpsJob.create({
         data: {
           kind: "instance.delete",
           instanceId: inst.id,
           organizationId: inst.organizationId,
           payload: { reason: "staff" },
         },
-      }),
-    ]);
+      });
+    });
+  } else if (action === "unsuspend") {
+    // Free inside its paid period; otherwise a new month is paid first, or the server waits for the
+    // wallet to cover one.
+    if ((await releaseHeldServer(inst.id)) === null)
+      throw new ConflictError("The server changed meanwhile. Reload the page.");
   } else {
     await prisma.vpsJob.create({
       data: {
-        kind: action === "suspend" ? "instance.suspend" : "instance.unsuspend",
+        kind: "instance.suspend",
         instanceId: inst.id,
         organizationId: inst.organizationId,
         payload: { reason: "admin" },
@@ -1334,7 +1346,7 @@ export async function retryVpsJob(adminId: string, jobId: string): Promise<void>
  * "Cancelled by INRENT staff.", and the server is tidied up exactly as if the job had used all its
  * attempts (onVpsJobExhausted): a cancelled build ends in ERROR, frees its address only when no VM
  * was made yet, emails the org's admins "could not be created" and fires server.failed; a
- * cancelled reinstall puts the server in ERROR (billing stops) and fires server.failed, even though
+ * cancelled reinstall puts the server in ERROR (no more renewals) and fires server.failed, even though
  * the VM was not touched; a cancelled resize gives the reservation back; a cancelled backup or
  * snapshot marks the copy failed (a backup fires backup.failed); a cancelled suspend, unsuspend or
  * other job leaves the server as it was and only sets lastError. A root password the job carried

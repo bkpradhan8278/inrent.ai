@@ -133,7 +133,6 @@ describe("Build progress", () => {
     expect(r.guestSetupStartedAt).not.toBeNull();
     t = await track(instance.id);
     expect(entered(t)).toEqual(["QUEUED", "PREPARING_DISK", "CONFIGURING", "STARTING", "FIRST_BOOT"]);
-    expect(Date.parse(r.billedThrough.toISOString())).toBeGreaterThanOrEqual(Date.parse(t.at.STARTING!));
     // Nothing says "ready" yet.
     expect(await eventTypes()).toEqual(["server.created"]);
     expect(await readyNotices(org.id)).toHaveLength(0);

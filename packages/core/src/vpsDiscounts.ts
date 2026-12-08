@@ -7,14 +7,13 @@ import { formatPaise } from "./money";
  * - A COUPON has a code the customer types. An OFFER (autoApply) has no code and applies by itself
  *   when it fits the order; the best one (largest monthly saving) wins. A code replaces any offer.
  *   One discount per server.
- * - The discount applies to the plan (or custom size) price and never to a separately charged
- *   Windows licence add-on. If the licence is included in the plan price, the discount applies to
- *   that plan price as usual.
+ * - The discount applies to the plan (or custom size) price with its included public IPv4, and
+ *   never to a separately charged Windows licence add-on or to extra IPv4 addresses. If the licence
+ *   is included in the plan price, the discount applies to that plan price as usual.
  * - PERCENT rounds the discounted price DOWN to the paisa, so the customer is never overcharged.
- *   FIXED takes the amount off the monthly price (never below 0), and amount ÷ 730 (rounded up)
- *   off an explicit hourly price.
+ *   FIXED takes the amount off the monthly price (never below 0).
  * - A discount lasts `durationMonths` calendar months from the order (null = the life of the
- *   server); then the server is billed at its list price.
+ *   server), which is exactly that many paid months; then the server renews at its list price.
  */
 
 export type VpsDiscountKind = "PERCENT" | "FIXED";
@@ -29,10 +28,8 @@ export interface VpsDiscountTerms {
 
 /** A server's price before any discount, in paise. */
 export interface VpsPriceParts {
-  /** The plan's (or custom size's) monthly price: the part a discount applies to. */
+  /** The plan's (or custom size's) monthly price plus the included public IPv4: what a discount applies to. */
   baseMonthlyCents: number;
-  /** The plan's explicit hourly price, or null (monthly ÷ 730). */
-  baseHourlyCents: number | null;
   /** Separate Windows licence charge per month (0 for Linux or when included in the plan). Never discounted. */
   licenseMonthlyCents: number;
 }
@@ -40,59 +37,27 @@ export interface VpsPriceParts {
 export interface VpsDiscountedPrice {
   /** Price before the discount (licence included). */
   listMonthlyCents: number;
-  listHourlyCents: number | null;
   /** Price the server is billed at (licence included). */
   monthlyCents: number;
-  hourlyCents: number | null;
   /** Monthly saving (list − discounted). */
   discountCents: number;
 }
 
-const HOURS_PER_MONTH = 730;
-
-/** List price of a server: plan part plus licence (hourly licence = monthly ÷ 730, rounded up). */
-export function vpsListPrice(parts: VpsPriceParts): {
-  monthlyCents: number;
-  hourlyCents: number | null;
-} {
-  const lic = parts.licenseMonthlyCents;
-  return {
-    monthlyCents: parts.baseMonthlyCents + lic,
-    hourlyCents:
-      parts.baseHourlyCents === null
-        ? null
-        : parts.baseHourlyCents + Math.ceil(lic / HOURS_PER_MONTH),
-  };
-}
-
-/** The price after a discount (none: the list price). Only the plan part is discounted. */
+/** The price after a discount (none: the list price). Only the base is discounted, never the licence. */
 export function applyVpsDiscount(
   parts: VpsPriceParts,
   terms: VpsDiscountTerms | null,
 ): VpsDiscountedPrice {
-  const list = vpsListPrice(parts);
-  const lic = parts.licenseMonthlyCents;
-  const licHourly = Math.ceil(lic / HOURS_PER_MONTH);
+  const listMonthlyCents = parts.baseMonthlyCents + parts.licenseMonthlyCents;
   let base = parts.baseMonthlyCents;
-  let baseHourly = parts.baseHourlyCents;
   if (terms?.kind === "PERCENT") {
     const pct = Math.min(100, Math.max(0, terms.percentOff ?? 0));
     base = Math.floor((base * (100 - pct)) / 100);
-    baseHourly = baseHourly === null ? null : Math.floor((baseHourly * (100 - pct)) / 100);
   } else if (terms?.kind === "FIXED") {
-    const amount = Math.max(0, terms.amountOffCents ?? 0);
-    base = Math.max(0, base - amount);
-    baseHourly =
-      baseHourly === null ? null : Math.max(0, baseHourly - Math.ceil(amount / HOURS_PER_MONTH));
+    base = Math.max(0, base - Math.max(0, terms.amountOffCents ?? 0));
   }
-  const monthlyCents = base + lic;
-  return {
-    listMonthlyCents: list.monthlyCents,
-    listHourlyCents: list.hourlyCents,
-    monthlyCents,
-    hourlyCents: baseHourly === null ? null : baseHourly + licHourly,
-    discountCents: list.monthlyCents - monthlyCents,
-  };
+  const monthlyCents = base + parts.licenseMonthlyCents;
+  return { listMonthlyCents, monthlyCents, discountCents: listMonthlyCents - monthlyCents };
 }
 
 // ── Codes and terms ──────────────────────────────────────────────────────────

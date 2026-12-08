@@ -6,19 +6,16 @@ import {
   formatVpsDiscount,
   formatVpsDiscountDuration,
   normalizeCouponCode,
-  vpsListPrice,
   type VpsCouponTermsInput,
 } from "../src/vpsDiscounts";
 
 describe("discount maths", () => {
-  const linux = { baseMonthlyCents: 104_900, baseHourlyCents: null, licenseMonthlyCents: 0 };
+  const linux = { baseMonthlyCents: 104_900, licenseMonthlyCents: 0 };
 
   it("no discount: the list price", () => {
     expect(applyVpsDiscount(linux, null)).toEqual({
       listMonthlyCents: 104_900,
-      listHourlyCents: null,
       monthlyCents: 104_900,
-      hourlyCents: null,
       discountCents: 0,
     });
   });
@@ -50,27 +47,25 @@ describe("discount maths", () => {
   it("never discounts the Windows licence", () => {
     const windows = {
       baseMonthlyCents: 200_000,
-      baseHourlyCents: 300,
       licenseMonthlyCents: 73_000,
     };
-    expect(vpsListPrice(windows)).toEqual({ monthlyCents: 273_000, hourlyCents: 400 });
     const half = applyVpsDiscount(windows, { kind: "PERCENT", percentOff: 50 });
     expect(half).toEqual({
       listMonthlyCents: 273_000,
-      listHourlyCents: 400,
       monthlyCents: 100_000 + 73_000,
-      hourlyCents: 150 + 100,
       discountCents: 100_000,
     });
     const all = applyVpsDiscount(windows, { kind: "FIXED", amountOffCents: 1_000_000 });
-    expect(all).toMatchObject({ monthlyCents: 73_000, hourlyCents: 100 });
+    expect(all).toMatchObject({ monthlyCents: 73_000 });
   });
 
-  it("discounts an explicit hourly price the same way", () => {
-    const plan = { baseMonthlyCents: 73_000, baseHourlyCents: 110, licenseMonthlyCents: 0 };
-    expect(applyVpsDiscount(plan, { kind: "PERCENT", percentOff: 25 }).hourlyCents).toBe(82); // 82.5 ↓
-    // ₹100 a month off = 13.7 paise an hour → 14 off (rounded up, the customer never pays more).
-    expect(applyVpsDiscount(plan, { kind: "FIXED", amountOffCents: 10_000 }).hourlyCents).toBe(96);
+  it("covers the included public IPv4: ₹529 + ₹200, 20% off", () => {
+    const plan = { baseMonthlyCents: 52_900 + 20_000, licenseMonthlyCents: 0 };
+    expect(applyVpsDiscount(plan, { kind: "PERCENT", percentOff: 20 })).toEqual({
+      listMonthlyCents: 72_900,
+      monthlyCents: 58_320,
+      discountCents: 14_580,
+    });
   });
 });
 

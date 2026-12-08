@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { describeZodError, Errors, evaluateRateLimits, InrentError, nanoToDecimalString, PROVISION_STAGES, provisionProgress, provisionStageApi, roleCan, type OrgPermission, type RateLimitRule } from "@inrent/core";
+import { describeZodError, Errors, evaluateRateLimits, InrentError, PROVISION_STAGES, provisionProgress, provisionStageApi, roleCan, type OrgPermission, type RateLimitRule } from "@inrent/core";
 import { hashIp } from "@inrent/core/server";
 import { prisma } from "@inrent/db";
 import { ServiceError } from "@inrent/services";
@@ -216,7 +216,6 @@ function id(c: Context<GatewayEnv>, name: string, what: string): string {
 
 /** Paise → rupees as a decimal string ("529.00"). */
 const rupees = (paise: number | null) => (paise === null ? null : (paise / 100).toFixed(2));
-const hourlyRupees = (nano: string | null) => (nano === null ? null : nanoToDecimalString(BigInt(nano), 6));
 
 /**
  * Build progress (a new server or a reinstall): the current step, when each step started, an
@@ -266,7 +265,6 @@ export function serverJson(s: SerializedInstance) {
     price: {
       currency: "INR",
       monthly_inr: rupees(s.effectiveMonthlyCents),
-      hourly_inr: hourlyRupees(s.hourlyNano),
       plan_monthly_inr: rupees(s.priceMonthlyCents),
       list_monthly_inr: rupees(s.listPriceMonthlyCents),
       discount: s.discount
@@ -324,14 +322,12 @@ function resizePriceJson(p: {
   listMonthlyCents: number;
   priceMonthlyCents: number;
   effectiveMonthlyCents: number;
-  hourlyNano: string;
   discountCents: number;
   discountEndsAt: string | null;
 }) {
   return {
     currency: "INR",
     monthly_inr: rupees(p.effectiveMonthlyCents),
-    hourly_inr: hourlyRupees(p.hourlyNano),
     plan_monthly_inr: rupees(p.priceMonthlyCents),
     list_monthly_inr: rupees(p.listMonthlyCents),
     discount: p.discountCents > 0 ? { saving_monthly_inr: rupees(p.discountCents), ends_at: p.discountEndsAt } : null,
@@ -493,7 +489,7 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
         description: p.tagline,
         /** Plans without a price are listed but cannot be ordered yet. */
         on_sale: p.priceMonthlyCents !== null,
-        price: { currency: "INR", monthly_inr: rupees(p.priceMonthlyCents), hourly_inr: hourlyRupees(p.hourlyNano) },
+        price: { currency: "INR", monthly_inr: rupees(p.priceMonthlyCents) },
       })),
     });
   });
@@ -542,8 +538,6 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
           list_monthly_inr: rupees(q.listMonthlyCents),
           windows_license_monthly_inr: rupees(q.licenseMonthlyCents),
           monthly_inr: rupees(q.monthlyCents),
-          hourly_inr: hourlyRupees(q.hourlyNano),
-          deposit_inr: hourlyRupees(q.depositNano),
         },
         discount: q.discount ? quoteDiscountJson(q.discount) : null,
         coupon_error: q.couponErrorCode ? { code: q.couponErrorCode, message: q.couponError ?? "" } : null,

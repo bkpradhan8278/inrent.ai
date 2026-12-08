@@ -2,37 +2,45 @@ import { describe, expect, it } from "vitest";
 import { Prisma } from "@inrent/db";
 import { computeCost, customerPricePerMTok } from "@inrent/core";
 import { priceToConfig } from "../../src/catalog";
-import { accrue, effectivePrice, hourlyNano, orderDepositNano } from "../../src/vps/pricing";
+import { changeCost, effectiveMonthlyCents, orderRequiredNano, paidAfterChange, shortfallCents } from "../../src/vps/pricing";
 
 const RUPEE = 1_000_000_000n;
 const PAISA = 10_000_000n;
 
-describe("Cloud VPS prices in rupees with an explicit hourly rate", () => {
-  const nano = { priceMonthlyCents: 52_900, priceHourlyCents: 98 }; // ₹529/mo, ₹0.98/h
-
-  it("charges the explicit hourly price", () => {
-    expect(hourlyNano(nano)).toBe(98n * PAISA);
-    expect(orderDepositNano(nano)).toBe(98n * PAISA * 24n);
+describe("Cloud VPS monthly prices in rupees", () => {
+  it("adds the 20% backup surcharge", () => {
+    expect(effectiveMonthlyCents({ priceMonthlyCents: 52_900, backupsEnabled: true })).toBe(63_480);
+    expect(effectiveMonthlyCents({ priceMonthlyCents: 52_900, backupsEnabled: false })).toBe(52_900);
   });
 
-  it("falls back to monthly ÷ 730 without an hourly price", () => {
-    expect(hourlyNano({ priceMonthlyCents: 52_900 })).toBe(hourlyNano(52_900));
-    expect(hourlyNano({ priceMonthlyCents: 73_000, priceHourlyCents: null })).toBe(100n * PAISA);
+  it("needs the whole charge in the wallet, and a day of the list price whatever the discount", () => {
+    expect(orderRequiredNano(72_900, 72_900)).toBe(72_900n * PAISA);
+    expect(orderRequiredNano(0, 60_000)).toBe(20n * RUPEE);
+    expect(shortfallCents(729n * RUPEE, 500n * RUPEE - 1n)).toBe(22_901);
+    expect(shortfallCents(729n * RUPEE, 729n * RUPEE)).toBe(0);
   });
 
-  it("never charges more than the monthly price in a calendar month", () => {
-    const from = new Date("2026-12-01T00:00:00Z");
-    const bill = accrue({ ...nano, from, to: new Date("2026-12-31T00:00:00Z") }); // 720 hours
-    expect(bill.hours).toBe(720);
-    expect(bill.totalNano).toBe(529n * RUPEE); // 720 × ₹0.98 = ₹705.60, capped at ₹529
-    const short = accrue({ ...nano, from, to: new Date("2026-12-01T10:00:00Z") });
-    expect(short.totalNano).toBe(980n * PAISA); // 10 hours × ₹0.98
-  });
-
-  it("adds the 20% backup surcharge to both prices", () => {
-    expect(effectivePrice({ ...nano, backupsEnabled: true })).toEqual({ priceMonthlyCents: 63_480, priceHourlyCents: 118 });
-    expect(effectivePrice({ ...nano, backupsEnabled: false })).toEqual({ priceMonthlyCents: 52_900, priceHourlyCents: 98 });
-    expect(effectivePrice({ priceMonthlyCents: 52_900, backupsEnabled: true }).priceHourlyCents).toBeNull();
+  it("charges a change only for what the period was not paid for", () => {
+    const end = new Date("2027-01-31T00:00:00Z");
+    const now = new Date("2027-01-15T12:00:00Z"); // half of the 31 days left
+    const paid = {
+      billedThrough: end,
+      billingAnchorAt: new Date("2026-12-31T00:00:00Z"),
+      periodPriceCents: 50_000,
+      backupsPaidThrough: null,
+      backupsPriceCents: null,
+    };
+    const big = { priceMonthlyCents: 100_000, backupsEnabled: true };
+    expect(changeCost(paid, big, now)).toEqual({ serverCents: 25_000, backupsCents: 10_000, totalCents: 35_000 });
+    const after = { ...paid, ...paidAfterChange(paid, big) };
+    expect(changeCost(after, big, now).totalCents).toBe(0);
+    // Down, then up again: still paid.
+    const small = { priceMonthlyCents: 50_000, backupsEnabled: true };
+    expect(changeCost(after, small, now).totalCents).toBe(0);
+    expect(changeCost({ ...after, ...paidAfterChange(after, small) }, big, now).totalCents).toBe(0);
+    // Backups paid on the small price owe the difference on the big one.
+    const onSmall = { ...paid, ...paidAfterChange(paid, small) };
+    expect(changeCost(onSmall, big, now)).toMatchObject({ serverCents: 25_000, backupsCents: 5_000 });
   });
 });
 

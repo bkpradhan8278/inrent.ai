@@ -99,7 +99,7 @@ async function drain(max = 20) {
 async function setup() {
   const nodes = await catalog();
   const user = await createUser();
-  const { org } = await createOrg(user.id, { balanceNano: 1000n * RUPEE });
+  const { org } = await createOrg(user.id, { balanceNano: 10_000n * RUPEE });
   // Room for more than the two servers of an organization that has not paid yet.
   await prisma.organization.update({ where: { id: org.id }, data: { vpsServerLimit: 10 } });
   const admin = await createUser({ platformRole: "SUPER_ADMIN" });

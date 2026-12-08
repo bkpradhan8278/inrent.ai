@@ -351,7 +351,6 @@ const serverFields = {
   price: obj({
     currency: { const: "INR" },
     monthly_inr: inrAmount("Monthly price including backups (after any discount)"),
-    hourly_inr: inrAmount("Hourly rate charged to the wallet"),
     plan_monthly_inr: inrAmount("Price fixed at order or resize time, without backups, after any discount"),
     list_monthly_inr: inrAmount("Price before any discount, without backups (Windows licence included). Billed once the discount ends."),
     discount: {
@@ -405,7 +404,7 @@ const computeSchemas = {
     bandwidth_gb: int,
     description: { type: "string", description: "Short description; may be empty" },
     on_sale: { type: "boolean", description: "False when the plan has no price yet and cannot be ordered" },
-    price: obj({ currency: { const: "INR" }, monthly_inr: inrAmount("null when not on sale"), hourly_inr: inrAmount("null when not on sale") }),
+    price: obj({ currency: { const: "INR" }, monthly_inr: inrAmount("null when not on sale") }),
   }),
   Server: obj(serverFields),
   ServerOperation: obj({
@@ -460,7 +459,6 @@ const computeSchemas = {
   ResizePrice: obj({
     currency: { const: "INR" },
     monthly_inr: inrAmount("Monthly price after resizing, including backups if on"),
-    hourly_inr: inrAmount("Hourly rate after resizing, including backups if on"),
     plan_monthly_inr: inrAmount("Price after resizing without the backup surcharge, after the server's running discount"),
     list_monthly_inr: inrAmount("Price after resizing before any discount, without the backup surcharge"),
     discount: {
@@ -544,8 +542,6 @@ const computeSchemas = {
         list_monthly_inr: inrAmount("Before any discount, Windows licence included"),
         windows_license_monthly_inr: inrAmount("The separate Windows licence charge (0.00 when Linux or included in the plan). Never discounted."),
         monthly_inr: inrAmount("Billed a month after the discount (backups add 20% when turned on)"),
-        hourly_inr: inrAmount("Hourly rate after the discount"),
-        deposit_inr: inrAmount("The wallet must hold at least this (one day of use) to order"),
       }),
       discount: {
         type: ["object", "null"],

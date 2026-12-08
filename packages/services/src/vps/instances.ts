@@ -10,8 +10,13 @@ import {
   formatMoney,
   guestOsOf,
   isWindowsImage,
+  newVpsPeriod,
+  nextVpsPeriod,
+  paiseToNano,
   planImageProblem,
   remoteAccessRule,
+  VPS_MAX_IPS_PER_SERVER,
+  VPS_RENEWAL_GRACE_MS,
   vpsNodeCapacityFigures,
   type ProvisionStage,
   type ProvisionTrack,
@@ -30,10 +35,29 @@ import { emitServerEvent } from "./events";
 import { blankInstallNodes, ISO_PAID_ONLY, isoFeaturesAllowed, loadDriversIso, usableIso } from "./isoAccess";
 import { customServerOffer, getVpsCustomPricing } from "./customPricing";
 import { busyVpsJobWhere } from "./lanes";
-import { chooseDiscount, resolveOrderSize, sizeChoiceOf, type OrderDiscountContext } from "./orderPrice";
+import { getIpv4MonthlyCents } from "./ipPrice";
+import {
+  chooseDiscount,
+  EXTRA_IPS_NOT_FOR_SALE,
+  extraIpCount,
+  resolveOrderSize,
+  sizeChoiceOf,
+  type OrderDiscountContext,
+} from "./orderPrice";
 import { assertCanCreateServer } from "./limits";
-import { effectiveMonthlyCents, effectivePrice, hourlyNano, orderDepositNano } from "./pricing";
-import { settleInstance } from "./billing";
+import { effectiveMonthlyCents, orderRequiredNano, periodCost } from "./pricing";
+import {
+  afterVpsCharge,
+  BILLABLE,
+  chargeVps,
+  insufficientCredits,
+  lockWallet,
+  neverBuilt,
+  payFailedServerAgain,
+  periodDescription,
+  refundUnbuiltServer,
+  vpsPeriodKey,
+} from "./billing";
 import { startProvisionData, trackOf } from "./provision";
 import { nodeStorageHealth, STORAGE_FULL_PLACEMENT } from "./storage";
 import { serializeTraffic } from "./traffic";
@@ -72,7 +96,8 @@ export const instanceInclude = {
   iso: { select: { id: true, name: true, family: true } },
   traffic: { select: { month: true, usedBytes: true, slowedAt: true } },
   node: { select: { name: true, driver: true, driverConfig: true } },
-  ips: { where: { isPrimary: true }, take: 1 },
+  // The primary address first.
+  ips: { orderBy: [{ isPrimary: "desc" }, { address: "asc" }] },
   jobs: {
     // Busy jobs only: a queued automatic backup does not block (or show) — actions overtake it.
     where: busyVpsJobWhere,
@@ -91,10 +116,28 @@ export function nameserversOf(node: { driverConfig?: unknown } | null | undefine
   return list.split(/[\s,]+/).filter(Boolean);
 }
 
+/** When a server's next month starts, what it costs, and whether that is overdue (in its grace). */
+function renewalOf(row: InstanceRow) {
+  if (row.orderRefundedAt || row.status === "DELETING" || row.status === "DELETED") return null;
+  const now = new Date();
+  const renews = BILLABLE.includes(row.status) || row.status === "PROVISIONING" || row.billedThrough > now;
+  // A suspended or failed server whose month is over pays a new one from the day it starts again.
+  const period = renews ? nextVpsPeriod(row.billingAnchorAt, row.billedThrough) : newVpsPeriod(now);
+  const inGrace = BILLABLE.includes(row.status) && row.graceStartedAt !== null && row.billedThrough <= now;
+  return {
+    at: row.billedThrough.toISOString(),
+    amountCents: periodCost(row, period).totalCents,
+    inGrace,
+    /** When the server is powered off unless the renewal is paid (in grace only). */
+    graceEndsAt: inGrace ? new Date(row.graceStartedAt!.getTime() + VPS_RENEWAL_GRACE_MS).toISOString() : null,
+  };
+}
+
 export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = {}) {
   // A blank server (installed from an ISO) has no image.
   const image = row.image ?? CUSTOM_OS_IMAGE;
-  const ip = row.ips[0];
+  const ip = row.ips.find((i) => i.isPrimary);
+  const extraIpsMonthlyCents = row.ips.reduce((s, i) => s + (i.isPrimary ? 0 : (i.priceMonthlyCents ?? 0)), 0);
   return {
     id: row.id,
     name: row.name,
@@ -109,7 +152,20 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     bandwidthGb: row.bandwidthGb,
     /** Transfer used this month (inbound and outbound), against bandwidthGb. */
     traffic: serializeTraffic(row.traffic),
-    ipv4: row.ips[0]?.address ?? null,
+    /** The primary public IPv4. */
+    ipv4: ip?.address ?? null,
+    /** Every public IPv4 of the server, the primary one first. */
+    ips: row.ips.map((i) => ({
+      id: i.id,
+      address: i.address,
+      primary: i.isPrimary,
+      /** Null for the primary address: it is part of the server price. */
+      priceMonthlyCents: i.isPrimary ? null : (i.priceMonthlyCents ?? 0),
+      paidThrough: i.isPrimary ? null : (i.paidThrough?.toISOString() ?? null),
+      /** The address works inside the server (the primary is set up by the build). */
+      configured: i.isPrimary || i.configuredAt !== null,
+      note: i.configNote,
+    })),
     region: { slug: row.region.slug, name: row.region.name, city: row.region.city },
     // Licence-safe: never the template's licence mode or its hypervisor reference.
     image: {
@@ -161,7 +217,7 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     priceMonthlyCents: row.priceMonthlyCents,
     /** Price before any discount, without the backup surcharge (Windows licence included). */
     listPriceMonthlyCents: row.listPriceMonthlyCents ?? row.priceMonthlyCents,
-    /** The coupon or offer discount running now (null = none): billed at the list price after `endsAt`. */
+    /** The coupon or offer discount running now (null = none): renewed at the list price after `endsAt`. */
     discount:
       row.discountCents !== null
         ? {
@@ -177,14 +233,20 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     backupsEnabled: row.backupsEnabled,
     /** When backups were turned off: automatic backups still kept are deleted 7 days later. */
     backupsDisabledAt: row.backupsDisabledAt?.toISOString() ?? null,
-    /** What the server costs per month now, including backups. */
+    /** What the server costs a month now, backups included, extra IPs not. */
     effectiveMonthlyCents: effectiveMonthlyCents(row),
+    /** What its extra IPv4 addresses cost a month, and the server with them. */
+    extraIpsMonthlyCents,
+    totalMonthlyCents: effectiveMonthlyCents(row) + extraIpsMonthlyCents,
     /** What it would cost a month without the discount, backups included. */
     listEffectiveMonthlyCents: effectiveMonthlyCents({
       priceMonthlyCents: row.listPriceMonthlyCents ?? row.priceMonthlyCents,
       backupsEnabled: row.backupsEnabled,
     }),
-    hourlyNano: hourlyNano(effectivePrice(row)).toString(),
+    /** The next month: when it starts and what is charged then (null once refunded or deleted). */
+    renewal: renewalOf(row),
+    /** The server was never built and its order was refunded: it can only be deleted. */
+    refunded: row.orderRefundedAt !== null,
     suspendedReason: row.suspendedReason,
     /** When the current suspension started (null when not suspended). */
     suspendedAt: row.suspendedAt?.toISOString() ?? null,
@@ -192,6 +254,7 @@ export function serializeInstance(row: InstanceRow, opts: { staff?: boolean } = 
     /** True when the server lives on a simulator node: no real machine exists for it. */
     simulated: row.node?.driver === "SIMULATOR",
     createdAt: row.createdAt.toISOString(),
+    /** Paid until. */
     billedThrough: row.billedThrough.toISOString(),
     ...(opts.staff
       ? {
@@ -369,7 +432,7 @@ function fitsSold(n: NodeCapacity, need: Need): boolean {
 export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
   const staffTest = Boolean(opts.staffTest);
   const windowsCustomerEnabled = staffTest ? false : await getWindowsCustomerEnabled();
-  const [regions, allImages, plans, capacity, freeIps, mappings, custom] = await Promise.all([
+  const [regions, allImages, plans, capacity, freeIps, mappings, custom, ipv4MonthlyCents] = await Promise.all([
     prisma.vpsRegion.findMany({
       where: { enabled: true },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
@@ -390,7 +453,10 @@ export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
     }),
     prisma.vpsNodeImage.findMany({ select: { nodeId: true, imageId: true, license: true } }),
     customServerOffer(),
+    getIpv4MonthlyCents(),
   ]);
+  // Every price customers see is all-in: the plan (or custom size) with its public IPv4.
+  const includedIpCents = ipv4MonthlyCents ?? 0;
   const smallestCustom = {
     vcpu: custom.limits.vcpuMin,
     ramMb: custom.limits.ramGbMin * 1024,
@@ -414,7 +480,7 @@ export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
     const licence = isWindowsImage(i)
       ? customWindowsAddonCents(plans.filter((p) => p.category === "SHARED" && p.priceMonthlyCents !== null), min.vcpu)
       : 0;
-    return { ...min, monthlyCents: customPriceCents(customPricing, min) + licence };
+    return { ...min, monthlyCents: customPriceCents(customPricing, min) + includedIpCents + licence };
   };
   return {
     regions: regions.map((r) => {
@@ -474,17 +540,18 @@ export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
       diskGb: p.diskGb,
       bandwidthGb: p.bandwidthGb,
       tagline: p.tagline,
-      priceMonthlyCents: p.priceMonthlyCents,
-      priceHourlyCents: p.priceHourlyCents,
+      /** The monthly price with the included public IPv4, in paise; null = not on sale. */
+      priceMonthlyCents: p.priceMonthlyCents === null ? null : p.priceMonthlyCents + includedIpCents,
       /** Optional separate Windows licence charge per month in paise; null = included in plan price. */
       windowsLicenseMonthlyCents: p.windowsLicenseMonthlyCents,
-      hourlyNano: p.priceMonthlyCents === null ? null : hourlyNano({ priceMonthlyCents: p.priceMonthlyCents, priceHourlyCents: p.priceHourlyCents }).toString(),
     })),
     /**
      * Custom sizes (shared CPU): whether they are on sale, the sizes allowed and the smallest
      * size's price. Exact prices come from previewVpsOrderPrice; the formula is never exposed.
      */
     custom,
+    /** Extra public IPv4 addresses: the price of one a month (null = not for sale), and addresses per server in all. */
+    ipv4: { monthlyCents: ipv4MonthlyCents, maxPerServer: VPS_MAX_IPS_PER_SERVER },
   };
 }
 
@@ -565,16 +632,15 @@ export interface CreateInstanceInput {
    * boots the ISO's installer. Paid organizations only (staff test servers exempt).
    */
   iso?: string;
+  /**
+   * Extra public IPv4 addresses, 0 to 9 (default 0), on top of the one every server has. Each costs
+   * the "vps.ipv4_monthly_cents" price a month, without discount. All of them or no server.
+   */
+  extraIps?: number;
 }
 
 /** The price of a staff test server: free. */
-const FREE: VpsDiscountedPrice = {
-  listMonthlyCents: 0,
-  listHourlyCents: 0,
-  monthlyCents: 0,
-  hourlyCents: 0,
-  discountCents: 0,
-};
+const FREE: VpsDiscountedPrice = { listMonthlyCents: 0, monthlyCents: 0, discountCents: 0 };
 
 /** A password that is easy to copy and has no ambiguous or shell-hostile characters. */
 export function generatePassword(): string {
@@ -655,6 +721,7 @@ export async function createInstance(
     );
 
   const choice = sizeChoiceOf(input);
+  const extraIps = extraIpCount(input.extraIps);
   const [region, image] = await Promise.all([
     prisma.vpsRegion.findFirst({
       where: { slug: input.region, ...(opts.staffTest ? {} : { enabled: true }) },
@@ -672,38 +739,45 @@ export async function createInstance(
   const os = guestOsOf(image);
   if (staffTest && input.coupon)
     throw new ValidationError("Staff test servers are free: coupons do not apply to them.");
-  const discountContext = (): OrderDiscountContext => ({
+  const ipPriceCents = staffTest ? 0 : await getIpv4MonthlyCents();
+  if (extraIps && ipPriceCents === null) throw new UnavailableError(EXTRA_IPS_NOT_FOR_SALE);
+  const extraIpsCents = extraIps * (ipPriceCents ?? 0);
+  const discountContext = (now = new Date()): OrderDiscountContext => ({
     organizationId,
     userId,
     planSlug: size.planSlug,
     planName: size.name,
     parts: size.parts,
-    now: new Date(),
+    now,
   });
   // The coupon (or the best offer) is checked now for a clear error (a typed code counts against
   // the guessing limit), and again under the locks when the order is written (another order may
   // have used it up meanwhile).
-  if (!staffTest) await chooseDiscount(prisma, discountContext(), input.coupon, { guard: true });
+  const expected = staffTest ? null : await chooseDiscount(prisma, discountContext(), input.coupon, { guard: true });
   if (os === "windows" && input.sshKeyIds?.length)
     throw new ValidationError(
       "SSH keys do not apply to Windows servers: you log in as Administrator with the password shown once, over Remote Desktop.",
     );
   const windowsCustomerEnabled = staffTest ? false : await getWindowsCustomerEnabled();
 
-  // One wallet: the server is paid from the same balance as the AI API. The deposit is one day at
-  // the list price: a discount (even 100%) never lets a server be ordered from an empty wallet.
+  // One wallet: the server is paid from the same balance as the AI API, a full month when it is
+  // ordered. This look at the balance only gives a quick answer; the order checks it again with
+  // the wallet locked, right where it is charged.
   const list = applyVpsDiscount(size.parts, null);
-  const deposit = orderDepositNano({
-    priceMonthlyCents: list.listMonthlyCents,
-    priceHourlyCents: list.listHourlyCents,
-  });
-  const balance = await getBalance(organizationId);
-  if (balance < deposit && !opts.staffTest)
-    throw new ServiceError(
-      "insufficient_credits",
-      `Add credits first: a ${size.custom ? "custom" : size.name} server needs at least ${formatMoney(deposit)} in the wallet (one day of use). Your balance is ${formatMoney(balance)}.`,
-      402,
+  const assertCovered = (price: VpsDiscountedPrice, balanceNano: bigint) => {
+    const charge = price.monthlyCents + extraIpsCents;
+    const required = orderRequiredNano(charge, price.listMonthlyCents);
+    if (balanceNano >= required) return;
+    const what = `${size.custom ? "A custom" : `The ${size.name}`} server${extraIps ? ` with ${extraIps} extra IP${extraIps === 1 ? "" : "s"}` : ""}`;
+    throw insufficientCredits(
+      required > paiseToNano(charge)
+        ? `${what} needs at least ${formatMoney(required)} in the wallet (one day of its list price).`
+        : `${what} costs ${formatMoney(required)} for the first month, paid now.`,
+      required,
+      balanceNano,
     );
+  };
+  if (!staffTest) assertCovered(expected?.price ?? list, await getBalance(organizationId));
 
   const keyIds = [...new Set(input.sshKeyIds ?? [])];
   const keys = keyIds.length
@@ -718,9 +792,15 @@ export async function createInstance(
   // A blank server has no INRENT password: its login is set up in the installer.
   const rootPassword = image ? passwordFor(image) : null;
 
-  const id = await prisma.$transaction(async (tx) => {
+  const { id, charge } = await prisma.$transaction(async (tx) => {
     // Serialize orders per organization so the server limits and unique names hold under concurrency.
-    await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId}::uuid FOR UPDATE`;
+    // NO KEY UPDATE: an AI charge that holds the wallet must still be able to write its ledger row
+    // (which references the organization) while this order waits for the wallet below.
+    await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId}::uuid FOR NO KEY UPDATE`;
+    // The first paid month and a coupon's months count from the same instant, so an n-month coupon
+    // covers exactly the first n paid months.
+    const now = new Date();
+    const period = newVpsPeriod(now);
     await assertCanCreateServer(tx, organizationId, { staffTest: opts.staffTest });
     const dup = await tx.vpsInstance.findFirst({
       where: { organizationId, name, deletedAt: null },
@@ -730,7 +810,7 @@ export async function createInstance(
 
     // The discount, under the coupon locks (after the organization's, before the nodes'): use
     // limits hold even when two orders race for the last use.
-    const discount = staffTest ? null : await chooseDiscount(tx, discountContext(), input.coupon, { lock: true });
+    const discount = staffTest ? null : await chooseDiscount(tx, discountContext(now), input.coupon, { lock: true });
     const price = staffTest ? FREE : (discount?.price ?? list);
 
     const need = {
@@ -753,12 +833,16 @@ export async function createInstance(
           throw e;
         });
 
-    const [ip] = await tx.$queryRaw<Array<{ id: string }>>`
+    const [ip, ...extra] = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id::text FROM "VpsIpAddress" WHERE "regionId" = ${region.id}::uuid AND status = 'FREE' AND version = 4
-      ORDER BY "createdAt", address LIMIT 1 FOR UPDATE SKIP LOCKED`;
+      ORDER BY "createdAt", address LIMIT ${1 + extraIps} FOR UPDATE SKIP LOCKED`;
     if (!ip)
       throw new UnavailableError(
         "No public IPv4 addresses are free in this region right now. Contact support.",
+      );
+    if (extra.length < extraIps)
+      throw new UnavailableError(
+        `Only ${extra.length} extra IP address${extra.length === 1 ? " is" : "es are"} free in this region right now. Choose fewer, or contact support.`,
       );
 
     // The progress bar starts at "Queued", with an estimate from recent builds on this node.
@@ -783,9 +867,10 @@ export async function createInstance(
         diskGb: size.diskGb,
         bandwidthGb: size.bandwidthGb,
         priceMonthlyCents: price.monthlyCents,
-        priceHourlyCents: price.hourlyCents,
         listPriceMonthlyCents: price.listMonthlyCents,
-        listPriceHourlyCents: price.listHourlyCents,
+        billingAnchorAt: period.anchor,
+        billedThrough: period.end,
+        periodPriceCents: price.monthlyCents,
         ...(discount
           ? {
               couponId: discount.coupon.id,
@@ -815,6 +900,17 @@ export async function createInstance(
       where: { id: ip.id },
       data: { status: "ASSIGNED", instanceId: inst.id, isPrimary: true },
     });
+    if (extra.length)
+      await tx.vpsIpAddress.updateMany({
+        where: { id: { in: extra.map((e) => e.id) } },
+        data: {
+          status: "ASSIGNED",
+          instanceId: inst.id,
+          isPrimary: false,
+          priceMonthlyCents: ipPriceCents ?? 0,
+          paidThrough: period.end,
+        },
+      });
     if (discount)
       await tx.vpsCouponRedemption.create({
         data: {
@@ -857,6 +953,7 @@ export async function createInstance(
           staffTest,
           listPriceMonthlyCents: price.listMonthlyCents,
           priceMonthlyCents: price.monthlyCents,
+          ...(extraIps ? { extraIps, extraIpsCents } : {}),
           ...(discount
             ? {
                 coupon: discount.coupon.code,
@@ -870,9 +967,30 @@ export async function createInstance(
       },
       tx,
     );
-    return inst.id;
+    if (staffTest) return { id: inst.id, charge: null };
+    // Last, so the wallet is locked for as short as possible: the whole first month, or no order.
+    const balanceNano = await lockWallet(tx, organizationId);
+    assertCovered(price, balanceNano);
+    const charge = await chargeVps(tx, {
+      organizationId,
+      instanceId: inst.id,
+      cents: price.monthlyCents + extraIpsCents,
+      balanceNano,
+      description: periodDescription(name, period, { backupsCents: 0, extraIps }),
+      idempotencyKey: vpsPeriodKey(inst.id, period.start),
+      metadata: {
+        kind: "order",
+        from: period.start.toISOString(),
+        to: period.end.toISOString(),
+        serverCents: price.monthlyCents,
+        extraIps,
+        extraIpsCents,
+      },
+    });
+    return { id: inst.id, charge };
   });
 
+  await afterVpsCharge(organizationId, charge);
   await emitServerEvent("server.created", organizationId, id);
   return {
     instance: serializeInstance(await loadInstance(id, { organizationId })),
@@ -912,7 +1030,7 @@ export async function powerAction(
   if (row.status === "SUSPENDED") {
     throw new ConflictError(
       row.suspendedReason === "billing"
-        ? "This server is suspended because the wallet is empty. Add credits that cover at least one day of your servers and it starts again automatically within ten minutes."
+        ? "This server is suspended because its renewal was not paid. Add credits that cover a new month and it starts again automatically within ten minutes."
         : "This server is suspended. Contact support.",
     );
   }
@@ -955,6 +1073,10 @@ export async function reinstallInstance(
   ) {
     throw new ConflictError(`A server that is ${row.status.toLowerCase()} cannot be reinstalled.`);
   }
+  if (row.orderRefundedAt)
+    throw new ConflictError(
+      "This server could not be built and its price was refunded, so it cannot be reinstalled. Delete it and order a new one.",
+    );
   const image = await prisma.vpsImage.findFirst({ where: { slug: input.image, enabled: true } });
   const mapped =
     image && row.nodeId
@@ -1016,7 +1138,9 @@ export async function reinstallInstance(
       select: { id: true },
     }));
   const progress = await startProvisionData({ nodeId: row.nodeId, os: toOs, kind: "reinstall" });
-  await prisma.$transaction(async (tx) => {
+  const charge = await prisma.$transaction(async (tx) => {
+    // A failed server is not renewed while it is down: pay a new month if its last one is over.
+    const paid = await payFailedServerAgain(tx, row.id);
     await tx.vpsInstance.update({
       where: { id: row.id },
       data: {
@@ -1076,10 +1200,16 @@ export async function reinstallInstance(
       },
       tx,
     );
+    return paid;
   });
+  await afterVpsCharge(organizationId, charge);
   return { rootPassword };
 }
 
+/**
+ * Deletes a server. The rest of its paid month is not refunded, and nothing more is charged. One
+ * that was never built is refunded in full, and its coupon given back.
+ */
 export async function deleteInstance(
   userId: string,
   organizationId: string,
@@ -1088,31 +1218,17 @@ export async function deleteInstance(
 ) {
   const row = await scoped(userId, organizationId, id);
   if (row.status === "DELETING") throw new ConflictError("This server is already being deleted.");
-  // Charge the hours used so far before the server leaves the billable states.
-  await settleInstance(row.id, { final: true });
   await prisma.$transaction(async (tx) => {
-    // Deleting wins over anything queued behind it. A build that has not started is cancelled
-    // too (counted on its own: the server was then never billed).
-    const cancelled = { status: "FAILED" as const, error: "Cancelled: server deleted", finishedAt: new Date() };
-    const unbuilt = await tx.vpsJob.updateMany({
-      where: { instanceId: row.id, status: "QUEUED", kind: "instance.provision" },
-      data: cancelled,
-    });
+    await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${row.id}::uuid FOR UPDATE`;
+    const { status } = await tx.vpsInstance.findUniqueOrThrow({ where: { id: row.id }, select: { status: true } });
+    if (status === "DELETING" || status === "DELETED") throw new ConflictError("This server is already being deleted.");
+    if (await neverBuilt(tx, row.id, status)) await refundUnbuiltServer(tx, row.id);
+    // Deleting wins over anything queued behind it, a build that has not started included.
     await tx.vpsJob.updateMany({
       where: { instanceId: row.id, status: "QUEUED" },
-      data: cancelled,
+      data: { status: "FAILED", error: "Cancelled: server deleted", finishedAt: new Date() },
     });
     await tx.vpsInstance.update({ where: { id: row.id }, data: { status: "DELETING" } });
-    if (unbuilt.count) {
-      // Like a build that failed (onVpsJobExhausted): a coupon or offer it was ordered with is
-      // given back, so it does not count against the coupon's limits (nor, with its provision job
-      // FAILED, does the server count against "new customers only").
-      await tx.vpsCouponRedemption.deleteMany({ where: { instanceId: row.id } });
-      await tx.$executeRaw`
-        UPDATE "VpsInstance" SET "priceMonthlyCents" = "listPriceMonthlyCents", "priceHourlyCents" = "listPriceHourlyCents",
-          "discountPct" = NULL, "discountCents" = NULL, "discountEndsAt" = NULL, "couponId" = NULL
-        WHERE id = ${row.id}::uuid AND "couponId" IS NOT NULL AND "listPriceMonthlyCents" IS NOT NULL`;
-    }
     await tx.vpsJob.create({
       data: {
         kind: "instance.delete",
