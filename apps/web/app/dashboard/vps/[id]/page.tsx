@@ -17,8 +17,8 @@ import {
   resizeOptions,
   resizeUnavailableReason,
   serializeInstance,
+  serverMonthToDateNano,
 } from "@inrent/services/vps";
-import { prisma } from "@inrent/db";
 import { paymentOptions } from "@/lib/payment-options";
 import { requireOrgPermission } from "@/lib/session";
 import { ServerDetail } from "./server-detail";
@@ -40,15 +40,7 @@ export default async function ServerPage({ params, searchParams }: { params: Pro
     instanceActivity(ws.org.id, id),
     listSshKeys(ws.org.id),
     orderCatalog({ staffTest: staff }),
-    prisma.spendCounter.findUnique({
-      where: {
-        scope_scopeId_period: {
-          scope: "vps",
-          scopeId: id,
-          period: new Date().toISOString().slice(0, 7),
-        },
-      },
-    }),
+    serverMonthToDateNano(ws.org.id, id),
     getFirewall(ws.org.id, id),
     listSnapshots(ws.org.id, id),
     resizeOptions(ws.org.id, id),
@@ -67,7 +59,7 @@ export default async function ServerPage({ params, searchParams }: { params: Pro
       canWrite={ws.can("compute:write")}
       images={catalog.images.map((i) => ({ slug: i.slug, name: i.name, minDiskGb: i.minDiskGb, minRamMb: i.minRamMb, os: i.os }))}
       sshKeys={keys.map((k) => ({ id: k.id, name: k.name }))}
-      spentThisMonthNano={(spent?.spentNano ?? 0n).toString()}
+      spentThisMonthNano={spent.toString()}
       firewall={{
         enabled: firewall.enabled,
         outboundSmtpAllowed: firewall.outboundSmtpAllowed,

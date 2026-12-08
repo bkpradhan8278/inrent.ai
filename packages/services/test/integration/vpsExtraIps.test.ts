@@ -3,7 +3,7 @@ import { addMonthsUtc, MemoryRateLimitStore } from "@inrent/core";
 import { prisma } from "@inrent/db";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOrg, createUser, resetDatabase } from "../../src/testing";
-import { renewInstance } from "../../src/vps/billing";
+import { renewInstance, serverMonthToDateNano } from "../../src/vps/billing";
 import { addExtraIps, previewExtraIps, removeExtraIp } from "../../src/vps/extraIps";
 import {
   createInstance,
@@ -471,4 +471,19 @@ it("deleting a server frees all its addresses, once the VM is gone", async () =>
   expect(await drain()).toEqual(["instance.delete:done"]);
   expect(gone).toHaveBeenCalledTimes(2);
   for (const n of [10, 11, 12]) expect(await ip(n)).toMatchObject({ status: "FREE", instanceId: null, releasedAt: expect.any(Date) });
+});
+
+it("shows what one server was charged this month, extra addresses included and refunds taken off", async () => {
+  const a = await create({ extraIps: 1 });
+  const b = await create({ name: "web-2" });
+  await drain();
+  await add(a.instance.id, 1);
+  expect(await serverMonthToDateNano(org.id, a.instance.id)).toBe(1_129n * RUPEE);
+  expect(await serverMonthToDateNano(org.id, b.instance.id)).toBe(729n * RUPEE);
+  // Deleted before it was built: refunded.
+  const c = await create({ name: "web-3" });
+  expect(await serverMonthToDateNano(org.id, c.instance.id)).toBe(729n * RUPEE);
+  await deleteInstance(user.id, org.id, c.instance.id);
+  await drain();
+  expect(await serverMonthToDateNano(org.id, c.instance.id)).toBe(0n);
 });

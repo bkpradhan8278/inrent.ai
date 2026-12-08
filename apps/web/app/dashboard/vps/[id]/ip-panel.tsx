@@ -238,7 +238,7 @@ export function IpPanel({
             </Button>
             {!pending && ((q && q.shortfallCents > 0 && !problem) || topUp.status !== "idle") ? (
               <div className="w-full sm:w-80">
-                <PayShortfall topUp={topUp} payment={payment} shortfallCents={q?.shortfallCents ?? 0} verb="add" disabled={busy} onPay={submit} />
+                <PayShortfall topUp={topUp} payment={payment} shortfallCents={q?.shortfallCents ?? 0} verb="add IPs" disabled={busy} onPay={submit} />
               </div>
             ) : (
               <Button size="sm" disabled={pending || busy || !q || Boolean(problem) || count > q.maxCount} onClick={submit}>

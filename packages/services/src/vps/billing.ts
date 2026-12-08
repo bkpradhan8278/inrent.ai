@@ -1026,3 +1026,12 @@ export async function vpsSpendSummary(organizationId: string) {
     ),
   };
 }
+
+/** What one server was charged this calendar month (UTC), refunds taken off. Read from the ledger. */
+export async function serverMonthToDateNano(organizationId: string, instanceId: string): Promise<bigint> {
+  const rows = await prisma.$queryRaw<Array<{ total: bigint | null }>>`
+    SELECT sum(-"amountNano")::bigint AS total FROM "CreditTransaction"
+    WHERE "organizationId" = ${organizationId}::uuid AND type IN ('USAGE', 'REFUND') AND metadata->>'product' = 'vps'
+      AND metadata->>'instanceId' = ${instanceId} AND "createdAt" >= date_trunc('month', now())`;
+  return rows[0]?.total ?? 0n;
+}
