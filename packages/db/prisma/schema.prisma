@@ -1441,9 +1441,8 @@ model VpsPlan {
   diskReadMBps               Int?
   diskWriteMBps              Int?
   netRateMbps                Int?
-  // Monthly Windows Server licence add-on in paise (SPLA), charged on top of the plan for a
-  // Windows server. Null = Windows is not sold on this plan: customers cannot order Windows on it
-  // even when Windows is open to customers. Staff test servers are free either way.
+  // Optional monthly Windows Server licence add-on in paise (SPLA), charged on top of the plan.
+  // Null = the Windows licence is included in the plan price. Staff test servers are free either way.
   windowsLicenseMonthlyCents Int?
   createdAt                  DateTime    @default(now())
   updatedAt                  DateTime    @updatedAt

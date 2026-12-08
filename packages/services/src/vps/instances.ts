@@ -462,7 +462,7 @@ export async function orderCatalog(opts: { staffTest?: boolean } = {}) {
       tagline: p.tagline,
       priceMonthlyCents: p.priceMonthlyCents,
       priceHourlyCents: p.priceHourlyCents,
-      /** Windows licence add-on per month in paise; null = Windows is not sold on this plan. */
+      /** Optional separate Windows licence charge per month in paise; null = included in plan price. */
       windowsLicenseMonthlyCents: p.windowsLicenseMonthlyCents,
       hourlyNano: p.priceMonthlyCents === null ? null : hourlyNano({ priceMonthlyCents: p.priceMonthlyCents, priceHourlyCents: p.priceHourlyCents }).toString(),
     })),

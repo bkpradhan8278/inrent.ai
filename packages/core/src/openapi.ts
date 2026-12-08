@@ -542,7 +542,7 @@ const computeSchemas = {
       price: obj({
         currency: { const: "INR" },
         list_monthly_inr: inrAmount("Before any discount, Windows licence included"),
-        windows_license_monthly_inr: inrAmount("The Windows licence add-on (0.00 for Linux). Never discounted."),
+        windows_license_monthly_inr: inrAmount("The separate Windows licence charge (0.00 when Linux or included in the plan). Never discounted."),
         monthly_inr: inrAmount("Billed a month after the discount (backups add 20% when turned on)"),
         hourly_inr: inrAmount("Hourly rate after the discount"),
         deposit_inr: inrAmount("The wallet must hold at least this (one day of use) to order"),

@@ -20,11 +20,15 @@ Cloud VPS servers are KVM virtual machines on hardware operated by INRENT. They 
 
 Your wallet needs at least one day of the server's list price to order it, even when a discount applies.
 
+### Windows Server
+
+Windows is available only where INRENT offers a SPLA-licensed image. Any separate Windows licence charge configured for a plan is added to its price; if no add-on is configured, Windows is billed at the plan's base price.
+
 ### Coupons and offers
 
 - **Offers** apply by themselves. The order page lists the ones open now, and the summary shows the one that applies to your order.
 - **Coupon codes**: choose **Have a coupon code?** in the summary and apply the code. A code replaces any offer. If a code cannot be used (unknown, expired, used up, already used by your workspace or by you, for new customers only, or not valid for that size), the summary says why. After many different codes that do not work, coupon codes are refused for a few minutes.
-- One discount per server. It takes money off the server price, never off the Windows licence.
+- One discount per server. It takes money off the server price, never off a separate Windows licence charge. If the licence is included in the plan price, discounts apply to that price as usual.
 - The summary shows the list price, the discount, the price you pay and when the discount ends. A discount lasts the number of months shown, or for the life of the server. After it ends, the server is billed at its list price. The server page's **Cost** panel shows the discount and its end date. A resize keeps the discount, unless it is not valid for the new size; the resize panel then says so.
 
 The server page shows the build step by step, with the time so far and an estimate: **Queued**, **Preparing disk** (the image is copied onto the server's disk), **Configuring** (size, network, login and firewall), **Starting**, **First-boot setup** (cloud-init sets the network, hostname, root password and SSH keys inside the server) and **Ready**. Billing starts when the server starts running, at first-boot setup. Log in once it shows Ready: a password reset is refused until then, because the first-boot setup would overwrite it. If a build fails, the page shows the step it stopped at. A reinstall shows the same steps.

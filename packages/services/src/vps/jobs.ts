@@ -352,7 +352,7 @@ async function restoreSize(driver: VirtDriver, inst: Loaded) {
  * Switches a resized server to its new plan (or custom size) and price, in one transaction with
  * the job's `applied` mark (a failed job that has it is not rolled back). A running discount is
  * re-applied to the new list price: a percentage to the new base price, a fixed amount up to the
- * new base price; never to the Windows licence. A discount whose end has passed but that billing
+ * new base price; never to a separate Windows licence charge. A discount whose end has passed but that billing
  * has not ended yet is kept: endVpsDiscount still charges the hours up to its end at the
  * discounted price, then switches to the new list price. A discount whose coupon is not valid for
  * the new size (not one of its plans, or a custom size it does not allow) ends with the resize.

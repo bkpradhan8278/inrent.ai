@@ -6,8 +6,8 @@
  * Microsoft SPLA licence. Until then it is staff-only. A template built from Microsoft's
  * evaluation media (licensed for internal evaluation and testing only, 180 days) is EVALUATION
  * and can never be used for a customer's server, whatever any setting says. A LICENSED template
- * is customer-visible only when the platform setting "vps.windows.customer_enabled" is "true"
- * and the plan has a Windows licence add-on price (VpsPlan.windowsLicenseMonthlyCents).
+ * is customer-visible only when the platform setting "vps.windows.customer_enabled" is "true".
+ * Plans may add a separate Windows licence charge; without one, the licence is included in the plan price.
  */
 
 /** VpsImage.family of Windows Server images. */
@@ -64,7 +64,7 @@ export interface PlanShape {
   name?: string;
   diskGb: number;
   ramMb: number;
-  /** SPLA licence add-on per month in paise; null/undefined = Windows not sold on the plan. */
+  /** Optional SPLA licence add-on per month in paise; null/undefined = included in the plan price. */
   windowsLicenseMonthlyCents?: number | null;
 }
 
@@ -76,13 +76,11 @@ export interface ImageShape {
 }
 
 /**
- * Why a plan cannot run an image, or null when it can. `customer` adds the commercial rule:
- * Windows is only sold on plans that carry a licence add-on price.
+ * Why a plan cannot run an image, or null when it can.
  */
 export function planImageProblem(
   plan: PlanShape,
   image: ImageShape | null,
-  opts: { customer?: boolean } = {},
 ): string | null {
   // A blank server (installed from an ISO) has no image and so no minimums.
   if (!image) return null;
@@ -91,8 +89,6 @@ export function planImageProblem(
     return `${image.name} needs at least ${image.minDiskGb} GB of disk (this plan has ${plan.diskGb} GB).`;
   if (plan.ramMb < minRam)
     return `${image.name} needs at least ${formatRam(minRam)} of memory (this plan has ${formatRam(plan.ramMb)}).`;
-  if (opts.customer && isWindowsImage(image) && plan.windowsLicenseMonthlyCents == null)
-    return `${image.name} is not sold on this plan.`;
   return null;
 }
 
@@ -101,9 +97,8 @@ function formatRam(mb: number): string {
 }
 
 /**
- * The Windows licence add-on for a customer's order, in paise per month (0 for Linux and for
- * staff test servers). Throws when Windows has no price on the plan: callers check
- * planImageProblem first.
+ * The optional Windows licence add-on for an order, in paise (0 for Linux, staff test servers,
+ * and plans that include the licence in their base price).
  */
 export function windowsLicenseAddonCents(
   plan: PlanShape,
@@ -111,9 +106,7 @@ export function windowsLicenseAddonCents(
   opts: { staffTest?: boolean } = {},
 ): number {
   if (!isWindowsImage(image) || opts.staffTest) return 0;
-  if (plan.windowsLicenseMonthlyCents == null)
-    throw new Error("Windows is not sold on this plan (no licence add-on price).");
-  return plan.windowsLicenseMonthlyCents;
+  return plan.windowsLicenseMonthlyCents ?? 0;
 }
 
 // ── Passwords ────────────────────────────────────────────────────────────────

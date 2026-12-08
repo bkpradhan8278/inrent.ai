@@ -7,7 +7,9 @@ import { formatPaise } from "./money";
  * - A COUPON has a code the customer types. An OFFER (autoApply) has no code and applies by itself
  *   when it fits the order; the best one (largest monthly saving) wins. A code replaces any offer.
  *   One discount per server.
- * - The discount applies to the plan (or custom size) price only, never to the Windows licence.
+ * - The discount applies to the plan (or custom size) price and never to a separately charged
+ *   Windows licence add-on. If the licence is included in the plan price, the discount applies to
+ *   that plan price as usual.
  * - PERCENT rounds the discounted price DOWN to the paisa, so the customer is never overcharged.
  *   FIXED takes the amount off the monthly price (never below 0), and amount ÷ 730 (rounded up)
  *   off an explicit hourly price.
@@ -31,7 +33,7 @@ export interface VpsPriceParts {
   baseMonthlyCents: number;
   /** The plan's explicit hourly price, or null (monthly ÷ 730). */
   baseHourlyCents: number | null;
-  /** Windows licence add-on per month (0 for Linux). Never discounted. */
+  /** Separate Windows licence charge per month (0 for Linux or when included in the plan). Never discounted. */
   licenseMonthlyCents: number;
 }
 

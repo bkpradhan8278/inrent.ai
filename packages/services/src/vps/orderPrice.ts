@@ -85,10 +85,9 @@ export async function resolveOrderSize(
     if (!plan) throw new ValidationError(`Unknown plan "${choice.plan}".`);
     if (plan.priceMonthlyCents === null && !staffTest)
       throw new UnavailableError(`${plan.name} is not on sale yet.`);
-    const unfit = image ? planImageProblem(plan, image, { customer: !staffTest }) : null;
+    const unfit = image ? planImageProblem(plan, image) : null;
     if (unfit) throw new ValidationError(unfit);
-    // Windows: the plan's SPLA licence add-on is part of the price (0 for staff test servers and
-    // blank servers, which INRENT does not license anything for).
+    // Any separately configured Windows licence charge is added to the plan price.
     const licenseCents = image ? windowsLicenseAddonCents(plan, image, { staffTest }) : 0;
     return {
       custom: false,

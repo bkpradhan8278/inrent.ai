@@ -1076,9 +1076,9 @@ export async function updateVpsPlan(
     /** Disk and network limits (null = unlimited); servers get them when built, reinstalled or resized. */
     limits?: VpsPlanLimits;
     /**
-     * Windows Server licence add-on per month in paise (SPLA), null = Windows not sold on this
-     * plan. The hook for selling Windows later: it must be set (and Windows opened to customers,
-     * with a LICENSED template) before customers can order Windows on the plan.
+     * Optional Windows Server licence add-on per month in paise (SPLA); null means the licence is
+     * included in the plan price. Windows orders still require the customer setting and a LICENSED
+     * template.
      */
     windowsLicenseMonthlyCents?: number | null;
   },

@@ -447,7 +447,7 @@ function appliesTo(c: AdminVpsCoupon, planNames: Map<string, string>): string {
 
 /**
  * Coupons & offers tab. A coupon has a code customers type at checkout; an offer has no code and
- * applies by itself (the best one wins). One discount per server, never on the Windows licence.
+ * applies by itself (the best one wins). One discount per server, never on a separate Windows licence charge.
  */
 export function CouponsSection({
   coupons,

@@ -1404,7 +1404,7 @@ function WindowsLicensing({ data, canWrite }: { data: Data; canWrite: boolean })
           <p className="mt-1 text-[12.5px] text-fg-muted">
             Staff-only until INRENT holds a Microsoft SPLA licence. Evaluation templates (built from Microsoft&apos;s evaluation media,
             internal testing only, 180 days) only ever build staff test servers. Customers see Windows only through a template marked
-            Licensed (SPLA), only while the switch is on, and only on plans with a Windows licence price.
+            Licensed (SPLA), only while the switch is on. A separate Windows licence charge is optional; when unset, it is included in the plan price.
           </p>
         </div>
         <label className="flex items-center gap-2 text-[13px] text-fg">

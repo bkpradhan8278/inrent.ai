@@ -37,7 +37,7 @@ The web app never talks to a hypervisor. It records intent; the worker carries i
 - Ordering needs one day of the server's price in the wallet.
 - If the wallet goes more than about one day of server cost into debt, its servers are powered off (`SUSPENDED`, disks kept) and the organization is notified. Adding credits brings them back automatically within ten minutes.
 - Plan prices are set in **Admin → Cloud VPS → Plans**. A plan without a price cannot be ordered, so a fresh production database sells nothing until you decide prices. Existing servers keep the price they were ordered at.
-- A coupon or offer lowers the plan (or custom size) part of a server's price for its duration; the Windows licence is never discounted. While it runs, the server's `priceMonthlyCents`/`priceHourlyCents` hold the discounted price and `listPriceMonthlyCents`/`listPriceHourlyCents` the price before it, so the billing above (hourly charges, monthly cap, deposit, backups +20%) is unchanged.
+- A coupon or offer lowers the plan (or custom size) part of a server's price for its duration; a separately charged Windows licence is never discounted. When the licence is included in the plan price, discounts apply to that base price as usual. While a discount runs, the server's `priceMonthlyCents`/`priceHourlyCents` hold the discounted price and `listPriceMonthlyCents`/`listPriceHourlyCents` the price before it, so the billing above (hourly charges, monthly cap, deposit, backups +20%) is unchanged.
 
 ### Custom sizes, coupons and offers
 
@@ -165,9 +165,9 @@ Production uses the same node, so the same VMIDs apply. On **admin.inrent.ai** (
 ### How the gate works
 
 - Every template mapping (Admin → Cloud VPS → Images, per node) has a licence: Linux templates `NONE`; a Windows template is **Evaluation** (the default, and what a Windows mapping without a licence counts as) or **Licensed (SPLA)**.
-- Customers see a Windows image only through a **Licensed** template, only while the platform setting `vps.windows.customer_enabled` is `true` (default `false`, switch on the Images tab, needs a fresh re-authentication), and only on plans with a Windows licence price (`VpsPlan.windowsLicenseMonthlyCents`, paise per month; null = Windows not sold on that plan). Admin refuses to switch the setting on while every Windows template is an evaluation build.
+- Customers see a Windows image only through a **Licensed** template and while the platform setting `vps.windows.customer_enabled` is `true` (default `false`, switch on the Images tab, needs a fresh re-authentication). A plan may have a separate Windows licence charge (`VpsPlan.windowsLicenseMonthlyCents`, paise per month); when null, the licence is included in the plan's base price. Admin refuses to switch the setting on while every Windows template is an evaluation build.
 - This is enforced in the services (`packages/services/src/vps/windows.ts`, `orderCatalog`, `createInstance`, `reinstallInstance`), so the customer console, the API (`/v1/compute/images`, `/v1/compute/servers`) and the order page all follow it. To a customer, an evaluation image looks like an unknown image. API image objects expose `family`, `os` (`linux`/`windows`), the minimums and the login user; never the licence or the template.
-- **Billing hook (not priced).** When Windows is sold, the plan's `windowsLicenseMonthlyCents` is added to the server's price at order time (hourly: plan hourly + add-on / 730, rounded up) and kept on resize. It must be set per plan (service `updateVpsPlan`, field `windowsLicenseMonthlyCents`) before customers can order Windows on that plan. Staff test servers stay free. A customer's server cannot be reinstalled between Linux and Windows (the price differs); staff test servers can.
+- **Billing.** When configured, the plan's `windowsLicenseMonthlyCents` is added to the server's price at order time (hourly: plan hourly + add-on / 730, rounded up) and kept on resize. If unset, Windows is billed at the plan's base price. Staff test servers stay free. A customer's server cannot be reinstalled between Linux and Windows (the price differs); staff test servers can.
 
 ### What a Windows server is
 
@@ -202,7 +202,7 @@ Progress is printed from the guest's status file (read through the guest agent);
 
 **Refresh.** Windows evaluation templates should be rebuilt at least every few months (updates; Microsoft's evaluation period is 180 days and INRENT does not track or reset it, so treat evaluation test servers as short-lived and delete them when done): `bash build-windows-template.sh 9010 --replace --ip … --gw …`. It builds at the staging VMID 10010 and swaps it in like the Linux builder. Running it in the background: `mkdir -p /var/log/inrent-templates && setsid nohup bash /root/inrent/build-windows-template.sh 9010 --replace --ip … --gw … > /var/log/inrent-templates/windows-9010.log 2>&1 &`.
 
-**Licensed (SPLA) template, later.** Build it from the SPLA media Microsoft provides (not by converting the evaluation build), with the SPLA product key or KMS setup as Microsoft's SPLA terms require, at its own VMID; map it as **Licensed (SPLA)**; set `windowsLicenseMonthlyCents` on the plans; then switch on **Offer to customers**.
+**Licensed (SPLA) template, later.** Build it from the SPLA media Microsoft provides (not by converting the evaluation build), with the SPLA product key or KMS setup as Microsoft's SPLA terms require, at its own VMID; map it as **Licensed (SPLA)**; optionally set `windowsLicenseMonthlyCents` on plans to charge a separate add-on (otherwise the licence is included in the plan price); then switch on **Offer to customers**.
 
 ### Registering the template in production (staff-only)
 

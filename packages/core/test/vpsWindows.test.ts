@@ -64,21 +64,18 @@ describe("plans for an image", () => {
     expect(planImageProblem(nano, ubuntu)).toBeNull();
   });
 
-  it("sells Windows to customers only on plans with a licence price", () => {
-    expect(planImageProblem(starter, windows, { customer: true })).toBe("Windows Server 2022 is not sold on this plan.");
-    expect(planImageProblem({ ...starter, windowsLicenseMonthlyCents: 150000 }, windows, { customer: true })).toBeNull();
-    // Staff test servers do not need a price.
-    expect(planImageProblem(starter, windows, { customer: false })).toBeNull();
-    // Linux never does.
-    expect(planImageProblem(starter, ubuntu, { customer: true })).toBeNull();
+  it("allows Windows on plans with or without a separate licence charge", () => {
+    expect(planImageProblem(starter, windows)).toBeNull();
+    expect(planImageProblem({ ...starter, windowsLicenseMonthlyCents: 150000 }, windows)).toBeNull();
+    expect(planImageProblem(starter, ubuntu)).toBeNull();
   });
 
-  it("adds the licence to a customer's Windows order, never to Linux or a staff test server", () => {
+  it("adds an optional Windows licence charge, or zero when it is included in the plan", () => {
     const priced = { ...starter, windowsLicenseMonthlyCents: 150000 };
     expect(windowsLicenseAddonCents(priced, windows)).toBe(150000);
+    expect(windowsLicenseAddonCents(starter, windows)).toBe(0);
     expect(windowsLicenseAddonCents(priced, windows, { staffTest: true })).toBe(0);
     expect(windowsLicenseAddonCents(starter, ubuntu)).toBe(0);
-    expect(() => windowsLicenseAddonCents(starter, windows)).toThrow(/not sold/);
   });
 });
 

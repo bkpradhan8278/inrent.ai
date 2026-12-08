@@ -17,7 +17,7 @@ import {
 
 /**
  * Windows Server on Cloud VPS against a real database, on the simulator driver: the licence gate
- * (evaluation never reaches customers; licensed only with the setting and a licence price), the
+ * (evaluation never reaches customers; licensed only with the setting), the
  * plan minimums, Administrator passwords, RDP firewall defaults, the first-boot watch and the
  * text-console refusal.
  */
@@ -141,16 +141,16 @@ describe("Windows licence gate", () => {
     await expect(createInstance(customer.id, org.id, order("windows-server-2022"))).rejects.toThrow(/Unknown image/);
   });
 
-  it("offers a licensed template only with the setting on and a licence price on the plan", async () => {
+  it("offers licensed Windows with the setting on, with an optional plan licence charge", async () => {
     const { node, windows, customer, org, admin } = await setup();
     await setVpsNodeTemplate(admin.id, node.id, windows.id, "9011", "LICENSED");
     expect((await orderCatalog()).images.map((i) => i.slug)).not.toContain("windows-server-2022");
     await setWindowsCustomerEnabled(admin.id, true);
     expect((await orderCatalog()).images.map((i) => i.slug)).toContain("windows-server-2022");
-    await expect(createInstance(customer.id, org.id, order("windows-server-2022"))).rejects.toThrow(/not sold on this plan/);
+    const included = await createInstance(customer.id, org.id, order("windows-server-2022", "starter", "win-included"));
+    expect(included.instance.priceMonthlyCents).toBe(87_900);
     await prisma.vpsPlan.update({ where: { slug: "starter" }, data: { windowsLicenseMonthlyCents: 120_000 } });
-    const { instance, rootPassword } = await createInstance(customer.id, org.id, order("windows-server-2022"));
-    // The licence add-on is part of the price fixed at order time.
+    const { instance, rootPassword } = await createInstance(customer.id, org.id, order("windows-server-2022", "starter", "win-addon"));
     expect(instance.priceMonthlyCents).toBe(87_900 + 120_000);
     expect(meetsWindowsComplexity(rootPassword!)).toBe(true);
     // Closing it again hides it at once.

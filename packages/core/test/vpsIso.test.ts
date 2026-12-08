@@ -80,7 +80,7 @@ describe("blank servers (no image)", () => {
   it("are treated as Linux, with no image minimums and no Windows licence", () => {
     expect(guestOsOf(null)).toBe("linux");
     expect(isWindowsImage(undefined)).toBe(false);
-    expect(planImageProblem({ diskGb: 10, ramMb: 512 }, null, { customer: true })).toBeNull();
+    expect(planImageProblem({ diskGb: 10, ramMb: 512 }, null)).toBeNull();
     expect(windowsLicenseAddonCents({ diskGb: 10, ramMb: 512 }, null)).toBe(0);
     expect(CUSTOM_OS_IMAGE).toMatchObject({ slug: "custom", defaultUser: "" });
   });

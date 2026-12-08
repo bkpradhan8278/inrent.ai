@@ -727,8 +727,8 @@ type ResizeTo = ResizePayload["to"];
 
 /**
  * Checks a resize target for this server and prices it (list price, before any discount): same
- * CPU type, a disk that does not shrink, the image's minimums, and for Windows a plan the licence
- * is sold on (never a custom size, which has no licence price).
+ * CPU type, a disk that does not shrink, and the image's minimums. A separately configured Windows
+ * licence charge follows the plan; Windows remains unavailable on custom sizes.
  */
 async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Promise<ResizeTo> {
   const t = typeof target === "string" ? { plan: target } : target;
@@ -740,9 +740,9 @@ async function resolveResizeTarget(row: InstanceRow, target: ResizeTarget): Prom
       throw new ValidationError("Resize stays within the same CPU type (shared or dedicated).");
     if (plan.diskGb < row.diskGb)
       throw new ValidationError(`Disks cannot shrink: choose a plan with at least ${row.diskGb} GB.`);
-    const unfit = planImageProblem(plan, row.image, { customer: !row.staffTest });
+    const unfit = planImageProblem(plan, row.image);
     if (unfit) throw new ValidationError(unfit);
-    // Windows: the licence add-on goes with the plan (fixed at resize time, like the plan price).
+    // Any separately configured Windows licence charge goes with the plan at resize time.
     const licenseCents = windowsLicenseAddonCents(plan, row.image, { staffTest: row.staffTest });
     const parts: VpsPriceParts = {
       baseMonthlyCents: plan.priceMonthlyCents,
@@ -872,9 +872,8 @@ export async function resizeOptions(organizationId: string, id: string) {
   });
   const usable = plans
     .filter((p) => p.slug !== row.plan?.slug)
-    // The image's minimums (Windows Server: 40 GB, 2 GB of memory) and, for Windows, a plan the
-    // licence is sold on.
-    .filter((p) => !planImageProblem(p, row.image, { customer: !row.staffTest }));
+    // The image's minimums (Windows Server: 40 GB, 2 GB of memory).
+    .filter((p) => !planImageProblem(p, row.image));
   return Promise.all(
     usable.map(async (p) => {
       const to = await resolveResizeTarget(row, p.slug);

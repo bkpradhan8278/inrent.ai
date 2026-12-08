@@ -140,9 +140,8 @@ export function CreateServer({
   const categories = (["SHARED", "DEDICATED"] as const).filter((c) => catalog.plans.some((p) => p.category === c));
   // A blank server has no image, and so no image minimums.
   const imageInfo = fromIso ? undefined : catalog.images.find((i) => i.slug === image);
-  // Why the chosen image cannot run on a plan (Windows Server: 40 GB disk, 2 GB memory, and a plan
-  // its licence is sold on), or null.
-  const unfitFor = (p: Plan, img = imageInfo) => (img ? planImageProblem(p, img, { customer: true }) : null);
+  // Why the chosen image cannot run on a plan (Windows Server: 40 GB disk and 2 GB memory), or null.
+  const unfitFor = (p: Plan, img = imageInfo) => (img ? planImageProblem(p, img) : null);
   const canOrder = (p: Plan, img = imageInfo) => p.priceMonthlyCents !== null && Boolean(regionInfo?.availablePlans.includes(p.slug)) && !unfitFor(p, img);
   const [plan, setPlan] = React.useState(catalog.plans.find((p) => p.category === "SHARED" && canOrder(p))?.slug ?? "");
   // A custom size (shared CPU): vCPU, memory and SSD inside the limits staff set, priced on the server.
@@ -471,6 +470,8 @@ export function CreateServer({
                     <div className="mt-2 text-[11.5px] text-amber">No room in this region</div>
                   ) : windows && p.windowsLicenseMonthlyCents ? (
                     <div className="mt-2 text-[11.5px] text-fg-subtle">+ {formatCents(p.windowsLicenseMonthlyCents)}/mo Windows licence</div>
+                  ) : windows ? (
+                    <div className="mt-2 text-[11.5px] text-fg-subtle">Windows licence included in plan price</div>
                   ) : null}
                 </Choice>
               );
@@ -693,8 +694,12 @@ export function CreateServer({
                 {quote.discount.source === "offer" ? " Applied automatically; a coupon code replaces it." : ""}
               </p>
             ) : null}
-            {quote && quote.licenseMonthlyCents > 0 ? (
-              <p className="mt-1 text-[12px] text-fg-subtle">Includes the Windows licence, {formatCents(quote.licenseMonthlyCents)}/mo{quote.discount ? ", which is never discounted" : ""}.</p>
+            {windows && quote ? (
+              <p className="mt-1 text-[12px] text-fg-subtle">
+                {quote.licenseMonthlyCents > 0
+                  ? `Includes the Windows licence, ${formatCents(quote.licenseMonthlyCents)}/mo${quote.discount ? ", which is never discounted" : ""}.`
+                  : "Windows licence included in the plan price; discounts apply to the plan price as usual."}
+              </p>
             ) : null}
             <div className={cn("mt-4 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-[12.5px]", enough ? "border-border bg-surface-2 text-fg-muted" : "border-amber/30 bg-amber-soft text-amber")}>
               {enough ? <Wallet className="mt-0.5 size-3.5 shrink-0" /> : <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />}

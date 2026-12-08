@@ -19,10 +19,10 @@ import { ValidationError } from "../errors";
  *
  * The gate (owner decision, see packages/core/src/vpsWindows.ts): an EVALUATION template only
  * ever builds staff test servers. Customers can see a Windows image only through a LICENSED
- * template, only while "vps.windows.customer_enabled" is "true", and only on plans with a
- * Windows licence add-on price. The setting cannot be turned on while no LICENSED Windows template
- * is mapped. Every customer path (catalog, create, reinstall, API) goes through these checks in
- * the services; the UI only mirrors them.
+ * template, only while "vps.windows.customer_enabled" is "true". A Windows licence add-on is
+ * optional; without one, its cost is included in the plan price. The setting cannot be turned on
+ * while no LICENSED Windows template is mapped. Every customer path (catalog, create, reinstall,
+ * API) goes through these checks in the services; the UI only mirrors them.
  */
 
 const TTL_MS = 30_000;
