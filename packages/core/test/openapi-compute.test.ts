@@ -68,6 +68,8 @@ describe("OpenAPI document", () => {
       "GET /compute/servers/{id}/metrics",
       "PUT /compute/servers/{id}/firewall",
       "POST /compute/servers/{id}/snapshots/{sid}/restore",
+      "POST /compute/servers/{id}/ips",
+      "DELETE /compute/servers/{id}/ips/{ip_id}",
       "PUT /compute/servers/{id}/backups",
       "POST /compute/servers/{id}/resize",
       "DELETE /compute/ssh-keys/{id}",

@@ -1,10 +1,11 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { describeZodError, Errors, evaluateRateLimits, InrentError, PROVISION_STAGES, provisionProgress, provisionStageApi, roleCan, type OrgPermission, type RateLimitRule } from "@inrent/core";
+import { describeZodError, Errors, evaluateRateLimits, InrentError, PROVISION_STAGES, provisionProgress, provisionStageApi, roleCan, VPS_MAX_EXTRA_IPS, type OrgPermission, type RateLimitRule } from "@inrent/core";
 import { hashIp } from "@inrent/core/server";
 import { prisma } from "@inrent/db";
 import { ServiceError } from "@inrent/services";
 import {
+  addExtraIps,
   addSshKey,
   backupNow,
   createInstance,
@@ -28,6 +29,7 @@ import {
   previewVpsOrderPrice,
   previewVpsResizePrice,
   reinstallInstance,
+  removeExtraIp,
   renameInstance,
   resizeInstance,
   resizeOptions,
@@ -96,16 +98,16 @@ const denied = (code: string, message: string) => new InrentError("permission_er
 
 /**
  * A key's spend limit bounds AI requests only. Servers belong to the organization (not the key's
- * project) and are billed hourly to its wallet, so a limit on the key could never stop them. Rather
+ * project) and are paid monthly from its wallet, so a limit on the key could never stop them. Rather
  * than let a capped key run up charges its owner believes are capped, a key with a spend limit may
- * not take on new Cloud VPS charges: ordering, resizing and turning backups on. Everything else
+ * not take on new Cloud VPS charges: ordering, resizing, adding IP addresses and turning backups on. Everything else
  * (reading, power, reinstall, firewall, snapshots, delete) still works.
  */
 function refuseSpendLimitedKey(auth: GatewayAuth, what: string) {
   if (auth.keySpendLimitNano == null) return;
   throw denied(
     "key_spend_limit_not_supported",
-    `This API key has a spend limit. Spend limits apply to AI requests only and cannot cap Cloud VPS, which is billed hourly to the organization wallet, so this key cannot ${what}. Use a key without a spend limit.`,
+    `This API key has a spend limit. Spend limits apply to AI requests only and cannot cap Cloud VPS, which is paid monthly from the organization wallet, so this key cannot ${what}. Use a key without a spend limit.`,
   );
 }
 
@@ -250,7 +252,18 @@ export function serverJson(s: SerializedInstance) {
     memory_mb: s.ramMb,
     disk_gb: s.diskGb,
     bandwidth_gb: s.bandwidthGb,
+    /** The primary public IPv4; `ips` lists every address, the primary one first. */
     ipv4: s.ipv4,
+    ips: s.ips.map((i) => ({
+      id: i.id,
+      address: i.address,
+      primary: i.primary,
+      /** Null for the primary address: it is part of the server price. */
+      monthly_inr: rupees(i.priceMonthlyCents),
+      paid_through: i.paidThrough,
+      configured: i.configured,
+      note: i.note,
+    })),
     region: s.region,
     // Licence-safe: no template or licence details.
     image: { slug: s.image.slug, name: s.image.name, family: s.image.family, os: s.image.os, default_user: s.image.defaultUser },
@@ -267,6 +280,8 @@ export function serverJson(s: SerializedInstance) {
       monthly_inr: rupees(s.effectiveMonthlyCents),
       plan_monthly_inr: rupees(s.priceMonthlyCents),
       list_monthly_inr: rupees(s.listPriceMonthlyCents),
+      extra_ips_monthly_inr: rupees(s.extraIpsMonthlyCents),
+      total_monthly_inr: rupees(s.totalMonthlyCents),
       discount: s.discount
         ? {
             name: s.discount.name,
@@ -280,7 +295,9 @@ export function serverJson(s: SerializedInstance) {
     last_error: s.lastError,
     simulated: s.simulated,
     created_at: s.createdAt,
-    billed_through: s.billedThrough,
+    /** The server is paid until then; renewal_inr is charged at that moment (null when it will not renew). */
+    paid_through: s.billedThrough,
+    renewal_inr: rupees(s.renewal?.amountCents ?? null),
   };
 }
 
@@ -324,12 +341,18 @@ function resizePriceJson(p: {
   effectiveMonthlyCents: number;
   discountCents: number;
   discountEndsAt: string | null;
+  dueNowCents: number;
+  renewalCents: number;
+  renewsAt: string;
 }) {
   return {
     currency: "INR",
     monthly_inr: rupees(p.effectiveMonthlyCents),
     plan_monthly_inr: rupees(p.priceMonthlyCents),
     list_monthly_inr: rupees(p.listMonthlyCents),
+    due_now_inr: rupees(p.dueNowCents),
+    renewal_inr: rupees(p.renewalCents),
+    renews_at: p.renewsAt,
     discount: p.discountCents > 0 ? { saving_monthly_inr: rupees(p.discountCents), ends_at: p.discountEndsAt } : null,
   };
 }
@@ -372,6 +395,7 @@ const createServerSchema = z
     plan: planSlug.optional(),
     custom: customSize.optional(),
     coupon: couponCode.optional(),
+    extra_ips: z.number().int().min(0).max(VPS_MAX_EXTRA_IPS).optional(),
     ssh_keys: sshKeyRefs.optional(),
   })
   .superRefine(onePlanOrCustom);
@@ -398,6 +422,7 @@ const firewallSchema = z.object({
 });
 
 const snapshotSchema = z.object({ name: z.string().max(60).optional() });
+const addIpsSchema = z.object({ count: z.number().int().min(1).max(VPS_MAX_EXTRA_IPS).default(1) });
 const backupsSchema = z.object({ enabled: z.boolean() });
 const resizeSchema = z.object({ plan: planSlug.optional(), custom: customSize.optional() }).superRefine(onePlanOrCustom);
 const sshKeySchema = z.object({ name: z.string().max(64).default(""), public_key: z.string().min(1).max(16_384) });
@@ -419,6 +444,17 @@ function optionalQuery(c: Context<GatewayEnv>, name: string): string | undefined
   const v = c.req.query(name)?.trim();
   if (v && v.length > 64) throw Errors.invalidRequest(`${name} must be at most 64 characters.`, name);
   return v || undefined;
+}
+
+/**
+ * One purchase of IP addresses. With an Idempotency-Key a retried request returns the first
+ * purchase and charges nothing; without one every request is a new purchase.
+ */
+function purchaseId(c: Context<GatewayEnv>): string {
+  const key = c.req.header("idempotency-key")?.trim();
+  if (!key) return crypto.randomUUID();
+  if (!/^[A-Za-z0-9_-]{8,100}$/.test(key)) throw Errors.invalidRequest("Idempotency-Key must be 8 to 100 letters, digits, hyphens or underscores.", "Idempotency-Key");
+  return key;
 }
 
 /** The size a quote is for: ?plan=<slug>, or ?vcpu=&ram_gb=&disk_gb= for a custom size. */
@@ -460,6 +496,7 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
         available_plans: r.availablePlans,
         custom_available: r.customAvailable,
         images: r.images,
+        free_ipv4: r.freeIps,
       })),
     });
   });
@@ -524,7 +561,9 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     const image = optionalQuery(c, "image");
     const region = optionalQuery(c, "region");
     const coupon = optionalQuery(c, "coupon");
-    const q = await guarded(() => previewVpsOrderPrice(ctx.userId, ctx.organizationId, { ...size, image, region, coupon }));
+    const extra = optionalQuery(c, "extra_ips") ?? "0";
+    if (!/^\d$/.test(extra)) throw Errors.invalidRequest(`extra_ips must be a whole number from 0 to ${VPS_MAX_EXTRA_IPS}.`, "extra_ips");
+    const q = await guarded(() => previewVpsOrderPrice(ctx.userId, ctx.organizationId, { ...size, image, region, coupon, extraIps: Number(extra) }));
     return c.json({
       data: {
         custom: q.custom,
@@ -538,7 +577,15 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
           list_monthly_inr: rupees(q.listMonthlyCents),
           windows_license_monthly_inr: rupees(q.licenseMonthlyCents),
           monthly_inr: rupees(q.monthlyCents),
+          extra_ip_unit_inr: rupees(q.extraIpUnitCents),
+          extra_ips_monthly_inr: rupees(q.extraIpsCents),
+          total_monthly_inr: rupees(q.totalMonthlyCents),
+          due_now_inr: rupees(q.dueNowCents),
+          renewal_inr: rupees(q.renewalMonthlyCents),
+          renews_at: q.renewsAt,
         },
+        extra_ips: q.extraIps,
+        wallet_shortfall_inr: rupees(q.shortfallCents),
         discount: q.discount ? quoteDiscountJson(q.discount) : null,
         coupon_error: q.couponErrorCode ? { code: q.couponErrorCode, message: q.couponError ?? "" } : null,
         fits_region: q.fitsRegion,
@@ -560,7 +607,7 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     const sshKeyIds = await resolveSshKeys(ctx.organizationId, b.ssh_keys);
     const size = b.custom ? { custom: customSpec(b.custom) } : { plan: b.plan };
     const created = await guarded(() =>
-      createInstance(ctx.userId, ctx.organizationId, { name: b.name, region: b.region, image: b.image, ...size, ...(b.coupon ? { coupon: b.coupon } : {}), sshKeyIds }, ctx.meta),
+      createInstance(ctx.userId, ctx.organizationId, { name: b.name, region: b.region, image: b.image, ...size, ...(b.coupon ? { coupon: b.coupon } : {}), ...(b.extra_ips ? { extraIps: b.extra_ips } : {}), sshKeyIds }, ctx.meta),
     );
     return c.json({ data: { ...serverJson(created.instance), root_password: created.rootPassword }, warning: PASSWORD_WARNING }, 201, NO_STORE);
   });
@@ -715,6 +762,35 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     return c.json({ data: { id: snapshotId, status: "deleting" } }, 202);
   });
 
+  // Extra IPv4 addresses
+  app.post("/v1/compute/servers/:id/ips", async (c) => {
+    const ctx = await write(c);
+    const serverId = id(c, "id", "Server");
+    refuseSpendLimitedKey(ctx.auth, "add IP addresses");
+    const requestId = purchaseId(c);
+    const b = await body(c, addIpsSchema);
+    const added = await guarded(() => addExtraIps(ctx.userId, ctx.organizationId, serverId, { count: b.count, requestId }, ctx.meta));
+    return c.json(
+      {
+        data: {
+          addresses: added.addresses,
+          charged_inr: rupees(added.chargedCents),
+          paid_through: added.paidThrough,
+          server: await guarded(() => freshServer(ctx.organizationId, serverId)),
+        },
+      },
+      201,
+    );
+  });
+
+  app.delete("/v1/compute/servers/:id/ips/:ip_id", async (c) => {
+    const ctx = await write(c);
+    const serverId = id(c, "id", "Server");
+    const ipId = id(c, "ip_id", "IP address");
+    const removed = await guarded(() => removeExtraIp(ctx.userId, ctx.organizationId, serverId, ipId, ctx.meta));
+    return c.json({ data: { id: ipId, address: removed.address, status: "removing" } }, 202);
+  });
+
   // Backups
   app.put("/v1/compute/servers/:id/backups", async (c) => {
     const ctx = await write(c);
@@ -722,7 +798,7 @@ export function registerComputeRoutes(app: Hono<GatewayEnv>, deps: GatewayDeps) 
     const b = await body(c, backupsSchema);
     if (b.enabled) refuseSpendLimitedKey(ctx.auth, "turn on backups");
     const r = await guarded(() => setBackups(ctx.userId, ctx.organizationId, serverId, b.enabled, ctx.meta));
-    return c.json({ data: { enabled: b.enabled, price: { currency: "INR", monthly_inr: rupees(r.effectiveMonthlyCents) } } });
+    return c.json({ data: { enabled: b.enabled, price: { currency: "INR", monthly_inr: rupees(r.effectiveMonthlyCents), charged_inr: rupees(r.chargedCents) } } });
   });
 
   app.post("/v1/compute/servers/:id/backups", async (c) => {

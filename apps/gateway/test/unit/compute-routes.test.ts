@@ -15,6 +15,7 @@ vi.mock("@inrent/db", async (orig) => ({ ...(await orig<object>()), prisma: db }
 
 const vps = vi.hoisted(() => ({
   addSshKey: vi.fn(),
+  addExtraIps: vi.fn(),
   backupNow: vi.fn(),
   createInstance: vi.fn(),
   createSnapshot: vi.fn(),
@@ -37,6 +38,7 @@ const vps = vi.hoisted(() => ({
   previewVpsOrderPrice: vi.fn(),
   previewVpsResizePrice: vi.fn(),
   reinstallInstance: vi.fn(),
+  removeExtraIp: vi.fn(),
   renameInstance: vi.fn(),
   resizeInstance: vi.fn(),
   resizeOptions: vi.fn(),
@@ -70,6 +72,10 @@ const server = {
   diskGb: 20,
   bandwidthGb: 1000,
   ipv4: "203.0.113.10",
+  ips: [
+    { id: "99999999-9999-4999-8999-999999999991", address: "203.0.113.10", primary: true, priceMonthlyCents: null, paidThrough: null, configured: true, note: null },
+    { id: "99999999-9999-4999-8999-999999999992", address: "203.0.113.11", primary: false, priceMonthlyCents: 20000, paidThrough: "2026-12-01T00:00:00.000Z", configured: false, note: null },
+  ],
   region: { slug: "in-lab-1", name: "Lab", city: "Simulator" },
   image: { slug: "ubuntu-24.04", name: "Ubuntu 24.04 LTS", family: "ubuntu", os: "linux" as const, defaultUser: "root" },
   setup: null,
@@ -103,11 +109,14 @@ const server = {
   discount: null as null | { name: string; percentOff: number | null; savingMonthlyCents: number; endsAt: string | null },
   backupsEnabled: false,
   effectiveMonthlyCents: 400,
+  extraIpsMonthlyCents: 20000,
+  totalMonthlyCents: 20400,
+  renewal: { at: "2026-12-01T00:00:00.000Z", amountCents: 20400 } as null | { at: string; amountCents: number },
   suspendedReason: null,
   lastError: null,
   simulated: true,
   createdAt: "2026-11-01T00:00:00.000Z",
-  billedThrough: "2026-11-01T00:00:00.000Z",
+  billedThrough: "2026-12-01T00:00:00.000Z",
 };
 
 const CUSTOM_LIMITS = { vcpuMin: 1, vcpuMax: 8, ramGbMin: 1, ramGbMax: 32, diskGbMin: 25, diskGbMax: 400, diskGbStep: 5 };
@@ -136,6 +145,14 @@ const QUOTE = {
   listMonthlyCents: 40000,
   licenseMonthlyCents: 0,
   monthlyCents: 32000,
+  extraIps: 0,
+  extraIpUnitCents: 20000,
+  extraIpsCents: 0,
+  totalMonthlyCents: 32000,
+  dueNowCents: 32000,
+  renewalMonthlyCents: 32000,
+  renewsAt: "2026-12-01T00:00:00.000Z",
+  shortfallCents: 0,
   discount: {
     source: "code" as const,
     couponId: "88888888-8888-4888-8888-888888888888",
@@ -395,11 +412,11 @@ describe("actions, snapshots and keys", () => {
   });
 
   it("toggles backups and resizes", async () => {
-    vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 480 });
+    vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 480, chargedCents: 40 });
     vps.resizeInstance.mockResolvedValue(undefined);
     const app = gateway();
     const on = await app.request(`/v1/compute/servers/${SERVER}/backups`, { method: "PUT", headers: H, body: JSON.stringify({ enabled: true }) });
-    expect((await on.json()).data).toEqual({ enabled: true, price: { currency: "INR", monthly_inr: "4.80" } });
+    expect((await on.json()).data).toEqual({ enabled: true, price: { currency: "INR", charged_inr: "0.40", monthly_inr: "4.80" } });
     expect((await app.request(`/v1/compute/servers/${SERVER}/backups`, { method: "PUT", headers: H, body: JSON.stringify({ enabled: "yes" }) })).status).toBe(400);
     const resized = await app.request(`/v1/compute/servers/${SERVER}/resize`, { method: "POST", headers: H, body: JSON.stringify({ plan: "micro" }) });
     expect(resized.status).toBe(202);
@@ -470,6 +487,63 @@ describe("custom sizes, coupons and quotes", () => {
     expect((await res.json()).error).toEqual(expect.objectContaining({ type: "invalid_request_error", code: "coupon_used_up", param: "coupon", message: "Coupon SAVE20 has been used up." }));
   });
 
+  it("lists every address, what is paid and what the renewal costs", async () => {
+    vps.loadInstance.mockResolvedValue(server);
+    const { data } = await (await gateway().request(`/v1/compute/servers/${SERVER}`, { headers: H })).json();
+    expect(data.ips).toEqual([
+      { id: server.ips[0]!.id, address: "203.0.113.10", primary: true, monthly_inr: null, paid_through: null, configured: true, note: null },
+      { id: server.ips[1]!.id, address: "203.0.113.11", primary: false, monthly_inr: "200.00", paid_through: "2026-12-01T00:00:00.000Z", configured: false, note: null },
+    ]);
+    expect(data).toMatchObject({ paid_through: "2026-12-01T00:00:00.000Z", renewal_inr: "204.00" });
+    expect(JSON.stringify(data)).not.toMatch(/hour|billed_through/);
+  });
+
+  it("orders with extra IP addresses, 0 to 9", async () => {
+    vps.createInstance.mockResolvedValue({ instance: server, rootPassword: "pw" });
+    const app = gateway();
+    const order = (extra_ips: unknown) =>
+      app.request("/v1/compute/servers", { method: "POST", headers: H, body: JSON.stringify({ name: "web-1", region: "in-lab-1", image: "ubuntu-24.04", plan: "nano", extra_ips }) });
+    expect((await order(3)).status).toBe(201);
+    expect(vps.createInstance.mock.calls[0]![2]).toMatchObject({ extraIps: 3 });
+    for (const bad of [10, -1, 1.5, "2"]) expect((await order(bad)).status).toBe(400);
+    expect(vps.createInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it("buys IP addresses once per Idempotency-Key and refuses a malformed key", async () => {
+    vps.addExtraIps.mockResolvedValue({ addresses: ["203.0.113.11"], chargedCents: 20000, paidThrough: "2026-12-01T00:00:00.000Z" });
+    vps.loadInstance.mockResolvedValue(server);
+    const app = gateway();
+    const add = (headers: Record<string, string>, body: unknown = { count: 1 }) =>
+      app.request(`/v1/compute/servers/${SERVER}/ips`, { method: "POST", headers: { ...H, ...headers }, body: JSON.stringify(body) });
+    const res = await add({ "idempotency-key": "order-0001" });
+    expect(res.status).toBe(201);
+    expect((await res.json()).data).toMatchObject({ addresses: ["203.0.113.11"], charged_inr: "200.00", server: { id: SERVER } });
+    expect(vps.addExtraIps).toHaveBeenLastCalledWith(CREATOR, ORG, SERVER, { count: 1, requestId: "order-0001" }, expect.anything());
+    expect((await add({ "idempotency-key": "short" })).status).toBe(400);
+    expect((await add({}, { count: 10 })).status).toBe(400);
+    expect(vps.addExtraIps).toHaveBeenCalledTimes(1);
+    // Without a key every request is its own purchase.
+    await add({}, {});
+    await add({}, {});
+    const ids = vps.addExtraIps.mock.calls.slice(1).map((c) => c[3] as { count: number; requestId: string });
+    expect(ids[0]!.requestId).not.toBe(ids[1]!.requestId);
+    expect(ids[0]!.count).toBe(1);
+  });
+
+  it("refuses to buy IP addresses with a spend-limited key, but removes them", async () => {
+    authMock.authenticate.mockResolvedValue(auth(["compute:write"], { keySpendLimitNano: 1n }));
+    vps.removeExtraIp.mockResolvedValue({ address: "203.0.113.11" });
+    const app = gateway();
+    const add = await app.request(`/v1/compute/servers/${SERVER}/ips`, { method: "POST", headers: H, body: "{}" });
+    expect(add.status).toBe(403);
+    expect((await add.json()).error.code).toBe("key_spend_limit_not_supported");
+    expect(vps.addExtraIps).not.toHaveBeenCalled();
+    const ip = server.ips[1]!.id;
+    const del = await app.request(`/v1/compute/servers/${SERVER}/ips/${ip}`, { method: "DELETE", headers: H });
+    expect(del.status).toBe(202);
+    expect((await del.json()).data).toEqual({ id: ip, address: "203.0.113.11", status: "removing" });
+  });
+
   it("shows a server's list price and running discount", async () => {
     vps.loadInstance.mockResolvedValue({
       ...server,
@@ -484,6 +558,8 @@ describe("custom sizes, coupons and quotes", () => {
       monthly_inr: "3.20",
       plan_monthly_inr: "3.20",
       list_monthly_inr: "4.00",
+      extra_ips_monthly_inr: "200.00",
+      total_monthly_inr: "204.00",
       discount: { name: "Launch offer", percent_off: 20, saving_monthly_inr: "0.80", ends_at: "2027-02-01T00:00:00.000Z" },
     });
   });
@@ -496,7 +572,7 @@ describe("custom sizes, coupons and quotes", () => {
     const data = (await res.json()).data;
     expect(data.coupon_error).toEqual({ code: "coupon_not_found", message: 'There is no coupon "NOPE".' });
     expect(data.price).toMatchObject({ list_monthly_inr: "400.00", monthly_inr: "400.00" });
-    expect(vps.previewVpsOrderPrice).toHaveBeenCalledWith(CREATOR, ORG, { custom: { vcpu: 2, ramGb: 4, diskGb: 50 }, image: undefined, region: undefined, coupon: "NOPE" });
+    expect(vps.previewVpsOrderPrice).toHaveBeenCalledWith(CREATOR, ORG, { custom: { vcpu: 2, ramGb: 4, diskGb: 50 }, image: undefined, region: undefined, coupon: "NOPE", extraIps: 0 });
 
     for (const [qs, param] of [
       ["", "plan"],
@@ -584,7 +660,7 @@ describe("keys with a spend limit", () => {
   });
 
   it("can still read, power-cycle, turn backups off and delete", async () => {
-    vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 400 });
+    vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 400, chargedCents: 0 });
     const app = gateway();
     expect((await app.request("/v1/compute/servers", { headers: H })).status).toBe(200);
     expect((await app.request(`/v1/compute/servers/${SERVER}/actions`, { method: "POST", headers: H, body: JSON.stringify({ type: "reboot" }) })).status).toBe(202);
@@ -708,10 +784,10 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
     vps.listSnapshots.mockResolvedValue([{ id: SNAP, kind: "BACKUP", name: "nightly", status: "READY", sizeGb: 2.5, automatic: true, createdAt: T }]);
     vps.createSnapshot.mockResolvedValue({ id: SNAP });
     vps.backupNow.mockResolvedValue({ id: SNAP });
-    vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 480 });
+    vps.setBackups.mockResolvedValue({ effectiveMonthlyCents: 480, chargedCents: 40 });
     vps.resizeOptions.mockResolvedValue([
-      { slug: "micro", name: "Micro", vcpu: 2, ramMb: 2048, diskGb: 40, bandwidthGb: 2000, listMonthlyCents: 800, priceMonthlyCents: 800, effectiveMonthlyCents: 960, discountCents: 0, discountEndsAt: null },
-      { slug: "small", name: "Small", vcpu: 2, ramMb: 4096, diskGb: 50, bandwidthGb: 2000, listMonthlyCents: 1000, priceMonthlyCents: 800, effectiveMonthlyCents: 800, discountCents: 200, discountEndsAt: null },
+      { slug: "micro", name: "Micro", vcpu: 2, ramMb: 2048, diskGb: 40, bandwidthGb: 2000, listMonthlyCents: 800, priceMonthlyCents: 800, effectiveMonthlyCents: 960, discountCents: 0, discountEndsAt: null, dueNowCents: 0, renewalCents: 800, renewsAt: "2026-12-01T00:00:00.000Z" },
+      { slug: "small", name: "Small", vcpu: 2, ramMb: 4096, diskGb: 50, bandwidthGb: 2000, listMonthlyCents: 1000, priceMonthlyCents: 800, effectiveMonthlyCents: 800, discountCents: 200, discountEndsAt: null, dueNowCents: 0, renewalCents: 800, renewsAt: "2026-12-01T00:00:00.000Z" },
     ]);
     vps.customResizeOptions.mockResolvedValue({ limits: CUSTOM_LIMITS, min: { vcpu: 1, ramGb: 1, diskGb: 25 }, unavailable: null });
     vps.previewVpsResizePrice.mockResolvedValue({
@@ -726,9 +802,14 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
       effectiveMonthlyCents: 83920,
       discountCents: 20980,
       discountEndsAt: "2027-02-01T00:00:00.000Z",
+      dueNowCents: 1000,
+      renewalCents: 83920,
+      renewsAt: "2026-12-01T00:00:00.000Z",
       fits: true,
     });
     vps.customServerOffer.mockResolvedValue({ enabled: true, limits: CUSTOM_LIMITS, fromMonthlyCents: 39900 });
+    vps.addExtraIps.mockResolvedValue({ addresses: ["203.0.113.11"], chargedCents: 20000, paidThrough: "2026-12-01T00:00:00.000Z" });
+    vps.removeExtraIp.mockResolvedValue({ address: "203.0.113.11" });
     vps.listPublicVpsOffers.mockResolvedValue([OFFER]);
     vps.previewVpsOrderPrice.mockResolvedValue(QUOTE);
     vps.listSshKeys.mockResolvedValue([{ id: SSH, name: "laptop", fingerprint: "SHA256:abc", type: "ssh-ed25519", servers: 2, createdAt: T }]);
@@ -755,6 +836,8 @@ describe("OpenAPI response schemas match the Cloud VPS routes", () => {
     createServerSnapshot: { method: "POST", url: `${S}/snapshots`, body: {}, status: 202 },
     restoreServerSnapshot: { method: "POST", url: `${S}/snapshots/${SNAP}/restore`, status: 202 },
     deleteServerSnapshot: { method: "DELETE", url: `${S}/snapshots/${SNAP}`, status: 202 },
+    addServerIps: { method: "POST", url: `${S}/ips`, body: { count: 1 }, status: 201 },
+    removeServerIp: { method: "DELETE", url: `${S}/ips/${SNAP}`, status: 202 },
     setServerBackups: { method: "PUT", url: `${S}/backups`, body: { enabled: true }, status: 200 },
     backupServerNow: { method: "POST", url: `${S}/backups`, status: 202 },
     listServerResizeOptions: { url: `${S}/resize`, status: 200 },

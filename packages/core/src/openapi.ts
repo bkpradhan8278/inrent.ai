@@ -106,7 +106,7 @@ const computePaths = {
       operationId: "quoteServer",
       summary: "Price a new server (compute:read)",
       description:
-        "What POST /compute/servers would cost now: the list price, the coupon (or else the best automatic offer that fits), the price billed, when the discount ends and the deposit the wallet must hold. Give plan, or vcpu, ram_gb and disk_gb for a custom size. A coupon that cannot be used is reported in coupon_error (the price is then shown without it); a size that cannot be ordered is a 400 (or 503 when custom sizes are not on sale).",
+        "What POST /compute/servers would cost now: the list price, the coupon (or else the best automatic offer that fits), the extra IPv4 addresses, what is charged now, what the next month costs and when the discount ends. Every price includes one public IPv4 address. Give plan, or vcpu, ram_gb and disk_gb for a custom size. A coupon that cannot be used is reported in coupon_error (the price is then shown without it); a size that cannot be ordered is a 400 (or 503 when custom sizes are not on sale).",
       parameters: [
         { name: "plan", in: "query", schema: { type: "string" }, description: "Plan slug from GET /compute/plans" },
         { name: "vcpu", in: "query", schema: { type: "integer" }, description: "Custom size: vCPUs" },
@@ -115,6 +115,7 @@ const computePaths = {
         { name: "image", in: "query", schema: { type: "string" }, description: "Image slug: Windows adds its licence, and the image's minimums are checked" },
         { name: "region", in: "query", schema: { type: "string" }, description: "Region slug: fits_region says whether the size fits there now" },
         { name: "coupon", in: "query", schema: { type: "string" }, description: "A coupon code to check and apply" },
+        { name: "extra_ips", in: "query", schema: { type: "integer", minimum: 0, maximum: 9 }, description: "Extra public IPv4 addresses (default 0). Never discounted" },
       ],
       responses: { "200": one("Quote", "QuoteResponse"), ...vpsErr("400", "403", "429", "503") },
     },
@@ -126,7 +127,7 @@ const computePaths = {
       operationId: "createServer",
       summary: "Create a server (compute:write)",
       description:
-        "Paid hourly from the organization's wallet, which must hold at least one day of use. Give plan, or custom for a custom size. coupon applies a coupon code; without one, the best automatic offer that fits applies by itself. A coupon that cannot be used is a 400 whose code says why (coupon_not_found, coupon_inactive, coupon_not_started, coupon_expired, coupon_not_applicable, coupon_used_up, coupon_already_used, coupon_new_customers_only). Returns 201 while the server is still provisioning: poll GET /compute/servers/{id} until status is running. root_password is in this response only. Keys with a spend limit are refused (403 key_spend_limit_not_supported): a key's spend limit applies to AI requests only and cannot cap server charges.",
+        "Paid monthly in advance: the first month, extra IPv4 addresses included, is charged to the organization's wallet with the order (402 insufficient_credits when it is short). Refunded in full if the server cannot be built. It renews every month from the wallet; if the wallet does not cover a renewal, the server is powered off when the paid month ends and then deleted with all its data, normally 24 hours later. extra_ips adds up to 9 public IPv4 addresses to the one included; coupons and offers never apply to them. Give plan, or custom for a custom size. coupon applies a coupon code; without one, the best automatic offer that fits applies by itself. A coupon that cannot be used is a 400 whose code says why (coupon_not_found, coupon_inactive, coupon_not_started, coupon_expired, coupon_not_applicable, coupon_used_up, coupon_already_used, coupon_new_customers_only). Returns 201 while the server is still provisioning: poll GET /compute/servers/{id} until status is running. root_password is in this response only. Keys with a spend limit are refused (403 key_spend_limit_not_supported): a key's spend limit applies to AI requests only and cannot cap server charges.",
       requestBody: jsonBody(ref("ServerCreateRequest")),
       responses: { "201": one("Created (provisioning), with the one-time root_password", "ServerCreatedResponse"), ...vpsErr("400", "402"), ...chargeable403, ...vpsErr("409", "429", "503") },
     },
@@ -142,7 +143,7 @@ const computePaths = {
       requestBody: jsonBody({ type: "object", required: ["name"], properties: { name: { type: "string", description: "Lowercase letters, digits and hyphens, 1-63 characters" } } }),
       responses: { "200": one("Renamed", "ServerResponse"), ...vpsErr("400", "403", "404", "409", "429") },
     },
-    delete: { tags: VPS, operationId: "deleteServer", summary: "Delete a server (compute:write)", description: "Charges the hours used so far, then destroys the server, its disk and its snapshots. This cannot be undone.", parameters: [serverId], responses: { "202": one("Deleting", "StatusResponse"), ...vpsErr("403", "404", "409", "429") } },
+    delete: { tags: VPS, operationId: "deleteServer", summary: "Delete a server (compute:write)", description: "Destroys the server, its disk, its snapshots and its backups, and releases its IP addresses. This cannot be undone. There is no refund for the rest of the paid month.", parameters: [serverId], responses: { "202": one("Deleting", "StatusResponse"), ...vpsErr("403", "404", "409", "429") } },
   },
   "/compute/servers/{id}/actions": {
     get: { tags: VPS, operationId: "listServerActions", summary: "Recent operations on a server (compute:read)", parameters: [serverId], responses: { "200": many("The 20 most recent operations", "ServerOperation"), ...vpsErr("403", "404", "429") } },
@@ -204,15 +205,37 @@ const computePaths = {
   "/compute/servers/{id}/snapshots/{sid}": {
     delete: { tags: VPS, operationId: "deleteServerSnapshot", summary: "Delete a snapshot or backup (compute:write)", parameters: [serverId, snapshotId], responses: { "202": one("Deleting", "StatusResponse"), ...vpsErr("403", "404", "409", "429") } },
   },
+  "/compute/servers/{id}/ips": {
+    post: {
+      tags: VPS,
+      operationId: "addServerIps",
+      summary: "Add public IPv4 addresses (compute:write)",
+      description:
+        "Buys extra addresses for a running or stopped server (10 addresses per server at most). A full month for each is charged now; they then renew together with the server, and the first renewal charges only the days not paid yet. They are set up inside the server without a restart: configured turns true, or note says why it has to be done by hand. Send an Idempotency-Key to retry safely: the same key returns the first purchase and charges nothing. Keys with a spend limit are refused (403 key_spend_limit_not_supported).",
+      parameters: [serverId, { name: "Idempotency-Key", in: "header", schema: { type: "string", pattern: "^[A-Za-z0-9_-]{8,100}$" }, description: "One per purchase" }],
+      requestBody: jsonBody({ type: "object", properties: { count: { type: "integer", minimum: 1, maximum: 9, default: 1 } } }),
+      responses: { "201": one("Added", "IpsAddedResponse"), ...vpsErr("400", "402"), ...chargeable403, ...vpsErr("404", "409", "429", "503") },
+    },
+  },
+  "/compute/servers/{id}/ips/{ip_id}": {
+    delete: {
+      tags: VPS,
+      operationId: "removeServerIp",
+      summary: "Remove an extra IPv4 address (compute:write)",
+      description: "The primary address cannot be removed. The address may go to another customer. There is no refund for the rest of its paid month.",
+      parameters: [serverId, { name: "ip_id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+      responses: { "202": one("Removing", "IpRemovedResponse"), ...vpsErr("400", "403", "404", "409", "429") },
+    },
+  },
   "/compute/servers/{id}/backups": {
     put: {
       tags: VPS,
       operationId: "setServerBackups",
       summary: "Turn daily backups on or off (compute:write)",
-      description: "Backups add a surcharge to the server price from now on. The response shows the new monthly price. Turning backups off stops new backups; the automatic backups already kept are deleted 7 days later unless backups are turned on again (manual backups are kept). Keys with a spend limit cannot turn backups on (403 key_spend_limit_not_supported); they can turn them off.",
+      description: "Backups add a surcharge to the server price. Turning them on charges the part of the paid month that is left (charged_inr); later months are charged with the renewal. There is no refund when they are turned off. Turning backups off stops new backups; the automatic backups already kept are deleted 7 days later unless backups are turned on again (manual backups are kept). Keys with a spend limit cannot turn backups on (403 key_spend_limit_not_supported); they can turn them off.",
       parameters: [serverId],
       requestBody: jsonBody({ type: "object", required: ["enabled"], properties: { enabled: { type: "boolean" } } }),
-      responses: { "200": one("Saved", "BackupsResponse"), ...vpsErr("400"), ...chargeable403, ...vpsErr("404", "429") },
+      responses: { "200": one("Saved", "BackupsResponse"), ...vpsErr("400", "402"), ...chargeable403, ...vpsErr("404", "409", "429") },
     },
     post: { tags: VPS, operationId: "backupServerNow", summary: "Take a backup now (compute:write)", description: "Backups must be turned on. One manual backup per hour.", parameters: [serverId], responses: { "202": one("Creating", "SnapshotAcceptedResponse"), ...vpsErr("403", "404", "409", "429") } },
   },
@@ -230,14 +253,14 @@ const computePaths = {
       operationId: "resizeServer",
       summary: "Resize a stopped server (compute:write)",
       description:
-        "Give plan, or custom for a custom size. The server must be stopped, and stays stopped afterwards. CPU and memory change; the disk only grows. The new price applies from when the resize is done; a running discount carries over to it until it ends. Keys with a spend limit are refused (403 key_spend_limit_not_supported).",
+        "Give plan, or custom for a custom size. The server must be stopped, and stays stopped afterwards. CPU and memory change; the disk only grows. Going up charges the difference for the rest of the paid month now (refunded if the resize fails); going down, the lower price applies from the next renewal. A running discount carries over to it until it ends. Keys with a spend limit are refused (403 key_spend_limit_not_supported).",
       parameters: [serverId],
       requestBody: jsonBody({
         type: "object",
         oneOf: [{ required: ["plan"] }, { required: ["custom"] }],
         properties: { plan: { type: "string", description: "Plan slug from GET /compute/servers/{id}/resize" }, custom: ref("CustomSize") },
       }),
-      responses: { "202": one("Queued", "QueuedActionResponse"), ...vpsErr("400"), ...chargeable403, ...vpsErr("404", "409", "429", "503") },
+      responses: { "202": one("Queued", "QueuedActionResponse"), ...vpsErr("400", "402"), ...chargeable403, ...vpsErr("404", "409", "429", "503") },
     },
   },
   "/compute/servers/{id}/resize/quote": {
@@ -303,7 +326,20 @@ const serverFields = {
   memory_mb: int,
   disk_gb: int,
   bandwidth_gb: int,
-  ipv4: nullableStr,
+  ipv4: { type: ["string", "null"], description: "The primary public IPv4 address" },
+  ips: {
+    type: "array",
+    description: "Every public IPv4 address, the primary one first",
+    items: obj({
+      id: uuid,
+      address: str,
+      primary: bool,
+      monthly_inr: inrAmount("Price a month; null for the primary address, which is part of the server price"),
+      paid_through: { type: ["string", "null"], format: "date-time", description: "Extra addresses: paid until" },
+      configured: { type: "boolean", description: "The address works inside the server" },
+      note: { type: ["string", "null"], description: "Why the address has to be set up by hand inside the server; null otherwise" },
+    }),
+  },
   region: obj({ slug: str, name: str, city: str }),
   image: obj({ slug: str, name: str, family: str, os: { type: "string", enum: ["linux", "windows"] }, default_user: str }),
   setup_pending: { type: "boolean", description: "True while the server's first-boot setup still runs (cloud-init on Linux, about 5-10 minutes on Windows); log in once it is false" },
@@ -350,9 +386,11 @@ const serverFields = {
   backups_enabled: bool,
   price: obj({
     currency: { const: "INR" },
-    monthly_inr: inrAmount("Monthly price including backups (after any discount)"),
+    monthly_inr: inrAmount("Monthly price including one IPv4 address and backups (after any discount), without extra IPv4 addresses"),
     plan_monthly_inr: inrAmount("Price fixed at order or resize time, without backups, after any discount"),
-    list_monthly_inr: inrAmount("Price before any discount, without backups (Windows licence included). Billed once the discount ends."),
+    list_monthly_inr: inrAmount("Price before any discount, without backups (Windows licence included). Charged once the discount ends."),
+    extra_ips_monthly_inr: inrAmount("Extra IPv4 addresses, a month"),
+    total_monthly_inr: inrAmount("Server, backups and extra IPv4 addresses, a month"),
     discount: {
       type: ["object", "null"],
       description: "The coupon or offer discount running now; null when there is none",
@@ -370,7 +408,8 @@ const serverFields = {
   last_error: nullableStr,
   simulated: { type: "boolean", description: "True in simulated test regions, where no real machine exists" },
   created_at: dateTime,
-  billed_through: dateTime,
+  paid_through: { ...dateTime, description: "The server is paid until then and renews at that moment" },
+  renewal_inr: inrAmount("What the next renewal charges, backups and extra IPv4 addresses included; null when the server will not renew"),
 } as const;
 
 const ruleFields = {
@@ -392,6 +431,7 @@ const computeSchemas = {
     available_plans: { type: "array", items: str, description: "Plan slugs that can be ordered here right now" },
     custom_available: { type: "boolean", description: "Custom sizes are on sale and the smallest one fits here right now" },
     images: { type: "array", items: str, description: "Image slugs available here" },
+    free_ipv4: { type: "integer", description: "Public IPv4 addresses free in the region now (a new server takes one)" },
   }),
   Image: obj({ slug: str, name: str, family: str, os: { type: "string", enum: ["linux", "windows"] }, version: str, min_disk_gb: int, min_memory_mb: int, default_user: str }),
   Plan: obj({
@@ -461,6 +501,9 @@ const computeSchemas = {
     monthly_inr: inrAmount("Monthly price after resizing, including backups if on"),
     plan_monthly_inr: inrAmount("Price after resizing without the backup surcharge, after the server's running discount"),
     list_monthly_inr: inrAmount("Price after resizing before any discount, without the backup surcharge"),
+    due_now_inr: inrAmount("Charged when resizing: the difference for the rest of the paid month (0.00 when going down)"),
+    renewal_inr: inrAmount("What the next renewal charges after the resize, backups and extra IPv4 addresses included"),
+    renews_at: dateTime,
     discount: {
       type: ["object", "null"],
       description: "The server's running discount, re-applied to the new price until it ends; null when it has none",
@@ -517,7 +560,9 @@ const computeSchemas = {
     }),
   ),
   SnapshotAcceptedResponse: wrapped(obj({ id: uuid, kind: { type: "string", enum: ["snapshot", "backup"] }, status: { const: "creating" } })),
-  BackupsResponse: wrapped(obj({ enabled: bool, price: obj({ currency: { const: "INR" }, monthly_inr: inrAmount("New monthly price of the server") }) })),
+  BackupsResponse: wrapped(obj({ enabled: bool, price: obj({ currency: { const: "INR" }, monthly_inr: inrAmount("New monthly price of the server"), charged_inr: inrAmount("Charged now") }) })),
+  IpsAddedResponse: wrapped(obj({ addresses: { type: "array", items: str }, charged_inr: inrAmount("Charged now"), paid_through: dateTime, server: ref("Server") })),
+  IpRemovedResponse: wrapped(obj({ id: uuid, address: str, status: { const: "removing" } })),
   StatusResponse: wrapped(obj({ id: uuid, status: { type: "string", enum: ["deleting", "restoring"] } })),
   SshKeyCreatedResponse: wrapped(obj({ id: uuid, name: str, fingerprint: str })),
   SshKeyDeletedResponse: wrapped(obj({ id: uuid, deleted: { const: true } })),
@@ -541,8 +586,16 @@ const computeSchemas = {
         currency: { const: "INR" },
         list_monthly_inr: inrAmount("Before any discount, Windows licence included"),
         windows_license_monthly_inr: inrAmount("The separate Windows licence charge (0.00 when Linux or included in the plan). Never discounted."),
-        monthly_inr: inrAmount("Billed a month after the discount (backups add 20% when turned on)"),
+        monthly_inr: inrAmount("The server a month after the discount, one IPv4 address included (backups add 20% when turned on)"),
+        extra_ip_unit_inr: inrAmount("One extra IPv4 address a month; null while they are not on sale"),
+        extra_ips_monthly_inr: inrAmount("The extra IPv4 addresses asked for, a month"),
+        total_monthly_inr: inrAmount("Server and extra IPv4 addresses, a month"),
+        due_now_inr: inrAmount("Charged with the order: the first month"),
+        renewal_inr: inrAmount("What the next month costs"),
+        renews_at: dateTime,
       }),
+      extra_ips: int,
+      wallet_shortfall_inr: inrAmount("What to add to the wallet before ordering (0.00 = covered)"),
       discount: {
         type: ["object", "null"],
         description: "The coupon, or else the best automatic offer, that would apply; null when none does",
@@ -617,6 +670,7 @@ const computeSchemas = {
       plan: { type: "string", description: "Plan slug from GET /compute/plans. Give plan or custom, not both." },
       custom: { ...ref("CustomSize"), description: "A custom size instead of a plan (GET /compute/custom-sizes). Shared CPU, Linux images only." },
       coupon: { type: "string", description: "A coupon code. Without one, the best automatic offer that fits applies (GET /compute/offers)." },
+      extra_ips: { type: "integer", minimum: 0, maximum: 9, default: 0, description: "Extra public IPv4 addresses, on top of the one included" },
       ssh_keys: { type: "array", items: { type: "string" }, description: "SSH key ids or SHA256 fingerprints from GET /compute/ssh-keys" },
     },
   },
@@ -758,7 +812,7 @@ export const OPENAPI_SPEC = {
     {
       name: "Cloud VPS",
       description:
-        "Servers, firewalls, snapshots, backups and SSH keys. Needs compute:read or compute:write. Requests act as the person who created the key. Servers belong to the organization, not the key's project, and are billed hourly to the organization wallet: a key's spend limit, model allowlist and project budget apply to AI requests only, so keys with a spend limit cannot order, resize or turn on backups.",
+        "Servers, firewalls, snapshots, backups and SSH keys. Needs compute:read or compute:write. Requests act as the person who created the key. Servers belong to the organization, not the key's project, and are paid monthly from the organization wallet: a key's spend limit, model allowlist and project budget apply to AI requests only, so keys with a spend limit cannot order, resize, add IP addresses or turn on backups.",
     },
   ],
   paths: {
