@@ -19,7 +19,7 @@ Cloud VPS servers are KVM virtual machines on hardware operated by INRENT. They 
 - **Authentication.** SSH keys from your workspace (recommended). A root password is always generated as well.
 - **Hostname.** Letters a–z, digits and hyphens.
 
-The whole first month (the server and any extra IP addresses) is taken from your wallet when you order. The summary shows what is due now, the next renewal and, if your wallet is short, how much to add. Even with a large discount, the wallet must hold at least one day of the list price.
+The whole first month (the server and any extra IP addresses) is taken from your wallet when you order. The summary shows what is due now and the next renewal. If your wallet is short, it shows how much is missing: where online payment is available, **Pay … and create** pays that amount and then creates the server with the choices you made. Even with a large discount, the wallet must hold at least one day of the list price.
 
 ### Windows Server
 
@@ -58,7 +58,7 @@ Every server comes with one public IPv4 address, its **primary** address. A serv
 - **Add.** Choose extra addresses when you order, or add them later on the server's page while it is running or shut down. The price for each is shown before you buy. The full first month is taken from your wallet at once, and no discount applies.
 - **Renewal.** Extra addresses renew together with the server, so there is one renewal date. The first renewal of an address you bought during a month charges only the days that are not paid yet.
 - **Setup.** On INRENT's Linux and Windows images the addresses are set up inside the server by themselves, without a restart. If the server is off, this happens after its next start. The primary address stays the one the server uses for outgoing connections.
-- **Remove.** You can remove an extra address while the server is running or shut down. There is no refund for the rest of its month, and the address can be given to another customer at once. The primary address cannot be removed.
+- **Remove.** You can remove an extra address while the server is running or shut down, or while it is off because a renewal was not paid (the renewal then costs less). There is no refund for the rest of its month, and the address can be given to another customer at once. The primary address cannot be removed.
 
 A reinstall keeps all addresses. Firewall rules apply to every address of the server.
 
