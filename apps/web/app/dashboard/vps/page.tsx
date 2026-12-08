@@ -28,7 +28,7 @@ export default async function VpsPage() {
       <LiveRefresh active={busy || settingUp} intervalMs={busy ? 3000 : 5000} />
       <PageHeader
         title="Cloud VPS"
-        description="Linux servers with root access and a public IPv4 address, paid by the hour from your wallet — never more than the monthly price."
+        description="Servers with root access and a public IPv4 address, paid monthly in advance from your wallet."
         actions={
           <>
             <Button asChild variant="secondary" size="sm">
@@ -50,7 +50,7 @@ export default async function VpsPage() {
       <div className="mb-6 grid gap-3 sm:grid-cols-3">
         <StatCard label="Servers" value={servers.length} hint={`${servers.filter((s) => s.status === "RUNNING").length} running`} icon={Server} />
         <StatCard label="Spent this month" value={formatMoney(spend.monthToDateNano)} hint="From your wallet, alongside AI usage" tone="accent" />
-        <StatCard label="Monthly run-rate" value={formatCents(spend.monthlyRunRateCents)} hint="If every server keeps running all month" />
+        <StatCard label="Monthly total" value={formatCents(spend.monthlyRunRateCents)} hint="What your servers cost each month" />
       </div>
 
       {servers.length === 0 ? (
@@ -103,13 +103,16 @@ export default async function VpsPage() {
                     </div>
                     {showsProvision(s) ? <ProvisionProgressCompact provision={s.provision} installer={s.blank} /> : null}
                   </TD>
-                  <TD className="font-mono text-[13px]">{s.ipv4 ?? "—"}</TD>
+                  <TD className="font-mono text-[13px]">
+                    {s.ipv4 ?? "—"}
+                    {s.ips.length > 1 ? <span className="whitespace-nowrap text-[12px] text-fg-subtle"> +{s.ips.length - 1} more</span> : null}
+                  </TD>
                   <TD className="hidden text-fg-muted md:table-cell">{s.region.name}</TD>
                   <TD className="hidden text-fg-muted lg:table-cell">
                     {s.vcpu} vCPU · {formatRam(s.ramMb)} · {s.diskGb} GB
                   </TD>
-                  <TD className="text-right tabular-nums" title={s.backupsEnabled ? "Includes the backup surcharge" : undefined}>
-                    {formatCents(s.effectiveMonthlyCents)}
+                  <TD className="text-right tabular-nums" title={s.backupsEnabled || s.extraIpsMonthlyCents ? `Includes ${[s.backupsEnabled ? "backups" : "", s.extraIpsMonthlyCents ? "extra IP addresses" : ""].filter(Boolean).join(" and ")}` : undefined}>
+                    {formatCents(s.totalMonthlyCents)}
                   </TD>
                 </TR>
               ))}

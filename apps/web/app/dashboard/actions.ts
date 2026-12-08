@@ -232,10 +232,10 @@ export async function archiveProjectAction(projectId: string): Promise<ActionRes
 // ── Billing ──────────────────────────────────────────────────────────────────
 
 /** `expectedTotalPaise`: the total (credits + any GST) the checkout screen showed. */
-export async function startCheckoutAction(amountInr: number, provider: PaymentProviderType = "RAZORPAY", expectedTotalPaise?: number): Promise<ActionResult<CheckoutResult>> {
+export async function startCheckoutAction(amountInr: number, provider: PaymentProviderType = "RAZORPAY", expectedTotalPaise?: number, returnTo?: string): Promise<ActionResult<CheckoutResult>> {
   const ws = await getWorkspace();
   return run(async () => {
-    const r = await startCreditPurchase(ws.user.id, ws.org.id, { amountPaise: Math.round(amountInr * 100), provider, expectedTotalPaise });
+    const r = await startCreditPurchase(ws.user.id, ws.org.id, { amountPaise: Math.round(amountInr * 100), provider, expectedTotalPaise, returnTo });
     return r.checkout;
   });
 }

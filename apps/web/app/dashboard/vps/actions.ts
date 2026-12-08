@@ -6,6 +6,7 @@ import { hashIp } from "@inrent/core/server";
 import { requireOrgPermission, ServiceError } from "@inrent/services";
 import {
   addCustomerIso,
+  addExtraIps,
   addSshKey,
   backupNow,
   bootFromIso,
@@ -30,9 +31,12 @@ import {
   issueConsoleTicket,
   loadInstance,
   powerAction,
+  previewBackups,
+  previewExtraIps,
   previewVpsOrderPrice,
   previewVpsResizePrice,
   reinstallInstance,
+  removeExtraIp,
   serializeInstance,
   type ConsoleMode,
   type CreateInstanceInput,
@@ -87,7 +91,7 @@ export async function createServerAction(input: CreateInstanceInput) {
 }
 
 /**
- * The order page's live price (list price, coupon or automatic offer, final price, deposit).
+ * The order page's live price (list price, coupon or automatic offer, final price, extra IPs, what is due now).
  * Read-only and called on every change, so nothing is revalidated. The price is worked out on the
  * server; createInstance works it out again and never takes a price from the page.
  */
@@ -183,6 +187,25 @@ export async function deleteSnapshotAction(id: string, snapshotId: string) {
 
 export async function setBackupsAction(id: string, enabled: boolean) {
   return run(({ userId, orgId, meta }) => setBackups(userId, orgId, id, enabled, meta), server(id));
+}
+
+/** What turning backups on costs now (the rest of the paid month) and then every month. */
+export async function previewBackupsAction(id: string) {
+  return run(({ orgId }) => previewBackups(orgId, id), []);
+}
+
+/** What `count` more IPv4 addresses cost, and whether the wallet covers them. */
+export async function previewIpsAction(id: string, count: number) {
+  return run(({ orgId }) => previewExtraIps(orgId, id, count), []);
+}
+
+/** `requestId`: one per purchase, so a repeated call never buys twice. */
+export async function addIpsAction(id: string, input: { count: number; requestId: string }) {
+  return run(({ userId, orgId, meta }) => addExtraIps(userId, orgId, id, input, meta), server(id));
+}
+
+export async function removeIpAction(id: string, ipId: string) {
+  return run(({ userId, orgId, meta }) => removeExtraIp(userId, orgId, id, ipId, meta), server(id));
 }
 
 export async function backupNowAction(id: string) {

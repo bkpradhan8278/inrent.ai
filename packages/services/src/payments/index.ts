@@ -75,7 +75,7 @@ export class CheckoutTotalChangedError extends ValidationError {
  * `expectedTotalPaise` is the total the checkout screen showed (credits + any GST): when it no
  * longer matches what would be charged, nothing is charged and CheckoutTotalChangedError is thrown.
  */
-export async function startCreditPurchase(userId: string, organizationId: string, input: { amountPaise: number; provider?: PaymentProviderType; expectedTotalPaise?: number }) {
+export async function startCreditPurchase(userId: string, organizationId: string, input: { amountPaise: number; provider?: PaymentProviderType; expectedTotalPaise?: number; returnTo?: string }) {
   await requireOrgPermission(userId, organizationId, "billing:manage");
   if (!Number.isInteger(input.amountPaise) || input.amountPaise < MIN_PURCHASE_PAISE || input.amountPaise > MAX_PURCHASE_PAISE) {
     throw new ValidationError("Choose an amount between ₹100 and ₹5,00,000.");
@@ -103,6 +103,8 @@ export async function startCreditPurchase(userId: string, organizationId: string
       ...(metadata ? { metadata: metadata as unknown as Prisma.InputJsonValue } : {}),
     },
   });
+  // A Cloud VPS page can take the customer back to what they were ordering; nothing else is accepted.
+  const returnTo = input.returnTo && /^\/dashboard\/vps\/[A-Za-z0-9-]+$/.test(input.returnTo) ? input.returnTo : "/dashboard/billing";
   const appUrl = getServerEnv().APP_URL;
   const checkout = await provider.createCheckout({
     paymentId: payment.id,
@@ -115,8 +117,8 @@ export async function startCreditPurchase(userId: string, organizationId: string
     customerEmail: org.billingEmail ?? user.email,
     customerRef: org.billingProvider === providerName ? org.billingCustomerRef : null,
     saveForAutoRecharge: provider.supportsAutoRecharge && org.autoRechargeEnabled,
-    successUrl: `${appUrl}/dashboard/billing?payment=success`,
-    cancelUrl: `${appUrl}/dashboard/billing?payment=cancelled`,
+    successUrl: `${appUrl}${returnTo}?payment=success`,
+    cancelUrl: `${appUrl}${returnTo}?payment=cancelled`,
   });
   await prisma.payment.update({ where: { id: payment.id }, data: { providerPaymentId: checkout.providerPaymentId } });
   if (checkout.kind === "redirect" && checkout.customerRef && checkout.customerRef !== org.billingCustomerRef) {

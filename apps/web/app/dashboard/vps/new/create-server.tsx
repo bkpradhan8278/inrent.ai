@@ -3,8 +3,10 @@
 import { AlertTriangle, Check, Cpu, Disc3, FlaskConical, Gift, Globe2, HardDrive, KeyRound, Loader2, Lock, MapPin, MemoryStick, Monitor, Plus, Server, SlidersHorizontal, Tag, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
-import { customDiskAtLeast, customImageProblem, normalizeCouponCode, planImageProblem, type VpsCustomSpec } from "@inrent/core";
-import type { OrderCatalog, PublicVpsOffer, VpsOrderPricePreview } from "@inrent/services/vps";
+import { customDiskAtLeast, customImageProblem, deletionDelayText, formatLifecycleDate, normalizeCouponCode, planImageProblem, type VpsCustomSpec } from "@inrent/core";
+import type { CreateInstanceInput, OrderCatalog, PublicVpsOffer, VpsOrderPriceInput, VpsOrderPricePreview } from "@inrent/services/vps";
+import type { PaymentOptions } from "@/components/billing/checkout";
+import { PayShortfall, useTopUp, type FundsCheck } from "@/components/billing/pay-shortfall";
 import { SecretReveal, useAction } from "@/components/dashboard/client-kit";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,7 +15,9 @@ import { FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import Link from "@/components/ui/link";
 import { discountTerms, discountUntil, offerConditions } from "@/components/vps/discount";
 import { formatCents, formatRam, formatTransfer, osIcon } from "@/components/vps/format";
+import { IpStepper } from "@/components/vps/ip-stepper";
 import { hrefFor } from "@/lib/hosts";
+import { savePendingPurchase, takePendingPurchase } from "@/lib/pending-purchase";
 import { cn } from "@/lib/utils";
 import { createServerAction, previewServerPriceAction } from "../actions";
 
@@ -102,6 +106,15 @@ export interface IsoInstall {
   isos: Array<{ id: string; name: string; own: boolean; size: string; regions: string[] }>;
 }
 
+/** An order as it was when the customer went to pay for it. */
+interface PendingOrder {
+  orgId: string;
+  order: CreateInstanceInput;
+  price: VpsOrderPriceInput;
+  /** What the page said is charged now: never order for more without asking again. */
+  agreedCents: number;
+}
+
 type Network = { address: string; prefixLen: number; gateway: string | null; nameservers: string[] } | null;
 
 export function CreateServer({
@@ -110,6 +123,10 @@ export function CreateServer({
   balanceNano,
   isoInstall,
   offers,
+  orgId,
+  payment,
+  returned,
+  deleteDays,
 }: {
   catalog: OrderCatalog;
   sshKeys: Array<{ id: string; name: string; fingerprint: string }>;
@@ -117,9 +134,16 @@ export function CreateServer({
   isoInstall: IsoInstall;
   /** Automatic offers open now (no codes): shown as a banner and applied by the price preview. */
   offers: PublicVpsOffer[];
+  orgId: string;
+  payment: PaymentOptions;
+  /** Back from a redirect checkout: "success" or "cancelled". */
+  returned: string | null;
+  /** Days until a server suspended for billing is deleted (0 = never). */
+  deleteDays: number;
 }) {
   const router = useRouter();
   const { pending, run } = useAction();
+  const topUp = useTopUp(payment);
   // A region can be ordered in when some plan, or the smallest custom size, fits there now.
   const regionOpen = (r: OrderCatalog["regions"][number]) => r.availablePlans.length > 0 || r.customAvailable;
   const sellable = catalog.regions.filter(regionOpen);
@@ -158,6 +182,11 @@ export function CreateServer({
   const [couponOpen, setCouponOpen] = React.useState(false);
   const [couponText, setCouponText] = React.useState("");
   const [coupon, setCoupon] = React.useState("");
+  const [extraWanted, setExtraIps] = React.useState(0);
+  // Extra addresses: up to 9, and one free address must be left for the server itself.
+  const ipPrice = catalog.ipv4.monthlyCents;
+  const maxExtra = ipPrice === null ? 0 : Math.max(0, Math.min(catalog.ipv4.maxPerServer - 1, (regionInfo?.freeIps ?? 0) - 1));
+  const extraIps = Math.min(extraWanted, maxExtra);
   const [keys, setKeys] = React.useState<string[]>(sshKeys.length ? [sshKeys[0]!.id] : []);
   const [name, setName] = React.useState(() => `server-${Math.random().toString(36).slice(2, 6)}`);
   const [created, setCreated] = React.useState<{ id: string; name: string; rootPassword: string | null; network: Network; discount: string | null } | null>(null);
@@ -193,7 +222,6 @@ export function CreateServer({
   const selectedImage = imageInfo;
   const windows = !fromIso && selectedImage?.os === "windows";
   const loginUser = selectedImage?.defaultUser ?? "root";
-  const licenseCents = windows && !customOn ? (selectedPlan?.windowsLicenseMonthlyCents ?? 0) : 0;
   // Custom sizes: on sale, shared CPU only, from the image's smallest size (a blank server has no minimums).
   const customShown = customSale.enabled && category === "SHARED";
   const customMin = imageInfo
@@ -205,25 +233,27 @@ export function CreateServer({
   // The live price, worked out on the server (createInstance works it out again): list price, the
   // coupon or best automatic offer, the final price and what is due now.
   const previewInput = customOn ? { custom: spec } : plan ? { plan } : null;
-  const previewKey = previewInput ? JSON.stringify({ ...previewInput, image: fromIso ? null : image || null, coupon: coupon || null, region }) : "";
+  const previewKey = previewInput ? JSON.stringify({ ...previewInput, image: fromIso ? null : image || null, coupon: coupon || null, region, extraIps }) : "";
+  // Asks for the price again (the wallet changed).
+  const [priceTick, setPriceTick] = React.useState(0);
   const [preview, setPreview] = React.useState<{ key: string; data?: VpsOrderPricePreview; error?: string } | null>(null);
   React.useEffect(() => {
     if (!previewKey) return;
     let live = true;
     const t = setTimeout(async () => {
-      const r = await previewServerPriceAction(JSON.parse(previewKey) as Parameters<typeof previewServerPriceAction>[0]);
+      const r = await previewServerPriceAction(JSON.parse(previewKey) as VpsOrderPriceInput);
       if (live) setPreview(r.ok ? { key: previewKey, data: r.data } : { key: previewKey, error: r.error });
     }, 250);
     return () => {
       live = false;
       clearTimeout(t);
     };
-  }, [previewKey]);
+  }, [previewKey, priceTick]);
   const current = previewKey && preview?.key === previewKey ? preview : null;
   const quote = current?.data ?? null;
   const priceLoading = Boolean(previewKey) && !current;
 
-  const balance = BigInt(balanceNano);
+  const balance = BigInt(quote?.walletNano ?? balanceNano);
   const enough = (quote?.shortfallCents ?? 0) === 0;
   const nameOk = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
   const sizeOk = customOn
@@ -232,9 +262,8 @@ export function CreateServer({
   // A typed code must have been checked and be usable (the order would be refused otherwise).
   const couponOk = !coupon || Boolean(quote && !quote.couponError);
   const ready = Boolean(
-    regionInfo && (fromIso ? isoInstall.allowed && isoInfo : selectedImage) && sizeOk && couponOk && !current?.error && nameOk && enough,
+    regionInfo && (fromIso ? isoInstall.allowed && isoInfo : selectedImage) && sizeOk && couponOk && !current?.error && nameOk && quote,
   );
-  const monthlyCents = quote ? quote.monthlyCents : !customOn && selectedPlan && selectedPlan.priceMonthlyCents !== null ? selectedPlan.priceMonthlyCents + licenseCents : null;
   const planNames = new Map(catalog.plans.map((p) => [p.slug, p.name]));
 
   function applyCoupon() {
@@ -242,34 +271,83 @@ export function CreateServer({
     if (code) setCoupon(code);
   }
 
-  async function submit() {
-    if (!ready) return;
-    // SSH keys do not apply to Windows (Administrator logs in with the password, over RDP), nor to
-    // a server installed from an ISO (the login is set up in the installer).
-    const r = await run(
-      () =>
-        createServerAction({
-          name,
-          region,
-          image,
-          ...(customOn ? { custom: spec } : { plan }),
-          ...(coupon ? { coupon } : {}),
-          sshKeyIds: windows || fromIso ? [] : keys,
-          ...(fromIso ? { iso } : {}),
-        }),
-      { refresh: false },
-    );
+  async function place(order: CreateInstanceInput) {
+    const r = await run(() => createServerAction(order), { refresh: false });
+    // The wallet or the free addresses may have changed: price it again.
+    if (!r) {
+      setPreview(null);
+      return setPriceTick((n) => n + 1);
+    }
     // What the order was actually written with: the discount is chosen again under the coupon locks,
     // so it can differ from the last preview (an offer used up or ended meanwhile).
-    if (r)
-      setCreated({
-        id: r.id,
-        name: r.name,
-        rootPassword: r.rootPassword,
-        network: r.network,
-        discount: r.discount ? `${r.discount.name}: ${formatCents(r.priceMonthlyCents)}/mo ${discountUntil(r.discount.endsAt)}` : null,
-      });
+    setCreated({
+      id: r.id,
+      name: r.name,
+      rootPassword: r.rootPassword,
+      network: r.network,
+      discount: r.discount ? `${r.discount.name}: ${formatCents(r.priceMonthlyCents)}/mo ${discountUntil(r.discount.endsAt)}` : null,
+    });
   }
+
+  /** After a payment: is the credit there, and does the order still cost what the customer agreed to? */
+  const continueWith = (p: PendingOrder) => ({
+    check: async (): Promise<FundsCheck> => {
+      const r = await previewServerPriceAction(p.price);
+      if (!r.ok) return null;
+      if (r.data.couponError || r.data.dueNowCents > p.agreedCents)
+        return { stop: "The price changed while you were paying. Your payment stays in your wallet. Check the new price and create the server." };
+      return { shortfallCents: r.data.shortfallCents };
+    },
+    onFunded: () => place(p.order),
+  });
+
+  function submit() {
+    if (!ready || !quote || topUp.busy) return;
+    // SSH keys do not apply to Windows (Administrator logs in with the password, over RDP), nor to
+    // a server installed from an ISO (the login is set up in the installer).
+    const order: CreateInstanceInput = {
+      name,
+      region,
+      image,
+      ...(customOn ? { custom: spec } : { plan }),
+      ...(coupon ? { coupon } : {}),
+      sshKeyIds: windows || fromIso ? [] : keys,
+      ...(fromIso ? { iso } : {}),
+      extraIps,
+    };
+    if (enough) return void place(order);
+    const p: PendingOrder = { orgId, order, price: JSON.parse(previewKey) as VpsOrderPriceInput, agreedCents: quote.dueNowCents };
+    void topUp.pay(quote.shortfallCents, continueWith(p), { returnTo: "/dashboard/vps/new", beforeRedirect: () => savePendingPurchase("server", p) });
+  }
+
+  // Back from a redirect checkout: put the choices back and, if it was paid, carry on with the order.
+  React.useEffect(() => {
+    if (!returned) return;
+    const t = setTimeout(() => {
+      window.history.replaceState(null, "", window.location.pathname);
+      const p = takePendingPurchase<PendingOrder>("server");
+      if (!p || p.orgId !== orgId) return;
+      const o = p.order;
+      setRegion(o.region);
+      setImage(o.image);
+      setFromIso(Boolean(o.iso));
+      if (o.iso) setIso(o.iso);
+      setCustomOn(Boolean(o.custom));
+      if (o.custom) setSpec(o.custom);
+      if (o.plan) {
+        setPlan(o.plan);
+        setCategory(catalog.plans.find((x) => x.slug === o.plan)?.category ?? "SHARED");
+      }
+      setCoupon(o.coupon ?? "");
+      setKeys(o.sshKeyIds ?? []);
+      setExtraIps(o.extraIps ?? 0);
+      setName(o.name);
+      if (returned === "success") void topUp.waitForCredit(continueWith(p));
+    }, 0);
+    return () => clearTimeout(t);
+    // Once, when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (!catalog.regions.length || !sellable.length) {
     return (
@@ -288,7 +366,8 @@ export function CreateServer({
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-      <div className="grid gap-4">
+      {/* The choices stay as they were paid for while a payment is on its way. */}
+      <div className={cn("grid content-start gap-4", topUp.busy && "opacity-60")} inert={topUp.busy || pending}>
         {offers.length ? (
           <section aria-label="Offers" className="flex items-start gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-[13px]" data-testid="vps-offers">
             <Gift className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
@@ -406,7 +485,7 @@ export function CreateServer({
           ) : null}
         </Step>
 
-        <Step n={3} title="Size" description="Charged by the hour while the server exists (running or off), never more than the monthly price.">
+        <Step n={3} title="Size" description="Paid monthly in advance from your wallet. One public IPv4 address is included in every price.">
           {categories.length > 1 ? (
           <div role="tablist" aria-label="CPU type" className="mb-3 inline-flex h-9 items-center rounded-md border border-border bg-surface p-0.5">
             {categories.map((c) => (
@@ -449,7 +528,7 @@ export function CreateServer({
                     <span className="font-display text-[1.4rem] font-semibold tabular-nums text-fg">{formatCents(p.priceMonthlyCents)}</span>
                     <span className="text-[12px] text-fg-subtle">/mo</span>
                   </div>
-                  <div className="text-[11.5px] text-fg-subtle">{p.priceMonthlyCents === null ? "Not on sale yet" : "Paid monthly"}</div>
+                  <div className="text-[11.5px] text-fg-subtle">{p.priceMonthlyCents === null ? "Not on sale yet" : "1 public IPv4 included"}</div>
                   <ul className="mt-3 grid gap-1 text-[12.5px] text-fg-muted">
                     <li className="flex items-center gap-1.5">
                       <Cpu className="size-3.5 text-fg-subtle" /> {p.vcpu} {p.category === "DEDICATED" ? "dedicated" : "shared"} vCPU
@@ -534,8 +613,35 @@ export function CreateServer({
           ) : null}
         </Step>
 
+        <Step n={4} title="Public IPv4 addresses" description="Every server comes with one. Add more to host several sites or services on their own address.">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-3" data-testid="extra-ips">
+            <span className="inline-flex items-center gap-1.5 text-[13.5px] text-fg">
+              <Check className="size-4 text-accent" aria-hidden /> 1 included
+            </span>
+            {ipPrice === null ? (
+              <span className="text-[13px] text-fg-muted">Extra addresses are not on sale right now.</span>
+            ) : (
+              <span className="inline-flex flex-wrap items-center gap-3">
+                <span className="text-[13.5px] text-fg">Extra</span>
+                <IpStepper label="Extra IPv4 addresses" value={extraIps} max={maxExtra} onChange={setExtraIps} />
+                <span className="text-[13px] text-fg-muted">+{formatCents(ipPrice)}/month each</span>
+              </span>
+            )}
+          </div>
+          {ipPrice !== null ? (
+            <p className="mt-3 text-[12.5px] text-fg-subtle">
+              {maxExtra === 0
+                ? "No extra addresses are free in this region right now."
+                : maxExtra < catalog.ipv4.maxPerServer - 1
+                  ? `Up to ${maxExtra} extra ${maxExtra === 1 ? "address is" : "addresses are"} free in this region right now.`
+                  : `Up to ${maxExtra} extra addresses per server.`}{" "}
+              You can add or remove addresses later. Coupons and offers do not apply to extra addresses.
+            </p>
+          ) : null}
+        </Step>
+
         <Step
-          n={4}
+          n={5}
           title="Authentication"
           description={
             fromIso
@@ -576,7 +682,7 @@ export function CreateServer({
           )}
         </Step>
 
-        <Step n={5} title="Hostname" description="Lowercase letters, digits and hyphens. Also used as the server's name in the console.">
+        <Step n={6} title="Hostname" description="Lowercase letters, digits and hyphens. Also used as the server's name in the console.">
           <div className="max-w-sm">
             <Label htmlFor="hostname">Hostname</Label>
             <Input id="hostname" value={name} onChange={(e) => setName(e.target.value.toLowerCase())} className="mt-1.5 font-mono" maxLength={63} autoComplete="off" spellCheck={false} />
@@ -595,7 +701,7 @@ export function CreateServer({
               ["Region", regionInfo?.name ?? "—"],
               fromIso ? ["Install from", isoInfo?.name ?? "—"] : ["Image", selectedImage?.name ?? "—"],
               ["Size", customOn ? `Custom · ${spec.vcpu} vCPU · ${spec.ramGb} GB · ${spec.diskGb} GB` : selectedPlan ? `${selectedPlan.vcpu} vCPU · ${formatRam(selectedPlan.ramMb)} · ${selectedPlan.diskGb} GB` : "—"],
-              ["Network", "1 public IPv4"],
+              ["Public IPv4", extraIps ? `1 included + ${extraIps} extra` : "1 included"],
               fromIso
                 ? ["Login", "Set in the installer"]
                 : windows
@@ -609,7 +715,7 @@ export function CreateServer({
             ))}
           </dl>
           <div className="border-t border-border px-5 py-4">
-            <div className="mb-3">
+            <div className="mb-3" inert={topUp.busy || pending}>
               {coupon ? (
                 <div className="grid gap-1.5">
                   <div className="flex items-center justify-between gap-2">
@@ -667,29 +773,46 @@ export function CreateServer({
                 </button>
               )}
             </div>
-            {quote?.discount ? (
-              <dl className="mb-2 grid gap-1.5 text-[13px]" data-testid="price-breakdown">
+            {quote ? (
+              <dl className="mb-3 grid gap-1.5 text-[13px]" data-testid="price-breakdown">
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-fg-subtle">List price</dt>
-                  <dd className="tabular-nums text-fg-subtle line-through">{formatCents(quote.listMonthlyCents)}/mo</dd>
+                  <dt className="text-fg-subtle">Server with 1 IPv4</dt>
+                  <dd className="tabular-nums text-fg">{formatCents(quote.listMonthlyCents)}</dd>
                 </div>
-                <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-fg-subtle">{quote.discount.source === "code" ? `Coupon ${quote.discount.code ?? ""}` : quote.discount.name}</dt>
-                  <dd className="tabular-nums text-accent">−{formatCents(quote.discount.savingMonthlyCents)}/mo</dd>
-                </div>
+                {quote.discount ? (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="min-w-0 break-words text-fg-subtle">{quote.discount.source === "code" ? `Coupon ${quote.discount.code ?? ""}` : quote.discount.name}</dt>
+                    <dd className="shrink-0 tabular-nums text-accent">−{formatCents(quote.discount.savingMonthlyCents)}</dd>
+                  </div>
+                ) : null}
+                {quote.extraIps ? (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-fg-subtle">
+                      {quote.extraIps} extra IPv4 × {formatCents(quote.extraIpUnitCents)}
+                    </dt>
+                    <dd className="tabular-nums text-fg">{formatCents(quote.extraIpsCents)}</dd>
+                  </div>
+                ) : null}
               </dl>
             ) : null}
-            <div className="flex items-baseline justify-between">
-              <span className="text-[13px] text-fg-subtle">Monthly</span>
+            <div className="flex items-baseline justify-between border-t border-border pt-3">
+              <span className="text-[13px] font-medium text-fg">Due now</span>
               <span className="flex items-baseline gap-1.5">
                 {priceLoading ? <Loader2 className="size-3.5 animate-spin self-center text-fg-subtle" aria-label="Updating price" /> : null}
-                <span className="font-display text-[1.6rem] font-semibold tabular-nums text-fg">{formatCents(monthlyCents)}</span>
+                <span className="font-display text-[1.6rem] font-semibold tabular-nums text-fg" data-testid="due-now">
+                  {formatCents(quote?.dueNowCents)}
+                </span>
               </span>
             </div>
+            {quote ? (
+              <p className="mt-1 text-[12.5px] text-fg-muted" data-testid="renewal">
+                Then {formatCents(quote.renewalMonthlyCents)} every month, next on {formatLifecycleDate(quote.renewsAt)}.
+              </p>
+            ) : null}
             {quote?.discount ? (
               <p className="mt-2 text-[12px] text-fg-muted" data-testid="discount-note">
                 {discountTerms(quote.discount)}
-                {quote.discount.endsAt ? `, ${discountUntil(quote.discount.endsAt)}. Then ${formatCents(quote.listMonthlyCents)}/mo` : ""}.
+                {quote.discount.endsAt ? `, ${discountUntil(quote.discount.endsAt)}. Then ${formatCents(quote.listMonthlyCents + quote.extraIpsCents)}/mo` : ""}.
                 {quote.discount.source === "offer" ? " Applied automatically; a coupon code replaces it." : ""}
               </p>
             ) : null}
@@ -700,17 +823,25 @@ export function CreateServer({
                   : "Windows licence included in the price."}
               </p>
             ) : null}
-            <div className={cn("mt-4 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-[12.5px]", enough ? "border-border bg-surface-2 text-fg-muted" : "border-amber/30 bg-amber-soft text-amber")}>
-              {enough ? <Wallet className="mt-0.5 size-3.5 shrink-0" /> : <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />}
+            <div className="mt-4 flex items-start gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-[12.5px] text-fg-muted">
+              <Wallet className="mt-0.5 size-3.5 shrink-0" />
               <span>
-                Wallet balance <strong className="font-semibold">{rupees(balance)}</strong>.{" "}
-                {enough ? "Paid from the same wallet as your AI usage." : <>Add {formatCents(quote?.shortfallCents ?? 0)} to your wallet to create this server. <Link href="/dashboard/billing" className="underline underline-offset-2">Add credits</Link></>}
+                Wallet balance <strong className="font-semibold">{rupees(balance)}</strong>. Paid from the same wallet as your AI usage.
               </span>
             </div>
-            <Button className="mt-4 w-full" size="lg" disabled={!ready || pending} onClick={submit}>
-              <Server /> {pending ? "Creating…" : "Create server"}
-            </Button>
-            <p className="mt-2 text-center text-[11.5px] text-fg-subtle">Delete any time. You pay only for the hours it existed.</p>
+            <div className="mt-4">
+              {(enough && topUp.status === "idle") || pending ? (
+                <Button className="w-full" size="lg" disabled={!ready || pending} onClick={submit}>
+                  <Server /> {pending ? "Creating…" : "Create server"}
+                </Button>
+              ) : (
+                <PayShortfall topUp={topUp} payment={payment} shortfallCents={quote?.shortfallCents ?? 0} verb="create" size="lg" disabled={!ready} onPay={submit} />
+              )}
+            </div>
+            <p className="mt-3 text-[11.5px] text-fg-subtle">
+              Paid monthly in advance. If your wallet does not cover the next month, the server is powered off when the paid month ends
+              {deleteDays ? ` and deleted with all its data ${deletionDelayText(deleteDays)} later` : ""}. Delete it any time: there is no refund for a part month.
+            </p>
           </div>
         </div>
       </aside>

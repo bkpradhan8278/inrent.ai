@@ -19,12 +19,13 @@ import {
   serializeInstance,
 } from "@inrent/services/vps";
 import { prisma } from "@inrent/db";
+import { paymentOptions } from "@/lib/payment-options";
 import { requireOrgPermission } from "@/lib/session";
 import { ServerDetail } from "./server-detail";
 
 export const metadata: Metadata = { title: "Server" };
 
-export default async function ServerPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ServerPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ payment?: string | string[] }> }) {
   const { id } = await params;
   const ws = await requireOrgPermission("compute:read");
   const row = await loadInstance(id, { organizationId: ws.org.id }).catch((e: unknown) => {
@@ -34,7 +35,7 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
   // A staff test server may also be reinstalled with staff-only images (Windows evaluation) and
   // boot any library ISO. Only to staff: other members of the organization get the customer rules.
   const staff = row.staffTest && (await isPlatformAdminWith(ws.user.id, "compute:write"));
-  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes, deleteDays, isos, maxSnapshots, customSizes] = await Promise.all([
+  const [metrics, activity, keys, catalog, spent, firewall, copies, sizes, deleteDays, isos, maxSnapshots, customSizes, payment, sp] = await Promise.all([
     instanceMetrics(id, "1h"),
     instanceActivity(ws.org.id, id),
     listSshKeys(ws.org.id),
@@ -55,6 +56,8 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
     isoOptions(ws.org.id, { staff, nodeId: row.nodeId }),
     getVpsMaxSnapshots(),
     customResizeOptions(ws.org.id, id),
+    paymentOptions(ws),
+    searchParams,
   ]);
   const server = serializeInstance(row);
   return (
@@ -83,6 +86,8 @@ export default async function ServerPage({ params }: { params: Promise<{ id: str
       maxSnapshots={maxSnapshots}
       suspendedDeleteDays={deleteDays}
       isoOptions={isos}
+      payment={payment}
+      returned={typeof sp.payment === "string" ? sp.payment : null}
     />
   );
 }

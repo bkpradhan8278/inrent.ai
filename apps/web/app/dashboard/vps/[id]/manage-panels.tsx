@@ -22,7 +22,9 @@ import {
 import Link from "next/link";
 import * as React from "react";
 import { formatLifecycleDate } from "@inrent/core";
-import type { CustomResizeOption } from "@inrent/services/vps";
+import type { CustomResizeOption, ResizeTarget } from "@inrent/services/vps";
+import type { PaymentOptions } from "@/components/billing/checkout";
+import { PayShortfall, useTopUp } from "@/components/billing/pay-shortfall";
 import { ConfirmDialog, useAction } from "@/components/dashboard/client-kit";
 import { EmptyState, Section } from "@/components/dashboard/ui";
 import { Badge } from "@/components/ui/badge";
@@ -37,6 +39,7 @@ import {
   backupNowAction,
   createSnapshotAction,
   deleteSnapshotAction,
+  previewBackupsAction,
   renameServerAction,
   resizePreviewAction,
   resizeServerAction,
@@ -44,6 +47,10 @@ import {
   setBackupsAction,
   setFirewallAction,
 } from "../actions";
+
+type BackupsPreview = Extract<Awaited<ReturnType<typeof previewBackupsAction>>, { ok: true }>["data"];
+
+const PRICE_CHANGED = "The price changed while you were paying. Your payment stays in your wallet.";
 
 // ── Firewall ─────────────────────────────────────────────────────────────────
 
@@ -340,6 +347,7 @@ export function BackupsPanel({
   backupsEnabled,
   purgeAt,
   priceMonthlyCents,
+  payment,
   surchargePct,
   maxSnapshots,
   canWrite,
@@ -352,6 +360,7 @@ export function BackupsPanel({
   /** Backups are off: when the automatic backups still kept are deleted (ISO), or null. */
   purgeAt: string | null;
   priceMonthlyCents: number;
+  payment: PaymentOptions;
   surchargePct: number;
   /** Snapshots one server may keep (a platform setting; 0 = snapshots are off). */
   maxSnapshots: number;
@@ -365,6 +374,13 @@ export function BackupsPanel({
     null,
   );
   const [confirmOff, setConfirmOff] = React.useState(false);
+  // Turning backups on: what it costs now, shown before anything is charged.
+  const topUp = useTopUp(payment);
+  const [turnOn, setTurnOn] = React.useState<BackupsPreview | null>(null);
+  const priceBackups = async () => {
+    const p = await run(() => previewBackupsAction(id), { refresh: false });
+    setTurnOn(p && !p.enabled ? p : null);
+  };
   const snapshots = copies.filter((c) => c.kind === "SNAPSHOT");
   /** Snapshots that count towards the cap (failed ones do not, as on the server). */
   const kept = snapshots.filter((c) => c.status !== "ERROR").length;
@@ -374,10 +390,26 @@ export function BackupsPanel({
     (c) => c.automatic && (c.status === "READY" || c.status === "ERROR"),
   );
   const several = expiring.length === 1 ? "automatic backup" : `${expiring.length} automatic backups`;
-  const toggleBackups = (v: boolean) =>
-    run(() => setBackupsAction(id, v), {
+  const toggleBackups = async (v: boolean) => {
+    const r = await run(() => setBackupsAction(id, v), {
       success: v ? "Daily backups on" : "Daily backups off",
     });
+    setTurnOn(null);
+    return r;
+  };
+  const payForBackups = (p: BackupsPreview) =>
+    void topUp.pay(
+      p.shortfallCents,
+      {
+        check: async () => {
+          const r = await previewBackupsAction(id);
+          if (!r.ok) return null;
+          return r.data.dueNowCents > p.dueNowCents ? { stop: PRICE_CHANGED } : { shortfallCents: r.data.shortfallCents };
+        },
+        onFunded: async () => void (await toggleBackups(true)),
+      },
+      { returnTo: `/dashboard/vps/${id}` },
+    );
   const surcharge = Math.round((priceMonthlyCents * surchargePct) / 100);
 
   const list = (items: Copy[], empty: string) =>
@@ -449,10 +481,11 @@ export function BackupsPanel({
             <label className="flex items-center gap-2 text-[13px] text-fg-muted">
               <Switch
                 checked={backupsEnabled}
-                disabled={pending}
+                disabled={pending || topUp.busy}
                 onCheckedChange={(v) => {
                   // Turning backups off starts the clock on the automatic backups kept now.
-                  if (!v && expiring.length) setConfirmOff(true);
+                  if (v) void priceBackups();
+                  else if (expiring.length) setConfirmOff(true);
                   else void toggleBackups(v);
                 }}
                 aria-label="Daily backups"
@@ -462,6 +495,44 @@ export function BackupsPanel({
           ) : null
         }
       >
+        {turnOn && !backupsEnabled ? (
+          <div className="mb-4 grid gap-3 rounded-lg border border-border bg-surface-2 p-4 text-[13px]" data-testid="backups-on">
+            <p className="text-fg-muted">
+              Due now:{" "}
+              <strong className="font-semibold text-fg">{formatCents(turnOn.dueNowCents)}</strong> for
+              backups until {formatLifecycleDate(turnOn.paidThrough)}. Then {formatCents(surcharge)} more
+              with every monthly renewal. No refund when you turn them off.
+            </p>
+            <div className="flex flex-wrap items-start justify-end gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={pending || topUp.busy}
+                onClick={() => {
+                  setTurnOn(null);
+                  topUp.reset();
+                }}
+              >
+                Cancel
+              </Button>
+              {!pending && (turnOn.shortfallCents > 0 || topUp.status !== "idle") ? (
+                <div className="w-full sm:w-80">
+                  <PayShortfall
+                    topUp={topUp}
+                    payment={payment}
+                    shortfallCents={turnOn.shortfallCents}
+                    verb="turn on backups"
+                    onPay={() => payForBackups(turnOn)}
+                  />
+                </div>
+              ) : (
+                <Button size="sm" disabled={pending} onClick={() => void toggleBackups(true)}>
+                  {turnOn.dueNowCents ? `Pay ${formatCents(turnOn.dueNowCents)} and turn on` : "Turn on backups"}
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : null}
         {purgeAt && expiring.length ? (
           <div
             role="status"
@@ -596,7 +667,11 @@ interface Option {
   priceMonthlyCents: number;
   /** What the server costs after resizing: backup surcharge included when backups are on. */
   effectiveMonthlyCents: number;
-  /** Hourly rate after resizing, backup surcharge included. */
+  /** Charged when resizing, what the wallet is short of for it, and the next renewal (extra IPs included). */
+  dueNowCents: number;
+  shortfallCents: number;
+  renewalCents: number;
+  renewsAt: string;
   /** Monthly saving from the server's running discount (0 = none). */
   discountCents?: number;
   /** The server's running discount is not valid for this size: it ends with the resize. */
@@ -614,6 +689,7 @@ export function ResizePanel({
   custom = null,
   discount = null,
   unavailable = null,
+  payment,
   stopped,
   canWrite,
   busy,
@@ -633,11 +709,13 @@ export function ResizePanel({
   discount?: { name: string; endsAt: string | null } | null;
   /** Why the server cannot be resized at all (a staff test server): shown instead of plans. */
   unavailable?: string | null;
+  payment: PaymentOptions;
   stopped: boolean;
   canWrite: boolean;
   busy: boolean;
 }) {
   const { pending, run } = useAction();
+  const topUp = useTopUp(payment);
   const [pick, setPick] = React.useState<string | null>(null);
   const chosen = options.find((o) => o.slug === pick);
   const customUsable = Boolean(custom && !custom.unavailable);
@@ -686,10 +764,33 @@ export function ResizePanel({
   const discountNote = discount
     ? `Your discount (${discount.name}) carries over to the new price${discount.endsAt ? ` until ${formatLifecycleDate(discount.endsAt)}` : ""}.`
     : null;
+  const due = customPicked ? (quote?.data ?? null) : (chosen ?? null);
+  const target: ResizeTarget | null = customPicked ? { custom: spec } : (chosen?.slug ?? null);
+  const targetName = customPicked ? `${spec.vcpu} vCPU · ${spec.ramGb} GB · ${spec.diskGb} GB` : (chosen?.name ?? "");
+  const blocked = !stopped || pending || busy || !target || !due || (customPicked && !quote?.data?.fits);
+  const resize = async (to: ResizeTarget, name: string) => {
+    await run(() => resizeServerAction(id, to), { success: `Resizing to ${name}` });
+  };
+  const payAndResize = () => {
+    if (!due || !target || blocked) return;
+    const agreed = due.dueNowCents;
+    void topUp.pay(
+      due.shortfallCents,
+      {
+        check: async () => {
+          const r = await resizePreviewAction(id, target);
+          if (!r.ok) return null;
+          return r.data.dueNowCents > agreed ? { stop: PRICE_CHANGED } : { shortfallCents: r.data.shortfallCents };
+        },
+        onFunded: () => resize(target, targetName),
+      },
+      { returnTo: `/dashboard/vps/${id}` },
+    );
+  };
   return (
     <Section
       title="Resize"
-      description="Move to another size. CPU and memory change; the disk grows and can never shrink. The new price applies once the resize has finished; if it fails, the server keeps its size and price."
+      description="Move to another size. CPU and memory change; the disk grows and can never shrink. Going up, you pay the difference for the rest of the paid month now. Going down, the lower price starts at the next renewal. If the resize fails, the server keeps its size and that payment is refunded."
     >
       {!stopped && !unavailable ? (
         <div className="mb-4 flex items-start gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-[13px] text-fg-muted">
@@ -729,7 +830,7 @@ export function ResizePanel({
               type="button"
               role="radio"
               aria-checked={pick === o.slug}
-              disabled={!canWrite}
+              disabled={!canWrite || topUp.status !== "idle"}
               onClick={() => setPick(o.slug)}
               className={cn(
                 "relative rounded-lg border p-3 text-left transition-colors",
@@ -787,7 +888,7 @@ export function ResizePanel({
               type="button"
               role="radio"
               aria-checked={pick === CUSTOM}
-              disabled={!canWrite}
+              disabled={!canWrite || topUp.status !== "idle"}
               onClick={() => setPick(CUSTOM)}
               className={cn(
                 "relative rounded-lg border border-dashed p-3 text-left transition-colors",
@@ -838,6 +939,7 @@ export function ResizePanel({
                 <input
                   id={`resize-${key}`}
                   type="range"
+                  disabled={topUp.status !== "idle"}
                   min={min}
                   max={max}
                   step={step}
@@ -906,27 +1008,28 @@ export function ResizePanel({
               )}
             </span>
           ) : null}
-          <Button
-            size="sm"
-            disabled={
-              !stopped ||
-              pending ||
-              busy ||
-              (customPicked ? !quote?.data || !quote.data.fits : !chosen)
-            }
-            onClick={() => {
-              if (customPicked)
-                void run(() => resizeServerAction(id, { custom: spec }), {
-                  success: `Resizing to ${spec.vcpu} vCPU · ${spec.ramGb} GB · ${spec.diskGb} GB`,
-                });
-              else if (chosen)
-                void run(() => resizeServerAction(id, chosen.slug), {
-                  success: `Resizing to ${chosen.name}`,
-                });
-            }}
-          >
-            Resize server
-          </Button>
+          {due ? (
+            <span className="text-[13px] text-fg-muted" data-testid="resize-due">
+              <strong className="font-semibold text-fg">Due now {formatCents(due.dueNowCents)}</strong>. Next
+              renewal {formatCents(due.renewalCents)} on {formatLifecycleDate(due.renewsAt)}.
+            </span>
+          ) : null}
+          {!pending && ((due && due.shortfallCents > 0) || topUp.status !== "idle") ? (
+            <div className="w-full sm:w-80">
+              <PayShortfall
+                topUp={topUp}
+                payment={payment}
+                shortfallCents={due?.shortfallCents ?? 0}
+                verb="resize"
+                disabled={blocked}
+                onPay={payAndResize}
+              />
+            </div>
+          ) : (
+            <Button size="sm" disabled={blocked} onClick={() => target && void resize(target, targetName)}>
+              {due?.dueNowCents ? `Pay ${formatCents(due.dueNowCents)} and resize` : "Resize server"}
+            </Button>
+          )}
         </div>
       ) : null}
     </Section>

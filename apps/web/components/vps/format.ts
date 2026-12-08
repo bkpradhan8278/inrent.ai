@@ -28,11 +28,11 @@ export function formatCents(paise: number | null | undefined): string {
   return `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
 }
 
-/** nano-rupees (as a decimal string) per hour → "₹0.98". */
-export function formatHourly(nano: string | null | undefined): string {
-  if (!nano) return "—";
-  const rupees = Number(BigInt(nano)) / 1e9;
-  return `₹${rupees.toFixed(rupees < 0.1 ? 4 : 2)}`;
+/** How to add an extra IPv4 address by hand, in a system INRENT cannot set up itself. */
+export function manualIpCommand(address: string, os: "linux" | "windows"): string {
+  return os === "windows"
+    ? `New-NetIPAddress -InterfaceIndex (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Select-Object -First 1).InterfaceIndex -IPAddress ${address} -PrefixLength 32 -SkipAsSource $true`
+    : `ip addr add ${address}/32 dev "$(ip -4 route show default | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | head -n1)"`;
 }
 
 export const STATUS_LABEL: Record<string, string> = {
@@ -71,6 +71,7 @@ export const JOB_LABEL: Record<string, string> = {
   "snapshot.delete": "Delete snapshot",
   "backup.restore": "Restore backup",
   "firewall.apply": "Apply firewall",
+  "network.apply": "Set up IP addresses",
   "instance.boot_media": "Change boot media",
 };
 

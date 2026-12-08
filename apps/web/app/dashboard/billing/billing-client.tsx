@@ -1,53 +1,31 @@
 "use client";
 
 import { CreditCard, Loader2 } from "lucide-react";
-import { computeGst, formatGstRate, GST_STATES, gstStateName, validateGstin } from "@inrent/core";
+import { formatGstRate, GST_STATES, gstStateName, validateGstin } from "@inrent/core";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
+import { defaultProvider, gstFor, openCheckout, type Provider, type TaxContext } from "@/components/billing/checkout";
 import { useAction } from "@/components/dashboard/client-kit";
 import { Button } from "@/components/ui/button";
 import { FieldError, FieldHint, Input, Label, NativeSelect } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import { startCheckoutAction, updateBillingProfileAction, updateSpendControlsAction } from "../actions";
+import { updateBillingProfileAction, updateSpendControlsAction } from "../actions";
 import { navigate } from "@/lib/navigate";
 
-type Provider = "STRIPE" | "RAZORPAY";
-
-/** GST for the checkout screen; mirrors services/gst.ts creditTaxContext. */
-export type TaxContext = { enabled: false } | { enabled: true; rateBp: number; sellerStateCode: string; buyerStateCode: string | null };
-
 const inr = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-declare global {
-  interface Window {
-    Razorpay?: new (opts: Record<string, unknown>) => { open: () => void };
-  }
-}
-
-function loadRazorpay(): Promise<void> {
-  if (window.Razorpay) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const s = document.createElement("script");
-    s.src = "https://checkout.razorpay.com/v1/checkout.js";
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error("Could not load Razorpay checkout."));
-    document.head.appendChild(s);
-  });
-}
 
 export function BuyCredits({ presets, providers, tax = { enabled: false } }: { presets: number[]; providers: Provider[]; tax?: TaxContext }) {
   const [amount, setAmount] = React.useState<number>(presets[1] ?? 1000);
   const [custom, setCustom] = React.useState("");
-  const [provider, setProvider] = React.useState<Provider>(providers.includes("RAZORPAY") ? "RAZORPAY" : (providers[0] ?? "RAZORPAY"));
+  const [provider, setProvider] = React.useState<Provider>(defaultProvider(providers));
   const [busy, setBusy] = React.useState(false);
   const router = useRouter();
   const value = custom ? Number(custom) : amount;
   const valid = Number.isFinite(value) && value >= 100 && value <= 500000 && Math.round(value * 100) === value * 100;
   const creditsPaise = valid ? Math.round(value * 100) : 0;
-  const gst = valid && tax.enabled ? computeGst({ taxablePaise: creditsPaise, rateBp: tax.rateBp, sellerStateCode: tax.sellerStateCode, buyerStateCode: tax.buyerStateCode }) : null;
-  const totalPaise = gst ? gst.totalPaise : creditsPaise;
+  const gst = valid ? gstFor(creditsPaise, tax) : null;
 
   if (!providers.length) {
     return (
@@ -61,28 +39,21 @@ export function BuyCredits({ presets, providers, tax = { enabled: false } }: { p
   const checkout = async () => {
     setBusy(true);
     try {
-      const r = await startCheckoutAction(value, provider, totalPaise);
-      if (!r.ok) {
-        toast.error(r.error);
-        // The tax settings or billing state may have changed: show the current total.
-        router.refresh();
-        return;
-      }
-      if (r.data.kind === "redirect") {
-        window.location.assign(r.data.url);
-        return;
-      }
-      await loadRazorpay();
-      const rz = new window.Razorpay!({
-        ...r.data.clientParams,
-        theme: { color: "#5cebc0" },
-        handler: () => {
+      const error = await openCheckout({
+        creditsPaise,
+        provider,
+        tax,
+        onPaid: () => {
           navigate(router, "/dashboard/billing?payment=success");
           router.refresh();
         },
-        modal: { ondismiss: () => toast("Checkout closed — you were not charged.") },
+        onDismiss: () => toast("Checkout closed — you were not charged."),
       });
-      rz.open();
+      if (error) {
+        toast.error(error);
+        // The tax settings or billing state may have changed: show the current total.
+        router.refresh();
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Checkout failed.");
     } finally {

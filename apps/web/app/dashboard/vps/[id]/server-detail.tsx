@@ -24,13 +24,16 @@ import { useRouter } from "next/navigation";
 import * as React from "react";
 import {
   backupsPurgeAt,
+  deletionDelayText,
   formatLifecycleDate,
+  formatLifecycleMoment,
   formatTrafficBytes,
   scheduledDeletionAt,
   VPS_TRAFFIC_SLOW_MBPS,
   VPS_TRAFFIC_WARN_PCT,
 } from "@inrent/core";
 import type { MetricsRange, SerializedInstance } from "@inrent/services/vps";
+import type { PaymentOptions } from "@/components/billing/checkout";
 import {
   ConfirmDialog,
   PlainCode,
@@ -69,6 +72,7 @@ import { TimeAgo } from "@/components/ui/time-ago";
 import { hrefFor } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
 import { BootBanner, IsoTab, NetworkSettings } from "./iso-panels";
+import { IpPanel } from "./ip-panel";
 import { BackupsPanel, FirewallPanel, RenameField, ResizePanel } from "./manage-panels";
 import { WindowsConnect } from "./windows-connect";
 import {
@@ -114,6 +118,8 @@ export function ServerDetail({
   maxSnapshots,
   suspendedDeleteDays,
   isoOptions,
+  payment,
+  returned,
 }: {
   initial: State;
   activity: Activity[];
@@ -135,6 +141,10 @@ export function ServerDetail({
   suspendedDeleteDays: number;
   /** ISOs this organization can boot, rescue mode, and whether it may use them (paid). */
   isoOptions: React.ComponentProps<typeof IsoTab>["options"];
+  /** How this member can top up the wallet from this page. */
+  payment: PaymentOptions;
+  /** Back from a redirect checkout: "success" or "cancelled". */
+  returned: string | null;
 }) {
   const router = useRouter();
   const { pending, run } = useAction();
@@ -273,6 +283,7 @@ export function ServerDetail({
             {s.ipv4 ? (
               <span className="inline-flex items-center gap-1 font-mono text-fg">
                 {s.ipv4} <CopyButton value={s.ipv4} label="Copy IP address" />
+                {s.ips.length > 1 ? <span className="text-[12px] text-fg-subtle">+{s.ips.length - 1} more</span> : null}
               </span>
             ) : null}
             <span className="inline-flex items-center gap-1">
@@ -341,13 +352,12 @@ export function ServerDetail({
         >
           {s.suspendedReason === "billing" ? (
             <>
-              Suspended because the wallet ran out.{" "}
+              Powered off because the wallet did not cover the next month
+              {s.renewal ? ` (${formatCents(s.renewal.amountCents)})` : ""}.{" "}
               {deletionAt ? (
                 <>
-                  The disk is kept until{" "}
-                  <strong className="font-semibold" title="India time (IST)">{formatLifecycleDate(deletionAt)}</strong>: if the wallet
-                  does not cover it by then, the server is deleted with its disk, snapshots and backups,
-                  and this cannot be undone.{" "}
+                  On <strong className="font-semibold">{formatLifecycleMoment(deletionAt)}</strong> the server
+                  is deleted with its disk, snapshots and backups. This cannot be undone.{" "}
                 </>
               ) : (
                 "The disk is kept. "
@@ -355,8 +365,10 @@ export function ServerDetail({
               <Link href="/dashboard/billing" className="font-medium underline underline-offset-2">
                 Add credits
               </Link>{" "}
-              to cover at least one day of your servers and this one starts again automatically within ten
-              minutes.
+              {s.renewal
+                ? `so the wallet holds at least ${formatCents(s.renewal.amountCents)},`
+                : "to pay for the next month,"}{" "}
+              and it starts again by itself within ten minutes.
             </>
           ) : s.suspendedReason === "org" ? (
             <>
@@ -393,7 +405,7 @@ export function ServerDetail({
           <Loader2 className="size-4 animate-spin" />{" "}
           {windows
             ? "Creating the server. Windows then needs about 5–10 minutes to finish its first-boot setup."
-            : "Creating the server. Billing starts once it is running."}
+            : "Creating the server. If it cannot be built, you get a full refund."}
         </div>
       ) : settingUp && s.status === "RUNNING" ? (
         <div role="status" className="mb-6 flex items-start gap-2 rounded-lg border border-amber/30 bg-amber-soft px-4 py-3 text-sm text-amber">
@@ -433,15 +445,9 @@ export function ServerDetail({
         </TabsContent>
         <TabsContent value="networking">
           <div className="grid gap-6">
-            <Section
-              title="Public network"
-              description="The address customers and services use to reach this server."
-            >
-              <dl className="grid gap-2 text-[13px] sm:grid-cols-3">
-                <div>
-                  <dt className="text-fg-subtle">IPv4</dt>
-                  <dd className="mt-0.5 font-mono text-fg">{s.ipv4 ?? "—"}</dd>
-                </div>
+            <IpPanel server={s} canWrite={canWrite} busy={busy} payment={payment} onChanged={() => void refresh()} />
+            <Section title="Transfer" description="The network traffic included with this server.">
+              <dl className="grid gap-2 text-[13px] sm:grid-cols-2">
                 <div>
                   <dt className="text-fg-subtle">Region</dt>
                   <dd className="mt-0.5 text-fg">{s.region.name}</dd>
@@ -488,6 +494,7 @@ export function ServerDetail({
             backupsEnabled={s.backupsEnabled}
             purgeAt={backupsPurgeAt(s)?.toISOString() ?? null}
             priceMonthlyCents={s.priceMonthlyCents}
+            payment={payment}
             surchargePct={surchargePct}
             maxSnapshots={maxSnapshots}
             canWrite={canWrite}
@@ -505,6 +512,7 @@ export function ServerDetail({
               monthlyCents: s.effectiveMonthlyCents,
               plan: s.plan?.name ?? null,
             }}
+            payment={payment}
             options={resizeOptions}
             custom={customResize}
             discount={s.discount ? { name: s.discount.name, endsAt: s.discount.endsAt } : null}
@@ -647,6 +655,15 @@ export function ServerDetail({
                 )}
               </Section>
 
+              <IpPanel
+                server={s}
+                canWrite={canWrite}
+                busy={busy}
+                payment={payment}
+                returned={returned}
+                onChanged={() => void refresh()}
+              />
+
               <Section
                 title="Activity"
                 description="Everything done to this server, newest first."
@@ -757,9 +774,33 @@ export function ServerDetail({
                     </>
                   ) : null}
                   <div className="flex items-center justify-between gap-3">
-                    <dt className="text-fg-subtle">Monthly price</dt>
-                    <dd className="font-medium text-fg">{formatCents(s.effectiveMonthlyCents)}</dd>
+                    <dt className="text-fg-subtle">
+                      Server{s.backupsEnabled ? " with backups" : ""}, 1 IPv4
+                    </dt>
+                    <dd className="text-fg">{formatCents(s.effectiveMonthlyCents)}</dd>
                   </div>
+                  {s.ips.length > 1 ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-fg-subtle">{s.ips.length - 1} extra IPv4</dt>
+                      <dd className="text-fg">{formatCents(s.extraIpsMonthlyCents)}</dd>
+                    </div>
+                  ) : null}
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="text-fg-subtle">Monthly price</dt>
+                    <dd className="font-medium text-fg">{formatCents(s.totalMonthlyCents)}</dd>
+                  </div>
+                  {s.renewal && !s.staffTest ? (
+                    <>
+                      <div className="flex items-center justify-between gap-3">
+                        <dt className="text-fg-subtle">Paid until</dt>
+                        <dd className="text-right text-fg">{formatLifecycleMoment(s.billedThrough)}</dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <dt className="text-fg-subtle">Next renewal</dt>
+                        <dd className="text-fg">{formatCents(s.renewal.amountCents)}</dd>
+                      </div>
+                    </>
+                  ) : null}
                   {s.discount ? (
                     <div className="flex items-center justify-between gap-3">
                       <dt className="text-fg-subtle">Discount ends</dt>
@@ -776,10 +817,11 @@ export function ServerDetail({
                   </div>
                 </dl>
                 <p className="mt-3 text-[12px] text-fg-subtle">
-                  Charged every few hours while the server exists, running or off. Deleting it stops
-                  billing.
+                  {s.staffTest
+                    ? "A free staff test server."
+                    : `Paid monthly in advance and renewed from your wallet. If the wallet does not cover the renewal, the server is powered off when the paid month ends${suspendedDeleteDays ? ` and deleted with all its data ${deletionDelayText(suspendedDeleteDays)} later` : ""}.`}
                   {s.discount?.endsAt
-                    ? ` After ${formatLifecycleDate(s.discount.endsAt)} it is billed at the list price, ${formatCents(s.listEffectiveMonthlyCents)}/mo.`
+                    ? ` After ${formatLifecycleDate(s.discount.endsAt)} it renews at the list price, ${formatCents(s.listEffectiveMonthlyCents + s.extraIpsMonthlyCents)}/mo.`
                     : s.discount
                       ? " The discount lasts for the life of the server."
                       : ""}
@@ -836,8 +878,8 @@ export function ServerDetail({
                         <Trash2 /> Delete server
                       </Button>
                       <p className="mt-1.5 text-[12px] text-fg-subtle">
-                        Destroys the server and its disk. Billing stops; you pay only for the hours
-                        used.
+                        Destroys the server and its disk. No refund for the rest of the paid
+                        month.
                       </p>
                     </div>
                   </div>
@@ -852,7 +894,7 @@ export function ServerDetail({
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         title={`Delete ${s.name}?`}
-        description="The server and everything on its disk are destroyed. This cannot be undone. The hours used since the last charge are billed now."
+        description="The server and everything on its disk are destroyed. This cannot be undone. There is no refund for the rest of the paid month, and nothing more is charged."
         confirmLabel="Delete server"
         phrase={s.name}
         pending={pending}
