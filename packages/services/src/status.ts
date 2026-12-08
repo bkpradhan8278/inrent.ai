@@ -40,6 +40,8 @@ export async function getPlatformStatus(signals: { gateway: { ok: boolean; laten
     modelsStatus = down === checked.length ? "major_outage" : down > 0 ? "partial_outage" : degraded > 0 ? "degraded" : "operational";
     modelsDetail = `${checked.length - down - degraded}/${checked.length} enabled providers healthy.`;
   } else if (!providers.length) {
+    // Nothing to be up or down yet: a known state, not a missing signal.
+    modelsStatus = "not_launched";
     modelsDetail = "No providers enabled yet.";
   }
 
@@ -59,7 +61,7 @@ export async function getPlatformStatus(signals: { gateway: { ok: boolean; laten
     { id: "api", name: "API", status: incidentStatus("api") ?? gatewayStatus, detail: signals.gateway ? `Health check ${signals.gateway.ok ? "passed" : "failed"} in ${signals.gateway.latencyMs} ms.` : "Gateway health endpoint not reachable from the status checker." },
     { id: "gateway", name: "Gateway & routing", status: incidentStatus("gateway") ?? gatewayStatus, detail: "Authentication, rate limiting, routing and fallback." },
     { id: "models", name: "Model providers", status: incidentStatus("models") ?? modelsStatus, detail: modelsDetail },
-    { id: "billing", name: "Billing", status: incidentStatus("billing") ?? (signals.database ? (configuredPaymentProviders().length ? "operational" : "unknown") : "major_outage"), detail: configuredPaymentProviders().length ? `Payments via ${configuredPaymentProviders().join(", ")}.` : "No payment provider configured in this environment." },
+    { id: "billing", name: "Billing", status: incidentStatus("billing") ?? (signals.database ? "operational" : "major_outage"), detail: configuredPaymentProviders().length ? `Payments via ${configuredPaymentProviders().join(", ")}.` : "Online payments open soon. Contact support to add credits." },
     { id: "dashboard", name: "Dashboard", status: incidentStatus("dashboard") ?? (signals.database ? "operational" : "major_outage"), detail: signals.database ? "Database reachable." : "Database unreachable." },
     { id: "vps", name: "Cloud VPS", status: incidentStatus("vps") ?? vpsStatus, detail: vpsDetail },
     { id: "docs", name: "Documentation", status: incidentStatus("docs") ?? "operational", detail: "Served statically with the web app." },

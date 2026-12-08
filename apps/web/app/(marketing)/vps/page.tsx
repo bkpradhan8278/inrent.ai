@@ -41,7 +41,7 @@ const FEATURES = [
 
 function imageList(catalog: PublicVpsCatalog | null): string {
   const names = catalog?.images.map((i) => i.name) ?? [];
-  return names.length ? `${names.join(", ")}.` : "Ubuntu, Debian, AlmaLinux and Rocky Linux.";
+  return names.length ? `${names.join(", ")}.` : "Ubuntu and Debian.";
 }
 
 export default async function VpsMarketingPage() {
