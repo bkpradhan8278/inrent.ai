@@ -34,6 +34,7 @@ import { aad, encrypt } from "../secrets";
 import { emitServerEvent } from "./events";
 import { blankInstallNodes, ISO_PAID_ONLY, isoFeaturesAllowed, loadDriversIso, usableIso } from "./isoAccess";
 import { customServerOffer, getVpsCustomPricing } from "./customPricing";
+import { ASSIGNED_IP, heldIp, notEnoughIps, takeFreeIps } from "./ipPool";
 import { busyVpsJobWhere } from "./lanes";
 import { getIpv4MonthlyCents } from "./ipPrice";
 import {
@@ -96,8 +97,8 @@ export const instanceInclude = {
   iso: { select: { id: true, name: true, family: true } },
   traffic: { select: { month: true, usedBytes: true, slowedAt: true } },
   node: { select: { name: true, driver: true, driverConfig: true } },
-  // The primary address first.
-  ips: { orderBy: [{ isPrimary: "desc" }, { address: "asc" }] },
+  // The primary address first; one that is being removed is not the server's any more.
+  ips: { where: heldIp, orderBy: [{ isPrimary: "desc" }, { address: "asc" }] },
   jobs: {
     // Busy jobs only: a queued automatic backup does not block (or show) — actions overtake it.
     where: busyVpsJobWhere,
@@ -833,17 +834,12 @@ export async function createInstance(
           throw e;
         });
 
-    const [ip, ...extra] = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT id::text FROM "VpsIpAddress" WHERE "regionId" = ${region.id}::uuid AND status = 'FREE' AND version = 4
-      ORDER BY "createdAt", address LIMIT ${1 + extraIps} FOR UPDATE SKIP LOCKED`;
+    const [ip, ...extra] = await takeFreeIps(tx, region.id, 1 + extraIps);
     if (!ip)
       throw new UnavailableError(
         "No public IPv4 addresses are free in this region right now. Contact support.",
       );
-    if (extra.length < extraIps)
-      throw new UnavailableError(
-        `Only ${extra.length} extra IP address${extra.length === 1 ? " is" : "es are"} free in this region right now. Choose fewer, or contact support.`,
-      );
+    if (extra.length < extraIps) throw new UnavailableError(notEnoughIps(extra.length));
 
     // The progress bar starts at "Queued", with an estimate from recent builds on this node.
     const progress = await startProvisionData({ nodeId: node.id, os, kind: "create", blank: !image }, tx);
@@ -871,6 +867,8 @@ export async function createInstance(
         billingAnchorAt: period.anchor,
         billedThrough: period.end,
         periodPriceCents: price.monthlyCents,
+        // Extra addresses are set up inside the server once its first boot is done.
+        ...(extraIps ? { networkPendingAt: now } : {}),
         ...(discount
           ? {
               couponId: discount.coupon.id,
@@ -897,14 +895,14 @@ export async function createInstance(
       select: { id: true },
     });
     await tx.vpsIpAddress.update({
-      where: { id: ip.id },
-      data: { status: "ASSIGNED", instanceId: inst.id, isPrimary: true },
+      where: { id: ip },
+      data: { ...ASSIGNED_IP, instanceId: inst.id, isPrimary: true },
     });
     if (extra.length)
       await tx.vpsIpAddress.updateMany({
-        where: { id: { in: extra.map((e) => e.id) } },
+        where: { id: { in: extra } },
         data: {
-          status: "ASSIGNED",
+          ...ASSIGNED_IP,
           instanceId: inst.id,
           isPrimary: false,
           priceMonthlyCents: ipPriceCents ?? 0,

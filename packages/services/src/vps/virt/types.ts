@@ -391,6 +391,15 @@ export interface VirtDriver {
    */
   guestSetupState(ref: string, since: Date, os?: VpsGuestOs): Promise<GuestSetupState>;
   /**
+   * Makes the running guest hold exactly `extra` as its extra public IPv4 addresses (/32, never the
+   * default source), through the guest agent (guestNetwork.ts). The primary address and anything
+   * the customer set up are left alone; nothing is restarted. Safe to repeat. Not through
+   * cloud-init: a change there makes the next start a first boot (new passwords, new host keys).
+   * Refuses (not retryable) a VM that is not `instanceId`'s. Throws when the hypervisor itself
+   * cannot be reached; what the guest answered is the result.
+   */
+  setGuestAddresses(ref: string, instanceId: string, os: VpsGuestOs, extra: string[]): Promise<GuestNetworkResult>;
+  /**
    * Removes the cloud-init password from the hypervisor's VM configuration once the guest has
    * applied it. Proxmox keeps a Windows cloud-init password in plain text (Cloudbase-Init cannot
    * use a hash); the next start writes a cloud-init drive without it. Doing nothing is fine for a
@@ -398,6 +407,15 @@ export interface VirtDriver {
    */
   forgetCloudInitPassword(ref: string): Promise<void>;
 }
+
+/**
+ * How setting up the extra addresses inside a guest ended: "no_agent" while the guest agent does not
+ * answer (still booting, or not running), "unsupported" when it can never do it (no agent device,
+ * or an agent that refuses to run commands), "failed" when the guest reported a problem.
+ */
+export type GuestNetworkResult =
+  | { state: "applied" | "no_agent" | "unsupported" }
+  | { state: "failed"; detail: string };
 
 export class DriverError extends Error {
   constructor(

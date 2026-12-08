@@ -4,6 +4,7 @@ import { prisma } from "@inrent/db";
 import {
   DriverError,
   type BootMedia,
+  type GuestNetworkResult,
   type GuestSetupState,
   type IsoDownload,
   type IsoFile,
@@ -290,6 +291,16 @@ export class SimulatorDriver implements VirtDriver {
   async guestSetupState(_ref: string, since: Date, os: VpsGuestOs = "linux"): Promise<GuestSetupState> {
     const takes = os === "windows" ? SimulatorDriver.WINDOWS_SETUP_MS : SimulatorDriver.LINUX_SETUP_MS;
     return Date.now() - since.getTime() >= takes / speed() ? "complete" : "pending";
+  }
+
+  async setGuestAddresses(
+    _ref: string,
+    _instanceId: string,
+    _os: VpsGuestOs,
+    _extra: string[],
+  ): Promise<GuestNetworkResult> {
+    await delay(800 / speed());
+    return { state: "applied" };
   }
 
   async forgetCloudInitPassword(): Promise<void> {

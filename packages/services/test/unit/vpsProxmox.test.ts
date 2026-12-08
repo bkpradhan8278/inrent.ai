@@ -33,6 +33,9 @@ const agentOff = new Set<number>();
 const passwords = new Map<string, string>();
 /** Files inside guests, for agent/file-read: "<vmid>:<path>" → content. */
 const guestFiles = new Map<string, string>();
+/** What a command run through agent/exec ends with, after one "still running" answer. */
+let execResult: Record<string, unknown> = { exited: 1, exitcode: 0 };
+let execPolls = 0;
 const vms = new Map<
   number,
   {
@@ -280,6 +283,14 @@ beforeAll(async () => {
             ? send(500, { agent: "can't open file: The system cannot find the file specified." })
             : send(200, { content });
         }
+        if (rest === "/agent/exec" && call.method === "POST") {
+          if (agentOff.has(id)) return send(500, "No QEMU guest agent configured");
+          if (noAgent.has(id)) return send(500, "QEMU guest agent is not running");
+          execPolls = 0;
+          return send(200, { pid: 77 });
+        }
+        if (rest === "/agent/exec-status" && call.query.get("pid") === "77")
+          return send(200, execPolls++ ? execResult : { exited: 0 });
         if (rest === "/agent/set-user-password" && call.method === "POST") {
           if (agentOff.has(id)) return send(500, { agent: "No QEMU guest agent configured" });
           if (noAgent.has(id)) return send(500, { agent: "QEMU guest agent is not running" });
@@ -319,6 +330,7 @@ beforeEach(() => {
   agentOff.clear();
   passwords.clear();
   guestFiles.clear();
+  execResult = { exited: 1, exitcode: 0 };
   nextIds = [];
   datacenterFirewall = 1;
   qemuPid = 4242;
@@ -1304,6 +1316,74 @@ describe("ProxmoxDriver", () => {
     const err = await d.setPassword(ref, "Administrator", "Zx8@nQ4-pLm7+Rt2wYe5").catch((e: unknown) => e);
     expect((err as DriverError).message).toMatch(/in Windows/);
     expect((err as DriverError).message).not.toMatch(/passwd/);
+  });
+});
+
+describe("extra addresses inside the guest", () => {
+  const { instanceId } = spec;
+  const build = async () => {
+    const driver = new ProxmoxDriver(node());
+    const { ref } = await driver.createVm(spec);
+    calls = [];
+    return { driver, ref };
+  };
+  const exec = () => calls.filter((c) => c.path.endsWith("/agent/exec"));
+
+  it("Linux: sends the script on stdin to /bin/sh, as a list parameter, and waits for it", async () => {
+    const { driver, ref } = await build();
+    expect(await driver.setGuestAddresses(ref, instanceId, "linux", ["203.0.113.11", "203.0.113.12"])).toEqual({ state: "applied" });
+    expect(exec()).toHaveLength(1);
+    expect(exec()[0]!.form.getAll("command")).toEqual(["/bin/sh", "-s"]);
+    const script = exec()[0]!.form.get("input-data")!;
+    expect(script).toContain("WANT='203.0.113.11 203.0.113.12'\n");
+    expect(script).not.toContain("\r");
+    expect(Buffer.byteLength(script)).toBeLessThan(64 * 1024);
+    expect(execPolls).toBe(2);
+    // Cloud-init is never touched: a change there would make the next start a first boot.
+    expect(calls.some((c) => c.method !== "GET" && c.path.endsWith("/config"))).toBe(false);
+  });
+
+  it("Windows: one encoded PowerShell command that fits a Windows command line", async () => {
+    const { driver, ref } = await build();
+    const nine = Array.from({ length: 9 }, (_, i) => `203.113.113.${110 + i}`);
+    expect(await driver.setGuestAddresses(ref, instanceId, "windows", nine)).toEqual({ state: "applied" });
+    const command = exec()[0]!.form.getAll("command");
+    expect(command.slice(0, -1).join(" ")).toMatch(/powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand$/);
+    expect(command.join(" ").length).toBeLessThan(32_000);
+    const script = Buffer.from(command.at(-1)!, "base64").toString("utf16le");
+    expect(script).toContain(`$want = @(${nine.map((a) => `'${a}'`).join(", ")})`);
+    expect(script).toContain("-PrefixLength 32 -SkipAsSource $true");
+  });
+
+  it("puts nothing but IPv4 addresses into a script", async () => {
+    const { driver, ref } = await build();
+    for (const bad of ["203.0.113.11'; reboot; '", "203.0.113.11 ", "203.0.113", "2001:db8::1", "203.0.113.11/32", ""])
+      for (const os of ["linux", "windows"] as const)
+        await expect(driver.setGuestAddresses(ref, instanceId, os, [bad])).rejects.toThrow(/not an IPv4 address/);
+    expect(calls).toEqual([]);
+  });
+
+  it("never runs anything in another server's VM", async () => {
+    const { driver, ref } = await build();
+    const other = "7a1b2c3d-0000-4000-8000-000000000999";
+    await expect(driver.setGuestAddresses(ref, other, "linux", [])).rejects.toMatchObject({ retryable: false });
+    expect(exec()).toEqual([]);
+  });
+
+  it("says whether the guest can ever do it, is not answering, or failed", async () => {
+    const { driver, ref } = await build();
+    const run = () => driver.setGuestAddresses(ref, instanceId, "linux", ["203.0.113.11"]);
+    execResult = { exited: 1, exitcode: 1, "err-data": "ip: warning\nNo network card with a default route was found.\n" };
+    expect(await run()).toEqual({ state: "failed", detail: "No network card with a default route was found." });
+    execResult = { exited: true, signal: 9 };
+    expect(await run()).toEqual({ state: "failed", detail: "exit code unknown" });
+    noAgent.add(Number(ref));
+    expect(await run()).toEqual({ state: "no_agent" });
+    agentOff.add(Number(ref));
+    expect(await run()).toEqual({ state: "unsupported" });
+    // A request Proxmox itself refuses is INRENT's fault, not the guest's.
+    rejectPath = /agent\/exec$/;
+    await expect(run()).rejects.toMatchObject({ retryable: false });
   });
 });
 

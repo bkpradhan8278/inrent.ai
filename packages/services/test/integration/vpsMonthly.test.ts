@@ -383,7 +383,7 @@ describe("starting again", () => {
     const before = Date.now();
     const r = await Promise.all([resumeFundedVpsServers(), resumeFundedVpsServers(), resumeFundedVpsServers()]);
     expect(r.reduce((a, b) => a + b, 0)).toBe(1);
-    expect(await drain()).toEqual(["instance.unsuspend:done"]);
+    expect(await drain()).toEqual(["instance.unsuspend:done", "network.apply:done"]);
     expect(await balance()).toBe(71n * RUPEE);
     const after = await row(s.id);
     expect(after).toMatchObject({ status: "RUNNING", suspendedReason: null, graceStartedAt: null });
@@ -482,7 +482,7 @@ describe("servers that were never built", () => {
     expect(await balance()).toBe(10_000n * RUPEE);
     expect(await ledger("REFUND")).toHaveLength(1);
     expect((await vpsSpendSummary(org.id)).monthToDateNano).toBe(0n);
-    const ips = await prisma.vpsIpAddress.findMany({ where: { status: "QUARANTINE" } });
+    const ips = await prisma.vpsIpAddress.findMany({ where: { status: "FREE", releasedAt: { not: null } } });
     expect(ips).toHaveLength(2);
     for (const ip of ips) expect(ip).toMatchObject({ paidThrough: null, priceMonthlyCents: null, isPrimary: false });
   });

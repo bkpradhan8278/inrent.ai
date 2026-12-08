@@ -22,7 +22,7 @@ import { shortfallCents } from "./pricing";
  * Cloud VPS lifecycle policy, run by the hourly VPS janitor.
  *
  * - A server suspended because the wallet ran out is deleted (through the normal delete job: disk,
- *   snapshots and backups go, the IP address goes to quarantine) once it has been suspended for
+ *   snapshots and backups go, its IP addresses go back to the pool) once it has been suspended for
  *   "vps.suspended_delete_days" days (default 14; 0 turns this off). Reminders are emailed to the
  *   workspace's billing contacts 1, 3 and 7 days in, and the day before. A server is never deleted
  *   less than a day after that last reminder went out, even if the worker was down for a while.

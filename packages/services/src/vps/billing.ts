@@ -18,6 +18,7 @@ import { recordAudit } from "../audit";
 import { applyLedgerEntry, notifyLowBalance } from "../billing";
 import { ServiceError } from "../errors";
 import { notify } from "../notifications";
+import { heldIp } from "./ipPool";
 import { busyVpsJobWhere } from "./lanes";
 import { getSuspendedDeleteDays } from "./lifecycle";
 import { effectiveMonthlyCents, periodCost, shortfallCents, type PeriodCost } from "./pricing";
@@ -161,7 +162,7 @@ const billedSelect = {
   graceStartedAt: true,
   orderRefundedAt: true,
   organization: { select: { suspendedAt: true, deletedAt: true } },
-  ips: { select: { isPrimary: true, priceMonthlyCents: true, paidThrough: true } },
+  ips: { where: heldIp, select: { isPrimary: true, priceMonthlyCents: true, paidThrough: true } },
 } satisfies Prisma.VpsInstanceSelect;
 
 type BilledRow = Prisma.VpsInstanceGetPayload<{ select: typeof billedSelect }>;
@@ -977,7 +978,7 @@ export async function vpsSpendSummary(organizationId: string) {
         status: true,
         priceMonthlyCents: true,
         backupsEnabled: true,
-        ips: { where: { isPrimary: false }, select: { priceMonthlyCents: true } },
+        ips: { where: { isPrimary: false, ...heldIp }, select: { priceMonthlyCents: true } },
       },
     }),
     prisma.$queryRaw<Array<{ total: bigint | null }>>`

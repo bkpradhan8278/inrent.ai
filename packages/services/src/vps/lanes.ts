@@ -37,15 +37,20 @@ export const VPS_JOB_PRIORITY = {
  * The jobs that make a server "busy": a customer or staff action is refused while one exists, and
  * the server page shows it as working. That is every RUNNING job, and every QUEUED job except
  * background work (an automatic backup waiting behind the per-node cap, a policy push), which a
- * later action overtakes in claimVpsJob. A queued lifecycle delete is never overtaken, so it
- * still counts. Spread it inside an AND (or next to other fields) so its OR stays whole.
+ * later action overtakes in claimVpsJob. A queued network.apply does not count either: it may wait
+ * minutes for a server's guest agent, and no action depends on it. A queued lifecycle delete is
+ * never overtaken, so it still counts. Spread it inside an AND (or next to other fields) so its OR
+ * stays whole.
  */
 export const busyVpsJobWhere = {
   OR: [
     { status: "RUNNING" },
     {
       status: "QUEUED",
-      OR: [{ priority: { gt: VPS_JOB_PRIORITY.BACKGROUND } }, { kind: "instance.delete" }],
+      OR: [
+        { priority: { gt: VPS_JOB_PRIORITY.BACKGROUND }, kind: { not: "network.apply" } },
+        { kind: "instance.delete" },
+      ],
     },
   ],
 } satisfies Prisma.VpsJobWhereInput;

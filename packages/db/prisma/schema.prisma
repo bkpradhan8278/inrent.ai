@@ -1546,6 +1546,9 @@ model VpsInstance {
   // When the wallet first could not pay the renewal that is due now: the 24 hours of grace run from
   // here. Null when no renewal is owed.
   graceStartedAt        DateTime?
+  // The extra IPv4 addresses changed (or the disk was replaced) at this time, and the change has not
+  // reached the inside of the server yet: the "network.apply" job clears it.
+  networkPendingAt      DateTime?
   // The order was refunded because the server was never built. Such a server is never started.
   orderRefundedAt       DateTime?
   createdAt             DateTime           @default(now())
@@ -1718,6 +1721,8 @@ model VpsIpAddress {
   instance   VpsInstance? @relation(fields: [instanceId], references: [id], onDelete: SetNull)
   isPrimary  Boolean      @default(false)
   rdns       String       @default("")
+  // When its last server let go of it (FREE), or, while ASSIGNED, when the customer removed it: it
+  // returns to the pool once it has left the server's allow-list.
   releasedAt DateTime?
   createdAt  DateTime     @default(now())
 

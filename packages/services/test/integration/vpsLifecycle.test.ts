@@ -263,10 +263,10 @@ describe("Servers left suspended for an empty wallet", () => {
 
     expect(await drain()).toEqual(["instance.delete:done"]);
     expect(await row(server.id)).toMatchObject({ status: "DELETED" });
-    // The address follows the normal quarantine path.
+    // The address is back in the pool once the VM is gone.
     expect(
       await prisma.vpsIpAddress.findUniqueOrThrow({ where: { address: "203.0.113.10" } }),
-    ).toMatchObject({ status: "QUARANTINE", instanceId: null });
+    ).toMatchObject({ status: "FREE", instanceId: null, releasedAt: expect.any(Date) });
     const notice = await prisma.notification.findFirstOrThrow({
       where: { organizationId: org.id, type: "vps.deleted" },
     });

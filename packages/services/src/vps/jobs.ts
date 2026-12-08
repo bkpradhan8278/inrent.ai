@@ -25,6 +25,7 @@ import { loadDriversIso } from "./isoAccess";
 import { IsoUrlError, resolveIsoUrl } from "./isoUrl";
 import { nameserversOf } from "./instances";
 import { activeDiscountTerms } from "./orderPrice";
+import { applyNetworkAfterStart, heldIp, networkDiskReplaced, reconcileNetworks, UNASSIGNED_IP } from "./ipPool";
 import { getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
 import { nodeStorageOf, STORAGE_FULL_BACKUP_SKIPPED, STORAGE_FULL_SNAPSHOT } from "./storage";
@@ -245,10 +246,13 @@ async function firewallRules(instanceId: string): Promise<FirewallRule[]> {
   }));
 }
 
-/** Every public address assigned to a server: the only source addresses its VM may send from. */
+/**
+ * Every public address a server has: the only source addresses its VM may send from. One the
+ * customer removed is left out, so any push takes it off the allow-list.
+ */
 async function addresses(instanceId: string): Promise<string[]> {
   const rows = await prisma.vpsIpAddress.findMany({
-    where: { instanceId },
+    where: { instanceId, ...heldIp },
     select: { address: true },
   });
   return rows.map((r) => r.address);
@@ -574,7 +578,8 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     else if (action === "reboot") await driver.rebootVm(inst.driverRef);
     else await driver.stopVm(inst.driverRef, action === "force_stop");
     const next = action === "stop" || action === "force_stop" ? "STOPPED" : "RUNNING";
-    await setStatus(inst, next, { lastError: null }, ["RUNNING", "STOPPED"]);
+    const moved = await setStatus(inst, next, { lastError: null }, ["RUNNING", "STOPPED"]);
+    if (moved && next === "RUNNING") await applyNetworkAfterStart(inst);
     return { status: next };
   },
 
@@ -620,18 +625,21 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       await advanceProvision(inst.id, "PREPARING_DISK");
       if (current) await driver.deleteVm(current, inst.id);
       job.payload = { ...job.payload, wiped: true };
-      await prisma.$transaction([
+      const { payload } = job;
+      await prisma.$transaction(async (tx) => {
         // The old VM, cdrom and all, is gone: the new one is cloned from the image and boots its disk
         // (this is also how a blank server or one in rescue mode goes back to an ordinary image).
-        prisma.vpsInstance.update({
+        await tx.vpsInstance.update({
           where: { id: inst.id },
           data: { driverRef: null, bootMode: "DISK", isoId: null },
-        }),
-        prisma.vpsJob.update({
+        });
+        // The server keeps its extra addresses; they are set up again after the first boot.
+        await networkDiskReplaced(tx, inst);
+        await tx.vpsJob.update({
           where: { id: job.id },
-          data: { payload: job.payload as Prisma.InputJsonValue },
-        }),
-      ]);
+          data: { payload: payload as Prisma.InputJsonValue },
+        });
+      });
       current = null;
     }
     // Suspended after the wipe: finish the new VM (the old one is gone) and leave it off.
@@ -781,7 +789,10 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     await pushFirewall(driver, inst.driverRef, inst);
     await driver.startVm(inst.driverRef);
     const resumed = await setStatus(inst, "RUNNING", { suspendedReason: null }, ["SUSPENDED"]);
-    if (resumed) await emitServerEvent("server.resumed", inst.organizationId, inst.id);
+    if (resumed) {
+      await emitServerEvent("server.resumed", inst.organizationId, inst.id);
+      await applyNetworkAfterStart(inst);
+    }
     await notify({
       organizationId: inst.organizationId,
       type: "vps.resumed",
@@ -800,12 +811,14 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // A server whose build failed may still have a VM nobody recorded (the worker died right after
     // the clone). Look for it so it does not keep running with an address that goes back to the pool.
     let ref = inst.driverRef;
+    let vmGone = true;
     if (!ref) {
       try {
         ref = await driver.findVm(inst.id, inst.hostname);
       } catch (e) {
         // Retry while the hypervisor is unreachable; on the last attempt delete the record anyway.
         if (job.attempts < job.maxAttempts) throw e;
+        vmGone = false;
       }
     }
     if (ref) {
@@ -827,15 +840,11 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
           payload = payload - 'rootPasswordEnc'
         WHERE "instanceId" = ${inst.id}::uuid AND status = 'QUEUED'`,
       prisma.vpsSnapshot.deleteMany({ where: { instanceId: inst.id } }),
-      // Released addresses rest for a day before reuse, so a new customer does not inherit stale traffic.
+      // Its addresses are free at once (takeFreeIps hands out the one released longest ago first).
+      // If nobody could check that no VM is left, they rest for a day.
       prisma.vpsIpAddress.updateMany({
         where: { instanceId: inst.id },
-        data: {
-          status: "QUARANTINE",
-          ...UNASSIGNED_IP,
-          rdns: "",
-          releasedAt: new Date(),
-        },
+        data: { status: vmGone ? "FREE" : "QUARANTINE", ...UNASSIGNED_IP, releasedAt: new Date() },
       }),
       prisma.vpsInstance.update({
         where: { id: inst.id },
@@ -969,9 +978,11 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     await restoreSize(driver, inst);
     await driver.setBootMedia(inst.driverRef, inst.id, null);
     await prisma.vpsInstance.update({ where: { id: inst.id }, data: { bootMode: "DISK", isoId: null } });
+    await networkDiskReplaced(prisma, inst);
     await driver.startVm(inst.driverRef);
     await prisma.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "READY" } });
     await setStatus(inst, "RUNNING", { lastError: null }, ["RUNNING", "STOPPED"]);
+    await applyNetworkAfterStart(inst);
     return { restored: snap.id };
   },
 
@@ -991,11 +1002,13 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // The archive may carry an older firewall (or none with anti-spoofing): push today's before
     // the restored system can send a packet.
     await pushFirewall(driver, inst.driverRef, inst);
+    await networkDiskReplaced(prisma, inst);
     await driver.startVm(inst.driverRef);
     // The disk is now the backup's: snapshots of the replaced disk no longer exist.
     await prisma.vpsSnapshot.deleteMany({ where: { instanceId: inst.id, kind: "SNAPSHOT" } });
     await prisma.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "READY" } });
     await setStatus(inst, "RUNNING", { lastError: null }, ["RUNNING", "STOPPED"]);
+    await applyNetworkAfterStart(inst);
     return { restored: snap.id };
   },
 
@@ -1018,6 +1031,62 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     const { inst, driver } = await load(job);
     if (!inst.driverRef) return { skipped: true };
     return { rules: await pushFirewall(driver, inst.driverRef, inst) };
+  },
+
+  /**
+   * Puts a server's extra IPv4 addresses in place, whatever changed: first the VM's allow-list at
+   * the hypervisor, then the list inside the running guest. Reads everything fresh and may run any
+   * number of times. Addresses the customer removed go back to the pool here, and only here: after
+   * the allow-list no longer has them, and after the guest was asked to drop them.
+   */
+  async "network.apply"(job) {
+    const { inst, driver } = await load(job);
+    // Mid-rebuild: the new VM gets its allow-list from the build, and the rest after its first boot.
+    if (!inst.driverRef) return { skipped: "server has no VM" };
+    // Read before the push: an address removed later than this is left to its own job.
+    const all = await prisma.vpsIpAddress.findMany({
+      where: { instanceId: inst.id, isPrimary: false },
+      select: { id: true, address: true, releasedAt: true },
+    });
+    const extra = all.filter((i) => !i.releasedAt);
+    const removed = all.filter((i) => i.releasedAt);
+    const last = job.attempts >= job.maxAttempts;
+    await pushFirewall(driver, inst.driverRef, inst);
+    const release = () =>
+      prisma.vpsIpAddress.updateMany({
+        where: { id: { in: removed.map((i) => i.id) }, instanceId: inst.id, isPrimary: false, releasedAt: { not: null } },
+        data: { status: "FREE", ...UNASSIGNED_IP, releasedAt: new Date() },
+      });
+    let outcome: GuestNetworkOutcome;
+    try {
+      outcome = await applyGuestNetwork(inst, driver, inst.driverRef, extra.map((i) => i.address));
+    } catch (e) {
+      // The allow-list alone already keeps the server off the address.
+      if (last || (e instanceof DriverError && !e.retryable)) await release();
+      throw e;
+    }
+    await release();
+    // The server may only just have started: ask again in a while.
+    if (outcome.retry && !last) throw new DriverError(outcome.note ?? "The server did not answer yet.");
+    const ids = { in: extra.map((i) => i.id) };
+    await prisma.vpsIpAddress.updateMany({
+      // An address set up earlier still is, whatever went wrong this time.
+      where: { id: ids, instanceId: inst.id, ...(outcome.applied ? {} : { configuredAt: null }) },
+      data: outcome.applied ? { configuredAt: new Date(), configNote: null } : { configNote: outcome.note },
+    });
+    // Only the change this run saw: a newer one has its own job.
+    if (outcome.finished)
+      await prisma.vpsInstance.updateMany({
+        where: { id: inst.id, networkPendingAt: inst.networkPendingAt },
+        data: { networkPendingAt: null },
+      });
+    return {
+      extra: extra.length,
+      released: removed.length,
+      applied: outcome.applied,
+      ...(outcome.note ? { note: outcome.note } : {}),
+      simulated: driver.simulated,
+    };
   },
 
   /**
@@ -1057,6 +1126,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       data: { bootMode: p.mode, isoId: iso?.id ?? null, lastError: null },
     });
     await setStatus(inst, "RUNNING", { lastError: null }, ["RUNNING", "STOPPED"]);
+    if (p.mode === "DISK") await applyNetworkAfterStart(inst);
     // Rescue mode gives whoever is at the console the server's disk: the organization's admins
     // hear about it whoever started it (staff included).
     if (p.mode === "RESCUE" || from === "RESCUE") {
@@ -1173,18 +1243,57 @@ async function skipRestoreIfHeld(job: VpsJobRow, inst: Loaded): Promise<void> {
   throw new JobSkipped(why);
 }
 
+interface GuestNetworkOutcome {
+  /** The guest holds exactly the wanted addresses. */
+  applied: boolean;
+  /** Nothing more to do for this change; otherwise it is tried again at the next start (ipPool.ts). */
+  finished: boolean;
+  /** Asking again in a minute may help. */
+  retry?: boolean;
+  /** For the customer, on every address that is not set up. */
+  note: string | null;
+}
+
+const TRIES_AGAIN = "INRENT tries again every hour for a day, and whenever the server starts. You can also add it by hand.";
+
+/** The guest's half of network.apply: what can be done inside the server now, and what it answered. */
+async function applyGuestNetwork(
+  inst: Loaded,
+  driver: VirtDriver,
+  ref: string,
+  extra: string[],
+): Promise<GuestNetworkOutcome> {
+  const later = (note: string | null) => ({ applied: false, finished: false, note });
+  const byHand = (why: string) => ({ applied: false, finished: true, note: `${why}, so add this address inside it by hand.` });
+  // First-boot setup still writes the network configuration: the first-boot watch queues this again.
+  if (inst.guestSetupStartedAt || inst.status === "PROVISIONING" || inst.status === "REINSTALLING") return later(null);
+  if (!inst.image) return byHand("You installed this server's system yourself");
+  if (inst.status !== "RUNNING" || !(await driver.vmRunning(ref)))
+    return later("The server is off. This address is set up when it starts.");
+  // The system that would answer is not the server's own.
+  if (inst.bootMode !== "DISK")
+    return later("The server runs from an ISO or the rescue system. This address is set up when it starts from its own disk again.");
+  const result = await driver.setGuestAddresses(ref, inst.id, guestOsOf(inst.image), extra);
+  switch (result.state) {
+    case "applied":
+      return { applied: true, finished: true, note: null };
+    case "unsupported":
+      return byHand("INRENT cannot run commands inside this server");
+    case "no_agent":
+      return {
+        ...later(`The server's guest agent (qemu-guest-agent) did not answer, so this address is not set up inside the server yet. ${TRIES_AGAIN}`),
+        retry: true,
+      };
+    case "failed":
+      return {
+        ...later(`This address could not be set up inside the server (${result.detail.replace(/\.$/, "")}). ${TRIES_AGAIN}`),
+        retry: true,
+      };
+  }
+}
+
 /** A server in one of these states has been built. */
 const BUILT: VpsInstanceStatus[] = ["RUNNING", "STOPPED", "REINSTALLING"];
-
-/** What an address loses when it leaves its server. */
-const UNASSIGNED_IP = {
-  instanceId: null,
-  isPrimary: false,
-  paidThrough: null,
-  priceMonthlyCents: null,
-  configuredAt: null,
-  configNote: null,
-};
 
 /** What to do when a job has used all its attempts. */
 export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<void> {
@@ -1206,6 +1315,8 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
   if (!job.instanceId) return;
   // A failed password reset changes nothing on the server; the job's error says why.
   if (job.kind === "instance.password") return;
+  // The hypervisor did not take the change: the janitor queues it again, and the server runs on.
+  if (job.kind === "network.apply") return;
   const inst = await prisma.vpsInstance.findUnique({
     where: { id: job.instanceId },
     select: { id: true, name: true, status: true, organizationId: true, driverRef: true },
@@ -1241,7 +1352,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       if (!driverRef)
         await tx.vpsIpAddress.updateMany({
           where: { instanceId: inst.id },
-          data: { status: "FREE", ...UNASSIGNED_IP },
+          data: { status: "FREE", ...UNASSIGNED_IP, releasedAt: new Date() },
         });
       return "failed";
     });
@@ -1694,7 +1805,7 @@ async function finishFailedJobs(now: Date): Promise<void> {
 }
 
 /**
- * Hourly clean-up: old metrics, the IP quarantine, stale jobs, the anti-spoofing backfill and the
+ * Hourly clean-up: old metrics, the IP quarantine, stale jobs, unfinished extra IPs, the anti-spoofing backfill and the
  * lifecycle policy (servers left suspended for billing, backups kept after backups were turned off).
  */
 export async function vpsJanitor(): Promise<{
@@ -1710,9 +1821,10 @@ export async function vpsJanitor(): Promise<{
   await prisma.vpsNodeMetric.deleteMany({ where: { ts: { lt: new Date(now - 31 * 86_400_000) } } });
   await prisma.vpsIpAddress.updateMany({
     where: { status: "QUARANTINE", releasedAt: { lt: new Date(now - 86_400_000) } },
-    data: { status: "FREE", releasedAt: null },
+    data: { status: "FREE" },
   });
   await recoverStaleVpsJobs(new Date(now));
+  await reconcileNetworks(new Date(now));
   await reconcileNetworkPolicy();
   const lifecycle = await enforceSuspendedServerLifecycle(new Date(now));
   const backupsPurged = await purgeBackupsTurnedOff(new Date(now));

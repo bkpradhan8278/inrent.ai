@@ -8,6 +8,7 @@ import {
   round1 as round,
   type BootMedia,
   type FirewallRule,
+  type GuestNetworkResult,
   type GuestSetupState,
   type IsoDownload,
   type IsoFile,
@@ -23,6 +24,7 @@ import {
   type VmUsage,
   type VncConsole,
 } from "./types";
+import { guestCommand } from "./guestNetwork";
 
 /**
  * Connections to pinned Proxmox APIs. TLS session resumption is OFF: on a resumed session Node
@@ -106,7 +108,8 @@ interface PveConfig {
   rateMbps?: number;
 }
 
-type Form = Record<string, string | number | boolean | undefined>;
+/** An array is sent as the same key repeated, which is how Proxmox takes list parameters. */
+type Form = Record<string, string | number | boolean | string[] | undefined>;
 
 export class ProxmoxDriver implements VirtDriver {
   readonly kind = "PROXMOX" as const;
@@ -140,6 +143,7 @@ export class ProxmoxDriver implements VirtDriver {
   private request<T>(method: string, path: string, form?: Form): Promise<T> {
     const body = form
       ? Object.entries(form)
+          .flatMap(([k, v]) => (Array.isArray(v) ? v : [v]).map((one) => [k, one] as const))
           .filter(([, v]) => v !== undefined)
           .map(
             ([k, v]) =>
@@ -1556,6 +1560,52 @@ export class ProxmoxDriver implements VirtDriver {
     if (/no such file|failed to open|cannot open|can't open|does not exist|cannot find/i.test(message)) return "pending";
     // Not running, timed out, VM still booting (or not running at all).
     return "no_agent";
+  }
+
+  /** How long the script in the guest may take (PowerShell starts slowly on a small server). */
+  private static readonly GUEST_NETWORK_MS = { linux: 60_000, windows: 120_000 };
+
+  async setGuestAddresses(
+    ref: string,
+    instanceId: string,
+    os: VpsGuestOs,
+    extra: string[],
+  ): Promise<GuestNetworkResult> {
+    const { command, input } = guestCommand(os, extra);
+    await this.assertOwned(ref, instanceId);
+    const agent = `${this.n}/qemu/${ref}/agent`;
+    // What a failed call says about the guest; a failure of the hypervisor itself is thrown again.
+    const refused = (e: unknown): GuestNetworkResult => {
+      // Proxmox did not accept the request itself: a fault of INRENT's, not of the guest.
+      if (e instanceof DriverError && / failed: 400\b/.test(e.message)) throw e;
+      const state = ProxmoxDriver.guestReadFailure(e);
+      if (state === "unobservable") return { state: "unsupported" };
+      // The agent answered, but could not run the command, or no longer knows it (it restarted).
+      return state === "pending" ? { state: "failed", detail: "the command could not be run" } : { state: "no_agent" };
+    };
+    let pid: number;
+    try {
+      const started = await this.request<{ pid: number }>("POST", `${agent}/exec`, { command, "input-data": input });
+      pid = started.pid;
+    } catch (e) {
+      return refused(e);
+    }
+    const deadline = Date.now() + ProxmoxDriver.GUEST_NETWORK_MS[os];
+    const interval = Number(process.env.PVE_POLL_MS ?? 1500);
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, interval));
+      let s: { exited?: number | boolean; exitcode?: number; signal?: number; "err-data"?: string };
+      try {
+        s = await this.request("GET", `${agent}/exec-status?pid=${pid}`);
+      } catch (e) {
+        return refused(e);
+      }
+      if (!s.exited) continue;
+      if (s.exitcode === 0) return { state: "applied" };
+      const lines = (s["err-data"] ?? "").split(/\r?\n/).map((l) => l.trim());
+      return { state: "failed", detail: lines.filter(Boolean).at(-1)?.slice(0, 200) || `exit code ${s.exitcode ?? "unknown"}` };
+    }
+    return { state: "failed", detail: "the server did not answer in time" };
   }
 
   async forgetCloudInitPassword(ref: string): Promise<void> {

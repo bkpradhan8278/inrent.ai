@@ -15,6 +15,7 @@ import {
 import { prisma, type Prisma, type TransactionClient } from "@inrent/db";
 import { notify } from "../notifications";
 import { emitServerEvent } from "./events";
+import { applyNetworkAfterStart } from "./ipPool";
 import { driverFor, type GuestSetupState } from "./virt";
 import { WINDOWS_FORGET_MAX_MS } from "./windows";
 
@@ -414,15 +415,20 @@ export async function checkGuestSetup(now = new Date()): Promise<{ ready: number
     const finished = track
       ? { ...nextTrack(track, "READY", now), setupOutcome: outcome }
       : null;
-    const moved = await prisma.vpsInstance.updateMany({
-      where: { id: inst.id, guestSetupStartedAt: started },
-      data: {
-        guestSetupStartedAt: null,
-        guestSetupNote: note,
-        ...(finished
-          ? { provisionStage: "READY", provision: finished as unknown as Prisma.InputJsonValue }
-          : {}),
-      },
+    const moved = await prisma.$transaction(async (tx) => {
+      const done = await tx.vpsInstance.updateMany({
+        where: { id: inst.id, guestSetupStartedAt: started },
+        data: {
+          guestSetupStartedAt: null,
+          guestSetupNote: note,
+          ...(finished
+            ? { provisionStage: "READY", provision: finished as unknown as Prisma.InputJsonValue }
+            : {}),
+        },
+      });
+      // Its extra addresses waited for the first boot. One that is off gets them when it starts.
+      if (done.count && inst.status === "RUNNING") await applyNetworkAfterStart(inst, tx, 0);
+      return done;
     });
     lastChecked.delete(inst.id);
     agentAnswered.delete(inst.id);
