@@ -1309,6 +1309,11 @@ describe("ProxmoxDriver", () => {
     expect(vms.get(Number(ref))!.config.cipassword).toBeUndefined();
     const told = calls.filter((c) => c.path.endsWith("/agent/exec")).at(-1)!.form.getAll("command");
     expect(Buffer.from(told.at(-1)!, "base64").toString("utf16le")).toContain("$only = 'plugins=cloudbaseinit.plugins.windows.extendvolumes.ExtendVolumesPlugin'");
+    const doneScript = Buffer.from(told.at(-1)!, "base64").toString("utf16le");
+    // Windows Update never restarts a customer's server in the night by itself.
+    expect(doneScript).toContain("Set-ItemProperty -Path $au -Name AUOptions -Type DWord -Value 3");
+    expect(doneScript).toContain("Name NoAutoRebootWithLoggedOnUsers -Type DWord -Value 1");
+    expect(doneScript).toContain("$au = 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU'");
     const del = calls.find((c) => c.method === "POST" && c.form.get("delete") === "cipassword")!;
     expect(del.path).toBe(`/nodes/pve1/qemu/${ref}/config`);
     // Again (a retried check) or for a VM that is gone: nothing to do, no error.

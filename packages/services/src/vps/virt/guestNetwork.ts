@@ -311,7 +311,8 @@ function powershell(script: string): string[] {
 }
 
 /**
- * Leaves Cloudbase-Init only the job it has at every boot (growing C: into the disk). Any change to
+ * Leaves Cloudbase-Init only the job it has at every boot (growing C: into the disk), and sets
+ * Windows Update to download and ask instead of restarting the server by itself. Any change to
  * Proxmox's cloud-init settings, removing the password included, gives the server a new instance
  * id, and the next start would run the first-boot plugins again: a random Administrator password
  * nobody knows, and a network card without its extra addresses.
@@ -329,6 +330,13 @@ try {
   if (-not $new.Contains($only)) { throw 'Cloudbase-Init has no plugins setting.' }
   if ($new -cne $text) { [IO.File]::WriteAllText($conf, $new) }
   if ([IO.File]::ReadAllText($conf) -cne $new) { throw 'The Cloudbase-Init settings were not saved.' }
+  # Windows Update downloads and asks, and never restarts the server on its own: a restart in the
+  # night stops what the customer runs (trading programs, for one). The customer installs updates
+  # when it suits them, and can change this.
+  $au = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
+  if (-not (Test-Path -LiteralPath $au)) { New-Item -Path $au -Force | Out-Null }
+  Set-ItemProperty -Path $au -Name AUOptions -Type DWord -Value 3
+  Set-ItemProperty -Path $au -Name NoAutoRebootWithLoggedOnUsers -Type DWord -Value 1
   exit 0
 } catch {
   [Console]::Error.WriteLine($_.Exception.Message)
