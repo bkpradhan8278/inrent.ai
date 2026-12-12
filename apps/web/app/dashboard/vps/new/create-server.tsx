@@ -261,8 +261,10 @@ export function CreateServer({
     : Boolean(selectedPlan && canOrder(selectedPlan));
   // A typed code must have been checked and be usable (the order would be refused otherwise).
   const couponOk = !coupon || Boolean(quote && !quote.couponError);
+  // The customer has to accept the Acceptable Use Policy before every order.
+  const [agreed, setAgreed] = React.useState(false);
   const ready = Boolean(
-    regionInfo && (fromIso ? isoInstall.allowed && isoInfo : selectedImage) && sizeOk && couponOk && !current?.error && nameOk && quote,
+    regionInfo && (fromIso ? isoInstall.allowed && isoInfo : selectedImage) && sizeOk && couponOk && !current?.error && nameOk && quote && agreed,
   );
   const planNames = new Map(catalog.plans.map((p) => [p.slug, p.name]));
 
@@ -846,6 +848,26 @@ export function CreateServer({
                 Wallet balance <strong className="font-semibold">{rupees(balance)}</strong>. Paid from the same wallet as your AI usage.
               </span>
             </div>
+            <label className="mt-4 flex cursor-pointer items-start gap-2 text-[12.5px] text-fg-muted" data-testid="accept-aup">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 shrink-0 accent-[var(--color-accent)]"
+                checked={agreed}
+                onChange={(e) => setAgreed(e.target.checked)}
+                disabled={pending || topUp.status !== "idle"}
+              />
+              <span>
+                I agree to the{" "}
+                <a href={hrefFor("/terms")} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-fg">
+                  Terms
+                </a>{" "}
+                and the{" "}
+                <a href={hrefFor("/acceptable-use")} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-fg">
+                  Acceptable Use Policy
+                </a>
+                . A server used for spam, attacks, scanning or other abuse is suspended without a refund.
+              </span>
+            </label>
             <div className="mt-4">
               {(enough && topUp.status === "idle") || pending ? (
                 <Button className="w-full" size="lg" disabled={!ready || pending} onClick={submit}>
