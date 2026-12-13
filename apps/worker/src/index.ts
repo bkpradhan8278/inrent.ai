@@ -4,7 +4,7 @@ import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { backfillInvoices, getServerEnv } from "@inrent/services";
-import { checkGuestSetup, checkNetflowCollector, claimVpsJob, collectVpsMetrics, enforceSuspendedServerLifecycle, enforceVpsBalances, meterVpsTraffic, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, sweepVpsDiscounts, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
+import { checkGuestSetup, checkNetflowCollector, claimVpsJob, evaluateAbuseRisk, collectVpsMetrics, enforceSuspendedServerLifecycle, enforceVpsBalances, meterVpsTraffic, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, sweepVpsDiscounts, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -128,6 +128,10 @@ const workers = [
         // Abuse monitoring: tells staff when the host's connection collector goes silent or is back.
         const collector = await checkNetflowCollector((msg, extra) => logger.warn(extra ?? {}, msg));
         if (collector) logger.warn({ collector }, "vps abuse collector");
+        // Scores every live server from the last minutes of samples; RED emails staff, a scan or
+        // flood quarantines the server (unless "vps.abuse_auto_quarantine" is off).
+        const risk = await evaluateAbuseRisk((msg, extra) => logger.warn(extra ?? {}, msg));
+        if (risk.red || risk.quarantined) logger.warn(risk, "vps abuse risk");
         break;
       }
       case "vps-discounts": {

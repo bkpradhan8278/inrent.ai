@@ -1975,6 +1975,9 @@ model VpsAbuseState {
   lastAlertLevel   VpsAbuseLevel?
   lastAlertAt      DateTime?
   lastAlertCodes   Json?
+  /// When the quarantine was last switched on or off: the janitor pushes the firewall until a push
+  /// queued after this has worked (reconcileNetworkPolicy).
+  policyChangedAt  DateTime?
 }
 
 enum VpsAbuseEventKind {

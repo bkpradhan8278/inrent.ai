@@ -273,7 +273,7 @@ describe("outbound SMTP (port 25)", () => {
     const { instance } = await order(user.id, org.id, "mail-1");
     await drain();
     expect(push).toHaveBeenCalledTimes(1);
-    expect(push.mock.calls[0]![5]).toEqual({ allowOutboundSmtp: false });
+    expect(push.mock.calls[0]![5]).toEqual({ allowOutboundSmtp: false, quarantined: false });
     expect((await getFirewall(org.id, instance.id)).outboundSmtpAllowed).toBe(false);
 
     const admin = await createUser({ platformRole: "SUPER_ADMIN" });
@@ -289,7 +289,7 @@ describe("outbound SMTP (port 25)", () => {
     });
     expect(job).toMatchObject({ maxAttempts: 12, payload: { reason: "smtp-policy" } });
     expect(await drain()).toEqual(["firewall.apply:done"]);
-    expect(push.mock.calls.at(-1)![5]).toEqual({ allowOutboundSmtp: true });
+    expect(push.mock.calls.at(-1)![5]).toEqual({ allowOutboundSmtp: true, quarantined: false });
     expect((await getFirewall(org.id, instance.id)).outboundSmtpAllowed).toBe(true);
     // Saving the same setting again pushes nothing.
     expect(await setOrgVpsPolicy(admin.id, org.id, { allowOutboundSmtp: true, ...limits })).toEqual({
@@ -326,7 +326,7 @@ describe("outbound SMTP (port 25)", () => {
     vi.restoreAllMocks();
     const push = vi.spyOn(SimulatorDriver.prototype, "applyFirewall");
     expect(await drain()).toEqual(["firewall.apply:done"]);
-    expect(push.mock.calls[0]![5]).toEqual({ allowOutboundSmtp: false });
+    expect(push.mock.calls[0]![5]).toEqual({ allowOutboundSmtp: false, quarantined: false });
     expect(await reconcileNetworkPolicy()).toBe(0);
   });
 

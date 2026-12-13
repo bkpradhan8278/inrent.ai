@@ -597,6 +597,7 @@ describe("ProxmoxDriver", () => {
       enable: "1",
       proto: "tcp",
       dport: "25",
+      log: "info",
       comment: ProxmoxDriver.SMTP_BLOCK_COMMENT,
     };
     const blocks = () => vm.rules.filter((r) => r.type === "out" && r.dport === "25");

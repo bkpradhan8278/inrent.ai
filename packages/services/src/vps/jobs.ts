@@ -270,14 +270,21 @@ async function addresses(instanceId: string): Promise<string[]> {
 
 /**
  * INRENT's network policy for a server, read fresh at push time (staff may have just changed it):
- * outbound port 25 stays blocked unless staff opened it for the organization.
+ * outbound port 25 stays blocked unless staff opened it for the organization, and a server in abuse
+ * quarantine sends nothing new.
  */
 async function networkPolicy(instanceId: string): Promise<NetworkPolicy> {
   const row = await prisma.vpsInstance.findUnique({
     where: { id: instanceId },
-    select: { organization: { select: { vpsAllowOutboundSmtp: true } } },
+    select: {
+      organization: { select: { vpsAllowOutboundSmtp: true } },
+      abuseState: { select: { quarantinedAt: true } },
+    },
   });
-  return { allowOutboundSmtp: row?.organization.vpsAllowOutboundSmtp === true };
+  return {
+    allowOutboundSmtp: row?.organization.vpsAllowOutboundSmtp === true,
+    quarantined: !!row?.abuseState?.quarantinedAt,
+  };
 }
 
 /** Pushes the server's whole network policy: anti-spoofing, the SMTP block and the customer's rules. */
@@ -1953,11 +1960,13 @@ export async function vpsJanitor(): Promise<{
 const NETWORK_POLICY_MIGRATIONS = [
   "20261128140000_vps_reapply_firewall",
   "20261129150000_vps_abuse_controls",
+  // The SMTP block is now logged, for the abuse-monitoring collector.
+  "20261213120000_vps_abuse_monitor",
 ];
 /** Attempts per backfill push: the back-off doubles from 15 s, so about 8.5 hours of retrying. */
 const NETWORK_POLICY_ATTEMPTS = 12;
 /** Reasons on firewall pushes nobody asked for; their failures never reach the customer. */
-const BACKGROUND_PUSH_REASONS = new Set(["anti-spoofing", "network-policy", "smtp-policy"]);
+const BACKGROUND_PUSH_REASONS = new Set(["anti-spoofing", "network-policy", "smtp-policy", "quarantine"]);
 /** Statuses whose VM is settled enough to take a firewall push (not mid-build or reinstall). */
 const PUSHABLE: VpsInstanceStatus[] = ["RUNNING", "STOPPED", "SUSPENDED", "ERROR"];
 
@@ -1969,6 +1978,8 @@ const PUSHABLE: VpsInstanceStatus[] = ["RUNNING", "STOPPED", "SUSPENDED", "ERROR
  * - Staff changing an organization's SMTP setting (vpsNetworkPolicyAt): every server of that
  *   organization built before the change, until a push queued after the change succeeded. A
  *   server that was mid-build at that moment is caught on the next run, once it has settled.
+ * - A server put into or taken out of abuse quarantine (VpsAbuseState.policyChangedAt), until a
+ *   push queued after that succeeded.
  * `organizationId` limits it to one organization (right after staff change its setting).
  * Returns how many pushes were queued.
  */
@@ -1994,6 +2005,21 @@ export async function reconcileNetworkPolicy(
       reason: "smtp-policy",
       where: { organizationId: o.id },
     }));
+  // Quarantine changes come first: they are the most urgent push a server can have.
+  const quarantine = await prisma.vpsAbuseState.findMany({
+    where: {
+      policyChangedAt: { not: null },
+      ...(opts.organizationId ? { instance: { organizationId: opts.organizationId } } : {}),
+    },
+    select: { instanceId: true, policyChangedAt: true },
+    take: 500,
+  });
+  for (const q of quarantine)
+    scopes.push({
+      since: q.policyChangedAt!,
+      reason: "quarantine",
+      where: { id: q.instanceId },
+    });
   if (rollout)
     scopes.unshift({
       since: rollout,
@@ -2039,7 +2065,7 @@ export async function reconcileNetworkPolicy(
         organizationId: sv.organizationId,
         payload: { reason: scope.reason },
         maxAttempts: NETWORK_POLICY_ATTEMPTS,
-        priority: VPS_JOB_PRIORITY.BACKGROUND,
+        priority: scope.reason === "quarantine" ? VPS_JOB_PRIORITY.REQUESTED : VPS_JOB_PRIORITY.BACKGROUND,
       })),
     });
     queued += servers.length;

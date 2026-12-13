@@ -177,6 +177,11 @@ export interface FirewallRule {
 export interface NetworkPolicy {
   /** Allow outbound TCP port 25. Off (blocked) unless staff opened it for the organization. */
   allowOutboundSmtp: boolean;
+  /**
+   * Abuse quarantine (staff, or automatic on a scan or flood): every new outbound connection is
+   * dropped. Replies and inbound keep working, so the customer can still log in and fix it.
+   */
+  quarantined?: boolean;
 }
 
 /** The policy a server gets when nothing says otherwise: port 25 blocked. */

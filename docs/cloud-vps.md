@@ -488,3 +488,25 @@ The collector on the Proxmox host (`infrastructure/proxmox/netflow`, runbook sec
 - **Samples.** `VpsNetflowSample` (per customer IP per minute: new connections out and in, distinct destinations and sources, the watched ports 22/23/25/445/1433/3306/3389/5900, top ports) and `VpsTapSample` (per VM per minute: packets and bytes sent and received, firewall drops of outbound mail and of the quarantine rule). An IP sample belongs to the server that held the address at that minute; a VM sample to the live server on that VMID (VM 110, the website, has none). Kept 30 days (`purgeAbuseData`, hourly in the janitor).
 - **Who had an IP when.** `VpsIpHolding` gets a row when a server takes an address (order, extra IP purchase) and it is closed when the server lets go of it: on delete once the VM is gone, and for a removed extra IP once it has left the server's allow-list, because until then its traffic is still that customer's. The hourly janitor repairs drift (`repairIpHoldings`). Rows are kept 5 years after they end: it is the record INRENT gives when CERT-In or the police ask who used an address at a given time. The connection log itself stays on the host for 180 days.
 - **Collector watch.** `VpsAbuseCollector` holds the last report. The worker job `vps-abuse` (every minute) emails staff once when nothing has arrived for 15 minutes and once when reports start again; nothing is sent before the collector has reported for the first time. A paused connection log (host disk over 90%) and missed events are written to the abuse log (`VpsAbuseEvent`, kept 2 years).
+
+## Abuse monitoring: risk, quarantine and complaints
+
+`packages/services/src/vps/abuse/risk.ts`, run every minute by the worker job `vps-abuse` (`evaluateAbuseRisk`). Every live server gets a score and a level in `VpsAbuseState` from the last 10 minutes of collector samples, its IPs' blocklist results and its open complaints. High CPU on its own is usage and is never a reason.
+
+| Reason | Rule | Level |
+|---|---|---|
+| SCAN | distinct destinations on ports 22, 23, 445, 1433, 3306, 3389, 5900 in one minute | ≥ 50 YELLOW, ≥ 200 RED |
+| FANOUT | distinct destinations on any port in one minute | ≥ 800 YELLOW, ≥ 3 000 RED |
+| FLOOD | packets sent in one minute with an average under 300 bytes | ≥ 10 000/s YELLOW, ≥ 50 000/s RED |
+| SMTP | blocked port 25 attempts in 10 minutes (the SMTP rule is logged for this) | ≥ 10 YELLOW, ≥ 100 RED |
+| OUT_SPIKE | last hour's outbound ≥ 5 GB and ≥ 10 times the usual hour of the past 7 days (no usual before a day of history) | YELLOW |
+| BLOCKLIST | an IP listed on Spamhaus, SpamCop, Barracuda (or AbuseIPDB ≥ 75) / on another list | RED / YELLOW |
+| COMPLAINT | open complaints in 30 days | 1 YELLOW, ≥ 2 RED |
+| WATCH | account under 7 days old; no online payment yet; 3 or more servers | 10 points each, never a level |
+
+Score: 60 per RED reason, 25 per YELLOW one, plus the watch points. A level that rises, or a new reason, writes an `ALERT` to the abuse log once per episode. A RED server emails staff (`[INRENT ABUSE RED] …`), again after 6 hours or at once when a new reason appears.
+
+- **Quarantine.** A RED SCAN, FANOUT or FLOOD quarantines the server automatically (PlatformSetting `vps.abuse_auto_quarantine`, on unless `off`; staff switch it on the abuse monitor). The server's firewall gets an INRENT rule at the very top that drops every new outbound connection (`ProxmoxDriver.QUARANTINE_COMMENT`, logged); established connections and inbound still work, so the customer can log in and clean it up. The push is a `firewall.apply` job with reason `quarantine` (its failure never shows to the customer); `VpsAbuseState.policyChangedAt` makes the hourly `reconcileNetworkPolicy` queue it again until a push after the change worked. Staff and the customer's admins are told. Staff can quarantine by hand and release on the abuse monitor; both are audited.
+- **Suspend for abuse** is the existing staff suspension (server off, disk kept, never deleted automatically) plus a `SUSPEND` entry with the reason.
+- **Complaints** (`VpsAbuseComplaint`) are tied to whoever held the IP when it happened (`VpsIpHolding`), else when it was received. Open ones count towards the server's risk until staff mark them actioned or dismissed.
+- **The SMTP rule is now logged** (`log: info`) so its drops reach the collector. Servers built before migration `20261213120000_vps_abuse_monitor` get it through the usual policy rollout push.

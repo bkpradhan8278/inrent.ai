@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { Prisma, prisma } from "@inrent/db";
+import { prisma, type Prisma } from "@inrent/db";
 import { getServerEnv } from "../../env";
 import { ipHolderAt } from "./holdings";
 import { emailAbuseStaff, type AbuseLog } from "./staffEmail";

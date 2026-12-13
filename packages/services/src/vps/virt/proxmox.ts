@@ -1158,20 +1158,28 @@ export class ProxmoxDriver implements VirtDriver {
   /** Comment on the INRENT rule that drops outbound SMTP (customers cannot edit or remove it). */
   static readonly SMTP_BLOCK_COMMENT = "INRENT: outbound SMTP (TCP 25) blocked, ask support to open it";
 
-  /** INRENT's own rules, which sit above the customer's in the VM firewall. */
+  /** Comment on the INRENT rule that drops all new outbound connections of a quarantined server. */
+  static readonly QUARANTINE_COMMENT = "INRENT: quarantine, outbound blocked (abuse), ask support";
+
+  /**
+   * INRENT's own rules, which sit above the customer's in the VM firewall. Both are logged ("info"),
+   * so their drops reach pve-firewall.log, where the abuse-monitoring collector counts them.
+   */
   static policyRules(policy: NetworkPolicy): Record<string, string | number>[] {
-    return policy.allowOutboundSmtp
-      ? []
-      : [
-          {
-            type: "out",
-            action: "DROP",
-            enable: 1,
-            proto: "tcp",
-            dport: "25",
-            comment: ProxmoxDriver.SMTP_BLOCK_COMMENT,
-          },
-        ];
+    const rules: Record<string, string | number>[] = [];
+    if (policy.quarantined)
+      rules.push({ type: "out", action: "DROP", enable: 1, log: "info", comment: ProxmoxDriver.QUARANTINE_COMMENT });
+    if (!policy.allowOutboundSmtp)
+      rules.push({
+        type: "out",
+        action: "DROP",
+        enable: 1,
+        proto: "tcp",
+        dport: "25",
+        log: "info",
+        comment: ProxmoxDriver.SMTP_BLOCK_COMMENT,
+      });
+    return rules;
   }
 
   async applyFirewall(
