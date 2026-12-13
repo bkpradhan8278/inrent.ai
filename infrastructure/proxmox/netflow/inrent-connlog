@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# Searches INRENT's connection log (written by inrent-netflow) for police / CERT-In requests.
+#
+#   inrent-connlog 203.174.23.92
+#   inrent-connlog 203.174.23.92 --from 2026-12-01 --to 2026-12-02T06:30
+#   inrent-connlog 203.174.23.92/30 --from 2026-12-01T10:00:00Z
+#
+# Prints every line where the address (or any address in the block) is the source or the
+# destination, from plain and gzipped files, in time order. Times are UTC; --from is inclusive,
+# --to is exclusive. A time without a zone is read as UTC.
+import argparse
+import gzip
+import ipaddress
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+
+CONN_DIR = "/var/log/inrent/conn"
+NAME = re.compile(r"^conn-(\d{8})\.log(\.gz)?$")
+
+
+def parse_time(s):
+    s = s.strip()
+    if s.endswith("Z") or s.endswith("z"):
+        s = s[:-1] + "+00:00"
+    t = datetime.fromisoformat(s)
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return t.astimezone(timezone.utc)
+
+
+def log_files(directory, start=None, end=None):
+    """[(day, path)] sorted by day; a day with both a plain and a .gz file uses the .gz."""
+    days = {}
+    for name in os.listdir(directory):
+        m = NAME.match(name)
+        if not m:
+            continue
+        day = datetime.strptime(m.group(1), "%Y%m%d").replace(tzinfo=timezone.utc)
+        if start is not None and day + timedelta(days=1) <= start:
+            continue
+        if end is not None and day >= end:
+            continue
+        if m.group(2) or day not in days:
+            days[day] = os.path.join(directory, name)
+    return sorted(days.items())
+
+
+def matches(line, net, start, end):
+    f = line.split()
+    if len(f) < 3:
+        return False
+    try:
+        t = parse_time(f[0])
+    except ValueError:
+        return False
+    if (start is not None and t < start) or (end is not None and t >= end):
+        return False
+    for tok in f[2:]:
+        try:
+            if ipaddress.IPv4Address(tok) in net:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def search(directory, net, start=None, end=None):
+    for _, path in log_files(directory, start, end):
+        opener = gzip.open if path.endswith(".gz") else open
+        with opener(path, "rt", encoding="ascii", errors="replace") as f:
+            for line in f:
+                if matches(line, net, start, end):
+                    yield line.rstrip("\n")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="inrent-connlog", description="Search the connection log.")
+    ap.add_argument("ip", help="IPv4 address or CIDR block")
+    ap.add_argument("--from", dest="start", help="ISO time, inclusive (UTC unless a zone is given)")
+    ap.add_argument("--to", dest="end", help="ISO time, exclusive")
+    ap.add_argument("--dir", default=CONN_DIR, help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    try:
+        net = ipaddress.IPv4Network(a.ip, strict=False)
+        start = parse_time(a.start) if a.start else None
+        end = parse_time(a.end) if a.end else None
+    except ValueError as e:
+        ap.error(str(e))
+    try:
+        for line in search(a.dir, net, start, end):
+            print(line)
+    except BrokenPipeError:
+        sys.stderr.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

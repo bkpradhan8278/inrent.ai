@@ -48,6 +48,34 @@ routes and ARP answers in place. Proxmox's network tool switches forwarding off 
 address, and the script switches it back on. To undo everything:
 `/root/inrent-net-backup-20261207/rollback.sh` (customer servers lose their network).
 
+## Abuse monitoring collector
+
+`inrent-netflow` runs on pve as a systemd service. It records connection metadata only: time,
+protocol, addresses and ports. It never records contents.
+
+- **Connection log:** one line for every new connection to or from a customer address, in
+  `/var/log/inrent/conn/conn-YYYYMMDD.log` (UTC days). Older days are gzipped. Files are kept
+  180 days, as the CERT-In directions of 28 April 2022 require, and deleted after 181 days. If the
+  disk is over 90% full, writing stops until it is under 85%; the website shows this.
+- **Counts:** every minute it sends per-address and per-server counts to the website, signed with
+  the key in `/etc/inrent/netflow.env`. Batches that cannot be sent wait in
+  `/var/lib/inrent/netflow/spool/` (one day at most) and go out when the website answers again.
+- **Customer addresses** come from `/etc/inrent/customer-ips`; the service rereads it when it changes.
+
+**Install or update** (pve, from a checkout of this repository):
+`bash infrastructure/proxmox/netflow/install.sh`. The first run creates `/etc/inrent/netflow.env`
+with placeholders. Put the website's URL and key in it, then run the script again; it starts the
+service only when the key is set. Running it again is safe and never overwrites that file.
+
+**Search** (police or CERT-In requests): `inrent-connlog 203.174.23.92 --from 2026-12-01 --to 2026-12-02`.
+It also takes a block such as `203.174.23.92/30`. Times are UTC unless you add a zone such as
+`+05:30`; `--from` is included, `--to` is not. It reads plain and gzipped files and prints in time order.
+
+**Check it runs:** `systemctl status inrent-netflow` and `journalctl -u inrent-netflow`. It writes a
+line per hour and when something changes. The website shows when the host last reported.
+
+The files are in [`infrastructure/proxmox/netflow/`](../infrastructure/proxmox/netflow/).
+
 ## How things are set up today
 
 Read from the host on 2 Dec 2026. Re-check them the week before the move (the commands are in

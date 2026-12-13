@@ -1,0 +1,14 @@
+[Unit]
+Description=INRENT abuse monitoring collector (connection log and per-minute counts)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/inrent-netflow
+Restart=always
+RestartSec=5
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
