@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { areaPath, barRects, linePath, linePoints, niceMax, xAt, yAt, type ChartBox } from "./chart-math";
+import { areaPath, barRects, linePath, linePoints, niceMax, xAt, yAt, type ChartBox } from "@/app/admin/abuse/[id]/chart-math";
 
 const box: ChartBox = { width: 100, height: 50, pad: 0 };
 
