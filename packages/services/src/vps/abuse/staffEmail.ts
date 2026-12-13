@@ -14,7 +14,7 @@ export async function emailAbuseStaff(
   intro: string,
   body: string[],
   log: AbuseLog,
-  action: { label: string; path: string } = { label: "Open the abuse monitor", path: "/abuse" },
+  action: { label: string; path: `/${string}` } = { label: "Open the abuse monitor", path: "/abuse" },
 ): Promise<boolean> {
   const recipients = await vpsStaffRecipients();
   let sent = 0;
