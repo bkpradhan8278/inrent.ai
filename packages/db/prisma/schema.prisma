@@ -1560,6 +1560,7 @@ model VpsInstance {
   snapshots        VpsSnapshot[]
   couponRedemption VpsCouponRedemption?
   traffic          VpsInstanceTraffic?
+  abuseState       VpsAbuseState?
 
   @@index([organizationId, deletedAt])
   @@index([nodeId])
@@ -1884,4 +1885,200 @@ model VpsSnapshot {
   createdAt  DateTime          @default(now())
 
   @@index([instanceId, kind])
+}
+
+// Abuse monitoring (docs/cloud-vps.md, "Abuse monitoring: data and ingest"). A collector on the
+// hypervisor reports per-minute connection and packet counts; only metadata is kept, never contents.
+// The instanceId and organizationId columns here are plain ids without a foreign key, so the record
+// stays when a server or customer is deleted.
+
+/// Connections of one customer IP in one minute (from conntrack). Kept 30 days.
+model VpsNetflowSample {
+  minute         DateTime
+  ip             String
+  /// The server that held the IP at that minute (VpsIpHolding); null when nobody did.
+  instanceId     String?  @db.Uuid
+  nodeId         String?  @db.Uuid
+  outNew         Int
+  outTcpNew      Int
+  outUdpNew      Int
+  outDistinctDst Int
+  inNew          Int
+  inDistinctSrc  Int
+  /// { "22": { "conns": n, "distinctDst": n }, ... } for the ports the collector watches.
+  ports          Json
+  /// [[port, conns], ...]
+  topOutPorts    Json
+  topInPorts     Json
+  receivedAt     DateTime @default(now())
+
+  @@id([ip, minute])
+  @@index([instanceId, minute])
+  @@index([minute])
+}
+
+/// Packet counters of one VM's network device in one minute (from the tap). Kept 30 days.
+model VpsTapSample {
+  minute          DateTime
+  nodeId          String   @db.Uuid
+  /// The Proxmox VMID; samples of VMs that are not customer servers have no instanceId.
+  vmid            String
+  instanceId      String?  @db.Uuid
+  txPackets       BigInt
+  txBytes         BigInt
+  rxPackets       BigInt
+  rxBytes         BigInt
+  smtpDrops       Int
+  quarantineDrops Int
+  receivedAt      DateTime @default(now())
+
+  @@id([nodeId, vmid, minute])
+  @@index([instanceId, minute])
+  @@index([minute])
+}
+
+/// Which customer held a public IP and when: the record kept for CERT-In, 5 years after `to`.
+model VpsIpHolding {
+  id             String    @id @default(uuid()) @db.Uuid
+  address        String
+  instanceId     String    @db.Uuid
+  organizationId String    @db.Uuid
+  from           DateTime
+  /// Null while the server still holds the address.
+  to             DateTime?
+
+  @@index([address, from])
+  @@index([instanceId])
+  @@index([to])
+}
+
+enum VpsAbuseLevel {
+  GREEN
+  YELLOW
+  RED
+}
+
+/// A server's current abuse standing (one row per server).
+model VpsAbuseState {
+  instanceId       String         @id @db.Uuid
+  instance         VpsInstance    @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  score            Int            @default(0)
+  level            VpsAbuseLevel  @default(GREEN)
+  /// [{ code, level, text }, ...]
+  reasons          Json           @default("[]")
+  evaluatedAt      DateTime       @default(now())
+  quarantinedAt    DateTime?
+  quarantineReason String?
+  /// A user id, or "auto".
+  quarantinedBy    String?
+  lastAlertLevel   VpsAbuseLevel?
+  lastAlertAt      DateTime?
+  lastAlertCodes   Json?
+}
+
+enum VpsAbuseEventKind {
+  SIGNAL
+  ALERT
+  QUARANTINE
+  RELEASE
+  SUSPEND
+  UNSUSPEND
+  BLOCKLIST_LISTED
+  BLOCKLIST_CLEARED
+  COMPLAINT
+  NOTE
+  COLLECTOR
+}
+
+/// The abuse log. Kept 2 years.
+model VpsAbuseEvent {
+  id             String            @id @default(uuid()) @db.Uuid
+  createdAt      DateTime          @default(now())
+  kind           VpsAbuseEventKind
+  level          VpsAbuseLevel?
+  instanceId     String?           @db.Uuid
+  organizationId String?           @db.Uuid
+  ip             String?
+  message        String
+  data           Json?
+  actorUserId    String?
+
+  @@index([createdAt])
+  @@index([instanceId, createdAt])
+  @@index([kind, createdAt])
+}
+
+enum IpBlocklistState {
+  LISTED
+  CLEAN
+  ERROR
+  REFUSED
+}
+
+/// The last check of one IP on one public blocklist.
+model IpBlocklistStatus {
+  ip          String
+  /// The list's key, e.g. "spamhaus-zen".
+  list        String
+  status      IpBlocklistState
+  detail      String           @default("")
+  checkedAt   DateTime
+  listedSince DateTime?
+
+  @@id([ip, list])
+}
+
+enum VpsAbuseCategory {
+  SPAM
+  SCAN
+  BRUTE_FORCE
+  DDOS
+  PHISHING
+  MALWARE
+  COPYRIGHT
+  OTHER
+}
+
+enum VpsAbuseComplaintStatus {
+  OPEN
+  ACTIONED
+  DISMISSED
+}
+
+/// An abuse report received about one of our IPs. Kept 2 years.
+model VpsAbuseComplaint {
+  id             String                  @id @default(uuid()) @db.Uuid
+  receivedAt     DateTime
+  occurredAt     DateTime?
+  ip             String
+  reporter       String
+  category       VpsAbuseCategory
+  description    String
+  evidence       String                  @default("")
+  status         VpsAbuseComplaintStatus @default(OPEN)
+  instanceId     String?                 @db.Uuid
+  organizationId String?                 @db.Uuid
+  createdBy      String
+  handledBy      String?
+  handledAt      DateTime?
+  resolution     String?
+  createdAt      DateTime                @default(now())
+
+  @@index([status, receivedAt])
+  @@index([ip])
+  @@index([createdAt])
+}
+
+/// The collector's last report (one row, id "default").
+model VpsAbuseCollector {
+  id              String    @id @default("default")
+  lastSeenAt      DateTime?
+  node            String    @default("")
+  logPaused       Boolean   @default(false)
+  /// Events the collector could not read, added up over all reports.
+  eventsLostTotal BigInt    @default(0)
+  lastLostEventAt DateTime?
+  /// When the "collector silent" alert went out; cleared with the "back" alert.
+  silentAlertAt   DateTime?
+  updatedAt       DateTime  @updatedAt
 }
