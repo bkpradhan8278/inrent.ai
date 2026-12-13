@@ -14,6 +14,7 @@
 import collections
 import gzip
 import hashlib
+import http.client
 import hmac
 import ipaddress
 import json
@@ -22,6 +23,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -173,8 +175,10 @@ class Dedup:
             self.seen = {k: t for k, t in self.seen.items() if t >= cut}
             self.pruned = now
         t = self.seen.get(key)
-        self.seen[key] = now
-        return t is None or now - t > self.window
+        if t is None or now - t > self.window:
+            self.seen[key] = now      # a duplicate keeps the first-seen time: the window is really 2 s
+            return True
+        return False
 
 
 def is_overrun(stderr_line):
@@ -289,7 +293,7 @@ class ConnLog:
 
     def rotate(self, now):
         day = utc(now).strftime("%Y%m%d")
-        if day != self.day:
+        if self.day is None or day > self.day:      # never back to an earlier day (clock step, lock race)
             self.close()
             self.day = day
 
@@ -299,7 +303,7 @@ class ConnLog:
             return
         self.rotate(now)
         if self.f is None:
-            self.f = open(self.path(self.day), "a", encoding="ascii")
+            self.f = open(self.path(self.day), "a", encoding="ascii", buffering=1)
         self.f.write(f"{iso(now)} {fields}\n")
 
     def flush(self):
@@ -313,8 +317,11 @@ class ConnLog:
 
     def housekeep(self, now):
         """Gzips plain files of earlier days and deletes files older than KEEP_DAYS.
-        Call rotate(now) first (under the writer's lock) so no earlier day is still open."""
+        Only days before the writer's current day are touched, so a file the writer has open is never
+        gzipped or removed; the writer never goes back to an earlier day."""
         today = utc(now).date()
+        if self.day is not None:
+            today = min(today, datetime.strptime(self.day, "%Y%m%d").date())
         for name in sorted(os.listdir(self.dir)):
             m = self.NAME.match(name)
             if not m:
@@ -328,9 +335,17 @@ class ConnLog:
                 os.remove(p)
             elif not m.group(2) and day < today:
                 gz = p + ".gz"
-                with open(p, "rb") as src, gzip.open(gz + ".tmp", "wb") as dst:
-                    shutil.copyfileobj(src, dst, 1 << 20)
-                os.replace(gz + ".tmp", gz)
+                if os.path.exists(gz):
+                    # the day was archived before: append a new gzip member, never replace it
+                    with open(p, "rb") as src, open(gz, "ab") as out:
+                        with gzip.GzipFile(fileobj=out, mode="wb") as dst:
+                            shutil.copyfileobj(src, dst, 1 << 20)
+                        out.flush()
+                        os.fsync(out.fileno())
+                else:
+                    with open(p, "rb") as src, gzip.open(gz + ".tmp", "wb") as dst:
+                        shutil.copyfileobj(src, dst, 1 << 20)
+                    os.replace(gz + ".tmp", gz)
                 os.remove(p)
 
 
@@ -382,6 +397,8 @@ def parse_fw_line(line):
     if len(parts) < 6 or not parts[0].isdigit():
         return None
     rest = parts[5]
+    if rest.startswith("policy "):
+        rest = rest[len("policy "):]
     if not rest.startswith("DROP:"):
         return None
     if "PROTO=TCP" in rest.split() and "DPT=25" in rest.split():
@@ -459,16 +476,25 @@ class Collector:
         self.taps = None
         self.taps_at = None
         self.events = 0
+        self.sent_through = 0   # minutes before this were already reported
+
+    def _minute(self, now):
+        """The minute `now` belongs to, but never one that was already sent: a late event counts in
+        the open minute (the server treats a resent minute as a replacement)."""
+        return max(now - now % 60, self.sent_through)
 
     def on_event(self, ev, now):
-        minute = now - now % 60
         with self.lock:
+            minute = self._minute(now)
             out_c = ev.src in self.customers
             in_c = ev.dst in self.customers
             if not (out_c or in_c) or not self.dedup.is_new(ev.key(), now):
                 return
             self.events += 1
-            self.connlog.write(now, ev.log_fields())
+            try:
+                self.connlog.write(now, ev.log_fields())
+            except (OSError, ValueError) as e:
+                log_limited("connlog", "connection log write failed: %s", e)
             if out_c:
                 self._ip(minute, ev.src).outbound(ev)
             if in_c:
@@ -484,8 +510,8 @@ class Collector:
         hit = parse_fw_line(line)
         if hit is None:
             return
-        minute = now - now % 60
         with self.lock:
+            minute = self._minute(now)
             d = self.drops.setdefault((minute, hit[0]), [0, 0])
             d[0 if hit[1] == "smtp" else 1] += 1
 
@@ -499,6 +525,7 @@ class Collector:
         with self.lock:
             self.connlog.rotate(now)
             self.connlog.flush()
+            self.sent_through = max(self.sent_through, current)
             done = sorted(k for k in self.ips if k[0] < current)
             ips = [self.ips.pop(k).sample(k[0], k[1]) for k in done]
             drop_keys = [k for k in self.drops if k[0] < current]
@@ -560,13 +587,24 @@ class Spool:
         return name
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would turn a 301/302/303 POST into a body-less GET; a redirect is returned as a status."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def http_post(url, body, headers):
-    """Returns the HTTP status; raises OSError on network errors."""
+    """Returns the HTTP status (a 3xx too: redirects are not followed); raises OSError on network errors."""
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
+        with OPENER.open(req, timeout=HTTP_TIMEOUT) as r:
             return r.status
     except urllib.error.HTTPError as e:
+        e.close()
         return e.code
 
 
@@ -602,7 +640,7 @@ class Sender:
             try:
                 status = self.post(self.url, body, self.headers(body))
                 result = classify(status)
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, http.client.HTTPException) as e:
                 status, result = type(e).__name__, "retry"
             if result == "retry":
                 if not self.failing:
@@ -620,6 +658,25 @@ class Sender:
 
 
 # ---------------------------------------------------------------- threads
+
+_last_logged = {}
+
+
+def log_limited(name, msg, *args, every=60.0, clock=time.monotonic):
+    """Logs an error at most once per `every` seconds per `name`."""
+    now = clock()
+    if now - _last_logged.get(name, -every) >= every:
+        _last_logged[name] = now
+        log.error(msg, *args)
+
+
+def guarded(name, step):
+    """Runs one loop iteration; any exception is logged (rate-limited) and the loop goes on."""
+    try:
+        step()
+    except Exception as e:
+        log_limited(name, "%s: %s: %s", name, type(e).__name__, e)
+        time.sleep(1)
 
 def conntrack_reader(collector, clock=time.time):
     use_b = True
@@ -645,9 +702,12 @@ def conntrack_reader(collector, clock=time.time):
         t = threading.Thread(target=errors, daemon=True)
         t.start()
         for line in p.stdout:
-            ev = parse_conntrack_line(line)
-            if ev is not None:
-                collector.on_event(ev, clock())
+            try:
+                ev = parse_conntrack_line(line)
+                if ev is not None:
+                    collector.on_event(ev, clock())
+            except Exception as e:
+                log_limited("conntrack", "conntrack reader: %s: %s", type(e).__name__, e)
         rc = p.wait()
         t.join(timeout=2)
         if use_b and bad_option and clock() - started < 5:
@@ -659,7 +719,8 @@ def conntrack_reader(collector, clock=time.time):
 
 def fw_tailer(collector, path=FW_LOG, clock=time.time):
     tail = Tailer(path)
-    while True:
+
+    def step():
         try:
             for line in tail.poll():
                 collector.on_fw_line(line, clock())
@@ -669,21 +730,44 @@ def fw_tailer(collector, path=FW_LOG, clock=time.time):
             collector.connlog.flush()
         time.sleep(1)
 
+    while True:
+        guarded("firewall tailer", step)
+
+
+def sender_step(sender, batches, timeout=60):
+    try:
+        body = batches.get(timeout=timeout)
+        sender.spool.save(body)
+    except queue.Empty:
+        pass
+    except OSError as e:
+        log.error("spool: %s", e)
+    if sender.url and sender.key:
+        try:
+            sender.flush()
+        except OSError as e:
+            log.error("spool: %s", e)
+
 
 def sender_loop(sender, batches):
     while True:
+        guarded("sender", lambda: sender_step(sender, batches))
+
+
+def housekeep_async(connlog, now, previous=None):
+    """Gzips and prunes in a background thread, one run at a time; skipped while the last one runs."""
+    if previous is not None and previous.is_alive():
+        return previous
+
+    def run():
         try:
-            body = batches.get(timeout=60)
-            sender.spool.save(body)
-        except queue.Empty:
-            pass
-        except OSError as e:
-            log.error("spool: %s", e)
-        if sender.url and sender.key:
-            try:
-                sender.flush()
-            except OSError as e:
-                log.error("spool: %s", e)
+            connlog.housekeep(now)
+        except Exception as e:
+            log_limited("housekeep", "connection log housekeeping: %s: %s", type(e).__name__, e)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
 
 
 class CustomerWatch:
@@ -725,6 +809,9 @@ def main():
     if not url or not key or PLACEHOLDER in (url, key):
         log.error("NETFLOW_URL / NETFLOW_KEY not set in %s: recording and spooling only", ENV_FILE)
         url = key = ""
+    elif not url.startswith("https://"):
+        log.error("NETFLOW_URL must start with https://: recording and spooling only")
+        url = key = ""
     for d in (CONN_DIR, SPOOL_DIR):
         os.makedirs(d, mode=0o750, exist_ok=True)
 
@@ -735,22 +822,39 @@ def main():
     sender = Sender(Spool(SPOOL_DIR), url, key)
     batches = queue.Queue(maxsize=10)
 
-    for target, args in ((conntrack_reader, (collector,)), (fw_tailer, (collector,)),
-                         (sender_loop, (sender, batches))):
-        threading.Thread(target=target, args=args, daemon=True).start()
+    threads = [threading.Thread(target=t, args=a, daemon=True, name=t.__name__)
+               for t, a in ((conntrack_reader, (collector,)), (fw_tailer, (collector,)),
+                            (sender_loop, (sender, batches)))]
+    for t in threads:
+        t.start()
+
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    hk = None
 
     collector.build_batch(time.time(), read_taps())   # first tap reading; nothing has ended yet
     last_summary = time.time()
     while True:
         now = time.time()
-        time.sleep(60 - now % 60 + 1)
+        stop.wait(60 - now % 60 + 1)
+        if stop.is_set():
+            with collector.lock:      # keep what is buffered; the open minute is counted again after restart
+                connlog.flush()
+                connlog.close()
+            log.info("stopping on signal")
+            sys.exit(0)
+        dead = [t.name for t in threads if not t.is_alive()]
+        if dead:
+            log.error("thread %s died: exiting so systemd restarts the service", ", ".join(dead))
+            with collector.lock:
+                connlog.flush()
+                connlog.close()
+            sys.exit(1)
         now = time.time()
         watch.check(collector)
         batch = collector.build_batch(now, read_taps())
-        try:
-            connlog.housekeep(now)
-        except OSError as e:
-            log.error("connection log housekeeping: %s", e)
+        hk = housekeep_async(connlog, now, hk)
         body = encode_batch(batch)
         try:
             batches.put_nowait(body)

@@ -9,10 +9,12 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import queue
 import os
 import shutil
 import tempfile
 import unittest
+import unittest.mock
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 
@@ -422,3 +424,104 @@ class ConnlogSearchTests(TempDir):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HostFixTests(TempDir):
+    def test_sender_survives_a_malformed_http_answer(self):      # (a)
+        import http.client
+        spool = nf.Spool(self.d)
+        spool.save(b"{}")
+        calls = []
+
+        def post(url, body, headers):
+            calls.append(1)
+            if len(calls) == 1:
+                raise http.client.BadStatusLine("garbage")
+            return 200
+
+        s = nf.Sender(spool, "https://x/", "k", post=post)
+        q = queue.Queue()
+        nf.sender_step(s, q, timeout=0)
+        self.assertEqual(len(spool.files()), 1)
+        nf.sender_step(s, q, timeout=0)
+        self.assertEqual((len(calls), spool.files()), (2, []))
+
+    def test_guarded_step_swallows_any_exception(self):
+        def boom():
+            raise RuntimeError("x")
+        with unittest.mock.patch.object(nf.time, "sleep"):
+            nf.guarded("t", boom)
+
+    def test_housekeep_appends_to_an_archived_day(self):          # (b)
+        gz = os.path.join(self.d, "conn-20261212.log.gz")
+        with gzip.open(gz, "wt") as f:
+            f.write("old line\n")
+        with open(os.path.join(self.d, "conn-20261212.log"), "w") as f:
+            f.write("new line\n")
+        nf.ConnLog(self.d).housekeep(T0)
+        self.assertEqual(os.listdir(self.d), ["conn-20261212.log.gz"])
+        with gzip.open(gz, "rt") as f:
+            self.assertEqual(f.read(), "old line\nnew line\n")
+
+    def test_rotate_never_goes_back_and_open_file_is_kept(self):
+        w = nf.ConnLog(self.d, disk_usage=lambda p: Usage(100, 10, 90))
+        w.write(T0, "a")
+        w.rotate(T0 - 86400 * 2)
+        self.assertEqual(w.day, "20261213")
+        w.housekeep(T0 + 86400 * 3)    # the clock ran ahead of the writer: its open day stays plain
+        self.assertEqual(os.listdir(self.d), ["conn-20261213.log"])
+        w.close()
+
+    def test_policy_drop_line(self):                              # (c)
+        line = ("101 6 tap101i0-OUT 13/Dec/2026:10:00:00 +0530 policy DROP: IN=fwbr101i0 OUT=fwbr101i0 "
+                "PHYSIN=tap101i0 PHYSOUT=fwln101i0 SRC=203.174.23.95 DST=1.2.3.4 LEN=60 PROTO=TCP "
+                "SPT=50000 DPT=443 SYN")
+        self.assertEqual(nf.parse_fw_line(line), ("101", "quarantine"))
+        self.assertEqual(nf.parse_fw_line(line.replace("DPT=443", "DPT=25")), ("101", "smtp"))
+
+    def test_redirect_is_not_followed_or_delivered(self):          # (d)
+        import http.server
+        import threading
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(301)
+                self.send_header("Location", "/there")
+                self.end_headers()
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_port}/"
+        self.assertEqual(nf.http_post(url, b"{}", {}), 301)
+        spool = nf.Spool(self.d)
+        spool.save(b"{}")
+        s = nf.Sender(spool, url, "k")
+        self.assertEqual(s.flush(), 0)
+        self.assertEqual(len(spool.files()), 1)
+
+    def test_dedup_keeps_first_seen_time(self):
+        d = nf.Dedup()
+        k = ("tcp", "a", 1, "b", 2)
+        self.assertTrue(d.is_new(k, T0))
+        self.assertFalse(d.is_new(k, T0 + 1.5))
+        self.assertTrue(d.is_new(k, T0 + 2.5))      # 2.5 s after the first, not 1 s after the last
+
+    def test_late_event_counts_in_the_open_minute(self):          # (e)
+        c = collector()
+        e = nf.parse_conntrack_line(TCP)
+        c.on_event(e, T0 + 1)
+        c.build_batch(T0 + 61)
+        c.on_event(nf.parse_conntrack_line(TCP + " zone=2"), T0 + 30)   # late, minute already sent
+        self.assertEqual([k[0] for k in c.ips], [T0 + 60 - T0 % 60])
+        c.on_fw_line(FW.format(vm=101, chain="OUT", verdict="DROP", proto="TCP", dpt=25), T0 + 30)
+        self.assertEqual([k[0] for k in c.drops], [T0 + 60 - T0 % 60])
