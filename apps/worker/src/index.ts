@@ -4,7 +4,7 @@ import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { backfillInvoices, getServerEnv } from "@inrent/services";
-import { checkGuestSetup, checkNetflowCollector, claimVpsJob, collectVpsMetrics, enforceSuspendedServerLifecycle, enforceVpsBalances, meterVpsTraffic, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, sweepVpsDiscounts, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
+import { checkBlocklists, checkGuestSetup, checkNetflowCollector, claimVpsJob, collectVpsMetrics, enforceSuspendedServerLifecycle, enforceVpsBalances, meterVpsTraffic, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, sweepVpsDiscounts, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -130,6 +130,13 @@ const workers = [
         if (collector) logger.warn({ collector }, "vps abuse collector");
         break;
       }
+      case "vps-blocklist": {
+        // Abuse monitoring: every public address on the IP blocklists; staff hear of a new listing.
+        const bl = await checkBlocklists({ trigger: "schedule", log: (msg, extra) => logger.warn(extra ?? {}, msg) });
+        if (!bl.ran) logger.info("vps blocklist check already running");
+        else if (bl.listed || bl.cleared || bl.couldNotCheck) logger.info({ listed: bl.listed, cleared: bl.cleared, couldNotCheck: bl.couldNotCheck }, "vps blocklist check");
+        break;
+      }
       case "vps-discounts": {
         // Coupon and offer discounts of servers that do not renew (suspended, failed, deleted): a
         // renewal ends the others itself.
@@ -183,6 +190,8 @@ async function schedule() {
   await vps.upsertJobScheduler("vps-traffic", every(60_000), { name: "vps-traffic" });
   // Every minute: abuse monitoring (collector watch; risk levels are evaluated from its samples).
   await vps.upsertJobScheduler("vps-abuse", every(60_000), { name: "vps-abuse" });
+  // Every 2 hours: the IP blocklist check of abuse monitoring.
+  await vps.upsertJobScheduler("vps-blocklist", every(2 * 60 * 60_000), { name: "vps-blocklist" });
   // Every 15 minutes: ends coupon and offer discounts whose time is up (billing also ends them).
   await vps.upsertJobScheduler("vps-discounts", every(15 * 60_000), { name: "vps-discounts" });
   await vps.close();
