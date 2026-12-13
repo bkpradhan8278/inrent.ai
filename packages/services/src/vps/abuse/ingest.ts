@@ -1,11 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { Prisma, prisma } from "@inrent/db";
-import { adminUrl } from "../../dashboardUrl";
-import { sendTemplateEmail } from "../../email";
 import { getServerEnv } from "../../env";
-import { vpsStaffRecipients } from "../storage";
 import { ipHolderAt } from "./holdings";
+import { emailAbuseStaff, type AbuseLog } from "./staffEmail";
 
 /**
  * Intake of the abuse-monitoring collector on the Proxmox host (infrastructure/proxmox/netflow).
@@ -257,36 +255,12 @@ async function recordCollectorReport(batch: NetflowBatch, now: Date): Promise<vo
     });
 }
 
-type Log = (msg: string, extra?: Record<string, unknown>) => void;
-
-/** Emails staff; true when someone got it (or there is no one to tell), so the flag can be set. */
-async function emailStaff(subject: string, title: string, intro: string, body: string[], log: Log): Promise<boolean> {
-  const recipients = await vpsStaffRecipients();
-  let sent = 0;
-  for (const to of recipients) {
-    try {
-      await sendTemplateEmail(to, {
-        subject,
-        title,
-        intro,
-        body,
-        action: { label: "Open the abuse monitor", url: adminUrl("/abuse") },
-        footer: "You receive this because you are an INRENT platform administrator.",
-      });
-      sent++;
-    } catch (err) {
-      log("abuse monitor email failed", { to, error: String(err) });
-    }
-  }
-  return !recipients.length || sent > 0;
-}
-
 /**
  * Worker, every minute: tells staff once when the collector has been silent for 15 minutes, and
  * once when it reports again. Nothing happens before it has ever reported (not installed yet).
  */
 export async function checkNetflowCollector(
-  log: Log = () => {},
+  log: AbuseLog = () => {},
   now = new Date(),
 ): Promise<"silent" | "back" | null> {
   const row = await prisma.vpsAbuseCollector.findUnique({ where: { id: "default" } });
@@ -294,7 +268,7 @@ export async function checkNetflowCollector(
   const silentFor = now.getTime() - row.lastSeenAt.getTime();
   if (silentFor > NETFLOW_SILENT_MS && !row.silentAlertAt) {
     const minutes = Math.round(silentFor / 60_000);
-    const told = await emailStaff(
+    const told = await emailAbuseStaff(
       "[INRENT ABUSE] The connection collector stopped reporting",
       "The connection collector stopped reporting",
       `The abuse-monitoring collector on ${row.node || "the host"} has sent nothing for ${minutes} minutes.`,
@@ -312,7 +286,7 @@ export async function checkNetflowCollector(
     return "silent";
   }
   if (silentFor <= NETFLOW_SILENT_MS && row.silentAlertAt) {
-    const told = await emailStaff(
+    const told = await emailAbuseStaff(
       "[INRENT ABUSE] The connection collector is reporting again",
       "The connection collector is reporting again",
       `The abuse-monitoring collector on ${row.node || "the host"} is sending its reports again.`,
