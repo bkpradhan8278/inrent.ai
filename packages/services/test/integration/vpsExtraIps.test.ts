@@ -131,6 +131,11 @@ async function drain(max = 30): Promise<string[]> {
   return outcomes;
 }
 /** The first boot finishes, and what it queued runs. */
+/** The holding rows of an address (VpsIpHolding), oldest first: which server, and whether still open. */
+const holdings = async (n: number) =>
+  (await prisma.vpsIpHolding.findMany({ where: { address: `203.0.113.${n}` }, orderBy: { from: "asc" } })).map(
+    (h) => ({ instanceId: h.instanceId, open: h.to === null }),
+  );
 async function firstBoot() {
   await checkGuestSetup(new Date(Date.now() + 60_000));
   return drain();
@@ -171,6 +176,8 @@ describe("buying", () => {
     expect((await row(s.id)).networkPendingAt).toBeNull();
     const entry = await prisma.creditTransaction.findFirstOrThrow({ orderBy: { createdAt: "desc" } });
     expect(entry.description).toMatch(/^Cloud VPS · web-1 · 2 extra IPs · \d+ \w+ \d{4} – \d+ \w+ \d{4}$/);
+    // The CERT-In record: each address is held by this server from the moment it was bought.
+    for (const n of [10, 11, 12]) expect(await holdings(n)).toEqual([{ instanceId: s.id, open: true }]);
   });
 
   it("sells the last address once when two servers race for it", async () => {
@@ -296,6 +303,8 @@ describe("removing", () => {
     expect((await drain()).at(-1)).toBe("network.apply:failed");
     expect(await ip(11)).toMatchObject({ status: "ASSIGNED", instanceId: s.id });
     expect((await row(s.id)).lastError).toBeNull();
+    // Still on the server's allow-list, so its traffic is still this customer's.
+    expect(await holdings(11)).toEqual([{ instanceId: s.id, open: true }]);
 
     // The machine is back: the janitor finishes it.
     push.mockImplementation(async (_r, _e, _rules, addresses) => {
@@ -307,6 +316,8 @@ describe("removing", () => {
     expect(await drain()).toEqual(["network.apply:done"]);
     expect(seen).toEqual(["allow 10,12", "guest 12"]);
     expect(await ip(11)).toMatchObject({ status: "FREE", instanceId: null, priceMonthlyCents: null, paidThrough: null });
+    expect(await holdings(11)).toEqual([{ instanceId: s.id, open: false }]);
+    expect(await holdings(12)).toEqual([{ instanceId: s.id, open: true }]);
   });
 
   it("hands out never-used addresses first, then the one released longest ago", async () => {
@@ -480,6 +491,7 @@ it("deleting a server frees all its addresses, once the VM is gone", async () =>
   expect(await drain()).toEqual(["instance.delete:done"]);
   expect(gone).toHaveBeenCalledTimes(2);
   for (const n of [10, 11, 12]) expect(await ip(n)).toMatchObject({ status: "FREE", instanceId: null, releasedAt: expect.any(Date) });
+  for (const n of [10, 11, 12]) expect(await holdings(n)).toEqual([{ instanceId: s.id, open: false }]);
 });
 
 it("shows what one server was charged this month, extra addresses included and refunds taken off", async () => {

@@ -56,6 +56,7 @@ const CURRENT_HOLDER_MS = 5 * 60_000;
 export async function ipHolderAt(
   address: string,
   at: Date,
+  now = new Date(),
 ): Promise<{ instanceId: string; organizationId: string } | null> {
   const held = await prisma.vpsIpHolding.findFirst({
     where: { address, from: { lte: at }, OR: [{ to: null }, { to: { gt: at } }] },
@@ -65,7 +66,7 @@ export async function ipHolderAt(
   if (held) return held;
   // A server that has just taken the address may not have a holding yet (or it drifted and the
   // janitor has not run): only then, and only for a moment ago, the address's holder counts.
-  if (Math.abs(Date.now() - at.getTime()) > CURRENT_HOLDER_MS) return null;
+  if (Math.abs(now.getTime() - at.getTime()) > CURRENT_HOLDER_MS) return null;
   const ip = await prisma.vpsIpAddress.findUnique({
     where: { address },
     select: { status: true, instance: { select: { id: true, organizationId: true } } },

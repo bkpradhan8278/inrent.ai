@@ -35,6 +35,7 @@ import { nameserversOf } from "./instances";
 import { activeDiscountTerms } from "./orderPrice";
 import { applyNetworkAfterStart, heldIp, networkDiskReplaced, reconcileNetworks, UNASSIGNED_IP } from "./ipPool";
 import { closeIpHoldings, repairIpHoldings } from "./abuse/holdings";
+import { purgeAbuseData } from "./abuse/ingest";
 import { busyVpsJobWhere, getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
 import { nodeStorageOf, STORAGE_FULL_BACKUP_SKIPPED, STORAGE_FULL_SNAPSHOT } from "./storage";
@@ -1936,6 +1937,7 @@ export async function vpsJanitor(): Promise<{
   await retryFailedDeletes(new Date(now));
   await reconcileNetworks(new Date(now));
   await repairIpHoldings(new Date(now));
+  await purgeAbuseData(new Date(now));
   await reconcileNetworkPolicy();
   const backupsPurged = await purgeBackupsTurnedOff(new Date(now));
   // Customer ISOs are kept CUSTOMER_ISO_TTL_DAYS days.
