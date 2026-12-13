@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowLeft, BarChart3, Boxes, Building2, Cpu, CreditCard, FileText, Flag, HardDrive, LayoutDashboard, LifeBuoy, type LucideIcon, Menu, ScrollText, Server, ShieldCheck, Users } from "lucide-react";
+import { Activity, ArrowLeft, BarChart3, Boxes, Building2, Cpu, CreditCard, FileText, Flag, HardDrive, LayoutDashboard, LifeBuoy, type LucideIcon, Menu, ScrollText, Server, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import Link from "@/components/ui/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -42,6 +42,7 @@ const NAV: Array<{ title?: string; items: Item[] }> = [
   {
     title: "Operations",
     items: [
+      { label: "Abuse monitor", href: "/admin/abuse", icon: ShieldAlert, permission: "compute:read" },
       { label: "Requests", href: "/admin/requests", icon: ScrollText, permission: "requests:read" },
       { label: "Revenue", href: "/admin/revenue", icon: BarChart3, permission: "revenue:read" },
       { label: "Billing", href: "/admin/billing", icon: CreditCard, permission: "billing:read" },
