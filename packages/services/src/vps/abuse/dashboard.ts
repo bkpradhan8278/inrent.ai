@@ -1,5 +1,5 @@
 import { isWindowsImage } from "@inrent/core";
-import { Prisma, prisma, type VpsAbuseEventKind, type VpsAbuseLevel } from "@inrent/db";
+import { prisma, type Prisma, type VpsAbuseEventKind, type VpsAbuseLevel } from "@inrent/db";
 import { requireAdminPermission } from "../../authz";
 import { NotFoundError } from "../../errors";
 import { billingPeriod } from "../pricing";
