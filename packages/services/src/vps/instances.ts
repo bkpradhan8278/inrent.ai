@@ -34,6 +34,7 @@ import { emitServerEvent } from "./events";
 import { blankInstallNodes, ISO_PAID_ONLY, isoFeaturesAllowed, loadDriversIso, usableIso } from "./isoAccess";
 import { customServerOffer, getVpsCustomPricing } from "./customPricing";
 import { ASSIGNED_IP, heldIp, notEnoughIps, takeFreeIps } from "./ipPool";
+import { openIpHoldings } from "./abuse/holdings";
 import { busyVpsJobWhere } from "./lanes";
 import { getIpv4MonthlyCents } from "./ipPrice";
 import {
@@ -910,6 +911,7 @@ export async function createInstance(
           paidThrough: period.end,
         },
       });
+    await openIpHoldings(tx, { id: inst.id, organizationId }, [ip, ...extra]);
     if (discount)
       await tx.vpsCouponRedemption.create({
         data: {

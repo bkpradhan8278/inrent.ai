@@ -1924,10 +1924,11 @@ model VpsTapSample {
   /// The Proxmox VMID; samples of VMs that are not customer servers have no instanceId.
   vmid            String
   instanceId      String?  @db.Uuid
-  txPackets       BigInt
-  txBytes         BigInt
-  rxPackets       BigInt
-  rxBytes         BigInt
+  // Null in a minute where the tap counters could not be used (the drops were still counted).
+  txPackets       BigInt?
+  txBytes         BigInt?
+  rxPackets       BigInt?
+  rxBytes         BigInt?
   smtpDrops       Int
   quarantineDrops Int
   receivedAt      DateTime @default(now())

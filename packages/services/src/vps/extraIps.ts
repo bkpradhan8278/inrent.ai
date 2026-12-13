@@ -16,6 +16,7 @@ import { afterVpsCharge, assertAgreedPrice, chargeVps, insufficientCredits, lock
 import { ConflictError, loadInstance, UnavailableError, type ActorMeta } from "./instances";
 import { getIpv4MonthlyCents } from "./ipPrice";
 import { ASSIGNED_IP, heldIp, notEnoughIps, queueNetworkApply, takeFreeIps } from "./ipPool";
+import { openIpHoldings } from "./abuse/holdings";
 import { EXTRA_IPS_NOT_FOR_SALE } from "./orderPrice";
 import { periodCost, shortfallCents } from "./pricing";
 
@@ -167,6 +168,7 @@ export async function addExtraIps(
       where: { id: { in: ids } },
       data: { ...ASSIGNED_IP, instanceId: row.id, isPrimary: false, priceMonthlyCents: price, paidThrough },
     });
+    await openIpHoldings(tx, { id: row.id, organizationId }, ids, now);
     await tx.vpsInstance.update({ where: { id: row.id }, data: { networkPendingAt: now } });
     const taken = await tx.vpsIpAddress.findMany({
       where: { id: { in: ids } },
