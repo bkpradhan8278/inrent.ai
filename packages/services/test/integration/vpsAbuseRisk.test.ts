@@ -145,6 +145,61 @@ describe("quarantine", () => {
     });
   });
 
+  it("a released server is not quarantined again by the burst that caused it, only by new abuse", async () => {
+    const { s, ip, admin } = await setup();
+    const t0 = new Date();
+    await scanning(s.id, ip, 250, t0);
+    expect(await evaluateAbuseRisk(undefined, t0)).toMatchObject({ quarantined: 1 });
+    const released = new Date(t0.getTime() + 60_000);
+    vi.useFakeTimers({ now: released, toFake: ["Date"] });
+    await releaseVpsQuarantine(admin.id, s.id, "cleaned up");
+    vi.useRealTimers();
+    // A minute later the old burst is still in the 10-minute window: still RED, but not quarantined.
+    const later = new Date(released.getTime() + 60_000);
+    expect(await evaluateAbuseRisk(undefined, later)).toMatchObject({ red: 1, quarantined: 0 });
+    expect((await state(s.id)).quarantinedAt).toBeNull();
+    // It scans again after the release: quarantined again.
+    const minute = new Date(later.getTime());
+    minute.setUTCSeconds(0, 0);
+    await prisma.vpsNetflowSample.create({
+      data: {
+        minute, ip, instanceId: s.id, outNew: 300, outTcpNew: 300, outUdpNew: 0, outDistinctDst: 300,
+        inNew: 0, inDistinctSrc: 0, ports: { "22": { conns: 300, distinctDst: 300 } }, topOutPorts: [], topInPorts: [],
+      },
+    });
+    expect(await evaluateAbuseRisk(undefined, new Date(later.getTime() + 30_000))).toMatchObject({ quarantined: 1 });
+  });
+
+  it("a server that flaps between GREEN and RED emails once per 6 hours, and again for a new reason", async () => {
+    const { s, ip, admin } = await setup();
+    await setAbuseAutoQuarantine(admin.id, false);
+    const t0 = new Date();
+    const red = (n: number) => sent.filter((x) => x.startsWith("[INRENT ABUSE RED]")).length === n;
+    await scanning(s.id, ip, 250, t0);
+    await evaluateAbuseRisk(undefined, t0);
+    expect(red(1)).toBe(true);
+    // 15 minutes later the window is quiet: GREEN; then it scans again: RED with the same reason.
+    await prisma.vpsNetflowSample.deleteMany();
+    await evaluateAbuseRisk(undefined, new Date(t0.getTime() + 15 * 60_000));
+    expect((await state(s.id)).level).not.toBe("RED");
+    const t1 = new Date(t0.getTime() + 20 * 60_000);
+    await scanning(s.id, ip, 250, t1);
+    await evaluateAbuseRisk(undefined, t1);
+    expect((await state(s.id)).level).toBe("RED");
+    expect(red(1)).toBe(true);
+    // A new reason (blocked mail) emails at once.
+    await prisma.vpsTapSample.create({
+      data: { nodeId: (await prisma.vpsNode.findFirstOrThrow()).id, vmid: s.driverRef!, instanceId: s.id, minute: new Date(t1.getTime() - 60_000), smtpDrops: 150, quarantineDrops: 0 },
+    });
+    await evaluateAbuseRisk(undefined, t1);
+    expect(red(2)).toBe(true);
+    // After 6 hours the same reasons email again.
+    const t2 = new Date(t1.getTime() + 6 * 3_600_000 + 60_000);
+    await scanning(s.id, ip, 250, t2);
+    await evaluateAbuseRisk(undefined, t2);
+    expect(red(3)).toBe(true);
+  });
+
   it("auto-quarantine can be switched off; the RED alert still goes out", async () => {
     const { s, ip, admin } = await setup();
     await setAbuseAutoQuarantine(admin.id, false);

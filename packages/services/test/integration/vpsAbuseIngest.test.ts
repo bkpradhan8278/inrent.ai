@@ -86,7 +86,7 @@ const vmSample = (vmid: string, at: string, txPackets: number | null = 1000) => 
   smtpDrops: 0,
   quarantineDrops: 0,
 });
-const batch = (o: Partial<{ ips: unknown[]; vms: unknown[]; logPaused: boolean; eventsLost: number; v: number; node: string }> = {}) =>
+const batch = (o: Partial<{ ips: unknown[]; vms: unknown[]; logPaused: boolean; eventsLost: number; v: number; node: string; sentAt: string }> = {}) =>
   JSON.stringify({ v: 1, node: "pve", sentAt: NOW.toISOString(), logPaused: false, eventsLost: 0, ips: [], vms: [], ...o });
 
 const post = (body: string, at = NOW, headers = sign(body, at)) => ingestNetflow(body, headers, at);
@@ -184,10 +184,13 @@ describe("samples", () => {
 describe("collector watch", () => {
   it("records the report, and logs a paused connection log once per change", async () => {
     await world();
-    await post(batch({ logPaused: true }));
-    await post(batch({ logPaused: true }), new Date(NOW.getTime() + MIN));
-    await post(batch({ logPaused: false, eventsLost: 3 }), new Date(NOW.getTime() + 2 * MIN));
-    await post(batch({ eventsLost: 2 }), new Date(NOW.getTime() + 3 * MIN));
+    // Each batch is signed and sent at the minute it is posted.
+    const at = (m: number) => new Date(NOW.getTime() + m * MIN);
+    const sentAt = (m: number) => ({ sentAt: at(m).toISOString() });
+    await post(batch({ logPaused: true, ...sentAt(0) }), at(0));
+    await post(batch({ logPaused: true, ...sentAt(1) }), at(1));
+    await post(batch({ logPaused: false, eventsLost: 3, ...sentAt(2) }), at(2));
+    await post(batch({ eventsLost: 2, ...sentAt(3) }), at(3));
     expect(await prisma.vpsAbuseCollector.findUniqueOrThrow({ where: { id: "default" } })).toMatchObject({
       node: "pve",
       logPaused: false,
@@ -200,6 +203,32 @@ describe("collector watch", () => {
       ["COLLECTOR", "GREEN"],
       ["COLLECTOR", "YELLOW"],
     ]);
+  });
+
+  it("an older or resent batch does not change the collector's state or count its lost events twice", async () => {
+    await world();
+    const later = batch({ logPaused: true, eventsLost: 4 });
+    await post(later);
+    // A spooled batch signed earlier arrives after it, and the newest one is resent.
+    const older = JSON.stringify({ ...JSON.parse(batch({ logPaused: false, eventsLost: 1 })), sentAt: new Date(NOW.getTime() - 5 * MIN).toISOString() });
+    await post(older);
+    await post(later);
+    expect(await prisma.vpsAbuseCollector.findUniqueOrThrow({ where: { id: "default" } })).toMatchObject({ logPaused: true, eventsLostTotal: 4n });
+    expect((await prisma.vpsAbuseEvent.findMany()).map((e) => [e.kind, e.level])).toEqual([
+      ["COLLECTOR", "RED"],
+      ["COLLECTOR", "YELLOW"],
+    ]);
+  });
+
+  it("the minute a server got its address is that server's, also in a batch sent long after", async () => {
+    const { a, org } = await world();
+    await prisma.vpsIpHolding.create({
+      data: { address: "203.0.113.92", instanceId: a.id, organizationId: org.id, from: new Date("2026-12-12T08:00:20Z") },
+    });
+    const late = new Date("2026-12-13T10:30:20Z");
+    await post(batch({ ips: [ipSample("203.0.113.92", "2026-12-12T08:00:00Z"), ipSample("203.0.113.92", "2026-12-12T07:59:00Z")] }), late);
+    const rows = await prisma.vpsNetflowSample.findMany({ orderBy: { minute: "asc" } });
+    expect(rows.map((r) => r.instanceId)).toEqual([null, a.id]);
   });
 
   it("says nothing before the collector ever reported, then emails once when silent and once when back", async () => {

@@ -2012,6 +2012,8 @@ export async function reconcileNetworkPolicy(
       ...(opts.organizationId ? { instance: { organizationId: opts.organizationId } } : {}),
     },
     select: { instanceId: true, policyChangedAt: true },
+    // Newest first, so a recent change is never cut off by old ones.
+    orderBy: { policyChangedAt: "desc" },
     take: 500,
   });
   for (const q of quarantine)

@@ -64,6 +64,16 @@ export function majorListing(row: { list: string; status: string; detail: string
   return row.list === "abuseipdb" && !!score && Number(score[1]) >= 75;
 }
 
+const emptyInputs: Inputs = {
+  ipRows: [],
+  tapRows: [],
+  lastHourOut: 0n,
+  usualHourOut: null,
+  listings: [],
+  openComplaints: 0,
+  watch: [],
+};
+
 interface Inputs {
   ipRows: Array<{ minute: Date; outDistinctDst: number; ports: Prisma.JsonValue }>;
   tapRows: Array<{ minute: Date; txPackets: bigint | null; txBytes: bigint | null; smtpDrops: number }>;
@@ -292,7 +302,19 @@ export async function evaluateAbuseRisk(
       if (level === "RED") out.red++;
       if (level === "YELLOW") out.yellow++;
       await recordRisk(s, reasons, score, level, now, log);
-      const auto = reasons.filter((r) => r.level === "RED" && AUTO_QUARANTINE_CODES.has(r.code));
+      // Automatic quarantine looks only at what happened after the last release: the burst that got
+      // a server quarantined is still in the 10-minute window when staff release it.
+      const releasedAt = s.abuseState?.releasedAt?.getTime() ?? 0;
+      const fresh = (r: { minute: Date }) => r.minute.getTime() >= releasedAt;
+      const auto = (
+        releasedAt
+          ? abuseReasons({
+              ...emptyInputs,
+              ipRows: ipRows.filter((r) => r.instanceId === s.id && fresh(r)),
+              tapRows: tapRows.filter((r) => r.instanceId === s.id && fresh(r)),
+            })
+          : reasons
+      ).filter((r) => r.level === "RED" && AUTO_QUARANTINE_CODES.has(r.code));
       if (autoQuarantine && auto.length && !s.abuseState?.quarantinedAt && s.status === "RUNNING") {
         await quarantine(s.id, auto.map((r) => r.text).join(" "), "auto", now, log);
         out.quarantined++;
@@ -351,11 +373,13 @@ async function recordRisk(
       await prisma.vpsAbuseState.update({ where: { instanceId: s.id }, data: { lastAlertCodes: [] } });
     return;
   }
-  const due =
-    !prev?.lastAlertAt ||
-    prev.lastAlertLevel !== "RED" ||
-    now.getTime() - prev.lastAlertAt.getTime() >= RED_EMAIL_EVERY_MS;
-  if (level !== "RED" || (!due && !newCodes.length)) return;
+  // Emails: at most one per 6 hours per server, unless it names a reason the last one did not. This
+  // is counted from the emails, not the episode, so a server that flaps GREEN/RED does not email
+  // every time it turns RED.
+  if (level !== "RED") return;
+  const recent = !!prev?.lastAlertAt && now.getTime() - prev.lastAlertAt.getTime() < RED_EMAIL_EVERY_MS;
+  const emailed = new Set(recent ? ((prev?.lastEmailCodes as string[] | null) ?? []) : []);
+  if (recent && codes.every((c) => emailed.has(c))) return;
   const told = await emailAbuseStaff(
     `[INRENT ABUSE RED] ${s.name} (${s.organization.name})`,
     `${s.name} looks like it is being used for abuse`,
@@ -367,7 +391,7 @@ async function recordRisk(
   if (told)
     await prisma.vpsAbuseState.update({
       where: { instanceId: s.id },
-      data: { lastAlertLevel: level, lastAlertAt: now },
+      data: { lastAlertLevel: level, lastAlertAt: now, lastEmailCodes: [...new Set([...emailed, ...codes])] },
     });
 }
 
@@ -469,7 +493,7 @@ export async function releaseVpsQuarantine(adminId: string, instanceId: string, 
   const now = new Date();
   await prisma.vpsAbuseState.update({
     where: { instanceId },
-    data: { quarantinedAt: null, quarantineReason: null, quarantinedBy: null, policyChangedAt: now },
+    data: { quarantinedAt: null, quarantineReason: null, quarantinedBy: null, policyChangedAt: now, releasedAt: now },
   });
   await queueFirewallPush(inst);
   await prisma.vpsAbuseEvent.create({

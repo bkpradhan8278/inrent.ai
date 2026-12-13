@@ -1978,6 +1978,11 @@ model VpsAbuseState {
   /// When the quarantine was last switched on or off: the janitor pushes the firewall until a push
   /// queued after this has worked (reconcileNetworkPolicy).
   policyChangedAt  DateTime?
+  /// When staff last released the server: automatic quarantine ignores samples from before it, so
+  /// the burst that caused the quarantine cannot quarantine it again right after the release.
+  releasedAt       DateTime?
+  /// The reasons in the last RED email (lastAlertAt): within 6 hours only a reason not in it emails again.
+  lastEmailCodes   Json?
 }
 
 enum VpsAbuseEventKind {
@@ -2082,6 +2087,8 @@ model VpsAbuseCollector {
   /// Events the collector could not read, added up over all reports.
   eventsLostTotal BigInt    @default(0)
   lastLostEventAt DateTime?
+  /// sentAt of the newest batch seen: an older batch (a spooled resend) does not change the state.
+  lastSentAt      DateTime?
   /// When the "collector silent" alert went out; cleared with the "back" alert.
   silentAlertAt   DateTime?
   updatedAt       DateTime  @updatedAt

@@ -2,7 +2,6 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { prisma, type Prisma } from "@inrent/db";
 import { getServerEnv } from "../../env";
-import { ipHolderAt } from "./holdings";
 import { emailAbuseStaff, type AbuseLog } from "./staffEmail";
 
 /**
@@ -143,15 +142,14 @@ export async function ingestNetflow(
   const nodes = await prisma.vpsNode.findMany({ where: { driver: "PROXMOX" }, select: { id: true, name: true } });
   const node = nodes.find((n) => n.name === batch.node) ?? (nodes.length === 1 ? nodes[0] : undefined);
 
-  const holders = new Map<string, Awaited<ReturnType<typeof ipHolderAt>>>();
-  let ips = 0;
-  for (const s of batch.ips) {
+  const ipSamples = batch.ips.flatMap((s) => {
     const at = sampleMinute(s.minute, t);
-    if (!at) continue;
-    const key = `${s.ip}@${at.getTime()}`;
-    if (!holders.has(key)) holders.set(key, await ipHolderAt(s.ip, at, now));
+    return at ? [{ s, at }] : [];
+  });
+  const holderOf = await minuteHolders(ipSamples.map((x) => ({ ip: x.s.ip, at: x.at })), now);
+  const ipWrites = ipSamples.map(({ s, at }) => {
     const data = {
-      instanceId: holders.get(key)?.instanceId ?? null,
+      instanceId: holderOf(s.ip, at),
       nodeId: node?.id ?? null,
       outNew: s.outNew,
       outTcpNew: s.outTcpNew,
@@ -164,15 +162,16 @@ export async function ingestNetflow(
       topInPorts: s.topInPorts as Prisma.InputJsonValue,
       receivedAt: now,
     };
-    await prisma.vpsNetflowSample.upsert({
+    return prisma.vpsNetflowSample.upsert({
       where: { ip_minute: { ip: s.ip, minute: at } },
       create: { ip: s.ip, minute: at, ...data },
       update: data,
     });
-    ips++;
-  }
+  });
+  const ips = ipWrites.length;
+  if (ips) await prisma.$transaction(ipWrites);
 
-  let vms = 0;
+  const vmWrites: ReturnType<typeof prisma.vpsTapSample.upsert>[] = [];
   if (node && batch.vms.length) {
     // A VMID belongs to the server built on it; a deleted server's VMID can be reused, so the live
     // one wins, and among deleted ones the most recent. VMs that are not customer servers (the
@@ -198,22 +197,72 @@ export async function ingestNetflow(
         quarantineDrops: s.quarantineDrops,
         receivedAt: now,
       };
-      await prisma.vpsTapSample.upsert({
-        where: { nodeId_vmid_minute: { nodeId: node.id, vmid: s.vmid, minute: at } },
-        create: { nodeId: node.id, vmid: s.vmid, minute: at, ...data },
-        update: data,
-      });
-      vms++;
+      vmWrites.push(
+        prisma.vpsTapSample.upsert({
+          where: { nodeId_vmid_minute: { nodeId: node.id, vmid: s.vmid, minute: at } },
+          create: { nodeId: node.id, vmid: s.vmid, minute: at, ...data },
+          update: data,
+        }),
+      );
     }
   }
+  const vms = vmWrites.length;
+  if (vms) await prisma.$transaction(vmWrites);
 
   await recordCollectorReport(batch, now);
   return { ips, vms };
 }
 
-/** The collector's last report, and a log line when its connection log pauses or loses events. */
+/**
+ * Who held each address in each minute, for a whole batch in two queries. A holding counts for a
+ * minute it overlaps, so the minute a server got its address is that server's. Two holders never
+ * overlap: a released address waits 24 hours in quarantine before another server can get it.
+ * Without a holding, the address's current holder counts, but only for the last 5 minutes (a
+ * server that has just taken it, before its holding is written).
+ */
+async function minuteHolders(
+  samples: Array<{ ip: string; at: Date }>,
+  now: Date,
+): Promise<(ip: string, at: Date) => string | null> {
+  if (!samples.length) return () => null;
+  const addresses = [...new Set(samples.map((x) => x.ip))];
+  const times = samples.map((x) => x.at.getTime());
+  const first = Math.min(...times);
+  const last = Math.max(...times) + 60_000;
+  const [holdings, current] = await Promise.all([
+    prisma.vpsIpHolding.findMany({
+      where: { address: { in: addresses }, from: { lt: new Date(last) }, OR: [{ to: null }, { to: { gt: new Date(first) } }] },
+      orderBy: { from: "desc" },
+      select: { address: true, instanceId: true, from: true, to: true },
+    }),
+    prisma.vpsIpAddress.findMany({
+      where: { address: { in: addresses }, status: "ASSIGNED", instanceId: { not: null } },
+      select: { address: true, instanceId: true },
+    }),
+  ]);
+  return (ip, at) => {
+    const start = at.getTime();
+    const held = holdings.find(
+      (h) => h.address === ip && h.from.getTime() < start + 60_000 && (!h.to || h.to.getTime() > start),
+    );
+    if (held) return held.instanceId;
+    if (Math.abs(now.getTime() - start) > 5 * 60_000) return null;
+    return current.find((c) => c.address === ip)?.instanceId ?? null;
+  };
+}
+
+/**
+ * The collector's last report, and a log line when its connection log pauses or loses events. Only
+ * the newest batch changes the state: spooled batches arrive late and out of order, and a resent
+ * one must not count its lost events twice. Any batch shows the collector is alive.
+ */
 async function recordCollectorReport(batch: NetflowBatch, now: Date): Promise<void> {
   const prev = await prisma.vpsAbuseCollector.findUnique({ where: { id: "default" } });
+  const sentAt = new Date(batch.sentAt);
+  if (prev?.lastSentAt && sentAt <= prev.lastSentAt) {
+    await prisma.vpsAbuseCollector.update({ where: { id: "default" }, data: { lastSeenAt: now } });
+    return;
+  }
   const lostEvent =
     batch.eventsLost > 0 && (!prev?.lastLostEventAt || now.getTime() - prev.lastLostEventAt.getTime() >= 3_600_000);
   await prisma.vpsAbuseCollector.upsert({
@@ -225,9 +274,11 @@ async function recordCollectorReport(batch: NetflowBatch, now: Date): Promise<vo
       logPaused: batch.logPaused,
       eventsLostTotal: BigInt(batch.eventsLost),
       lastLostEventAt: lostEvent ? now : null,
+      lastSentAt: sentAt,
     },
     update: {
       lastSeenAt: now,
+      lastSentAt: sentAt,
       node: batch.node,
       logPaused: batch.logPaused,
       eventsLostTotal: { increment: BigInt(batch.eventsLost) },
