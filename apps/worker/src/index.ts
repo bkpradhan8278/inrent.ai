@@ -4,7 +4,7 @@ import { createErrorReporter, createLogger } from "@inrent/observability";
 import { closeQueues, QUEUES, redisConnectionOptions, type BillingJob, type EmailJob, type UsageFinalizeJob, type WebhookDeliveryJob } from "@inrent/services/queue";
 import { CACHE_KEYS, closeRedis, getRedis, WORKER_HEARTBEAT_INTERVAL_MS } from "@inrent/services/redis";
 import { backfillInvoices, getServerEnv } from "@inrent/services";
-import { checkGuestSetup, claimVpsJob, collectVpsMetrics, enforceSuspendedServerLifecycle, enforceVpsBalances, meterVpsTraffic, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, sweepVpsDiscounts, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
+import { checkGuestSetup, checkNetflowCollector, claimVpsJob, collectVpsMetrics, enforceSuspendedServerLifecycle, enforceVpsBalances, meterVpsTraffic, notifyVpsStorageAlerts, recoverStaleVpsJobs, runVpsJob, scheduleDailyBackups, sweepVpsBilling, sweepVpsDiscounts, VPS_JOB_PRIORITY, vpsJanitor } from "@inrent/services/vps";
 import {
   handleAutoRecharge,
   handleUsageFinalize,
@@ -124,6 +124,12 @@ const workers = [
         if (traffic.warned || traffic.slowed || traffic.restored) logger.info(traffic, "vps transfer allowance");
         break;
       }
+      case "vps-abuse": {
+        // Abuse monitoring: tells staff when the host's connection collector goes silent or is back.
+        const collector = await checkNetflowCollector((msg, extra) => logger.warn(extra ?? {}, msg));
+        if (collector) logger.warn({ collector }, "vps abuse collector");
+        break;
+      }
       case "vps-discounts": {
         // Coupon and offer discounts of servers that do not renew (suspended, failed, deleted): a
         // renewal ends the others itself.
@@ -175,6 +181,8 @@ async function schedule() {
   await vps.upsertJobScheduler("vps-storage-alerts", every(3 * 60_000), { name: "vps-storage-alerts" });
   // Every minute: at 200 Mbit/s a server moves at most 3 GB between two readings (both ways).
   await vps.upsertJobScheduler("vps-traffic", every(60_000), { name: "vps-traffic" });
+  // Every minute: abuse monitoring (collector watch; risk levels are evaluated from its samples).
+  await vps.upsertJobScheduler("vps-abuse", every(60_000), { name: "vps-abuse" });
   // Every 15 minutes: ends coupon and offer discounts whose time is up (billing also ends them).
   await vps.upsertJobScheduler("vps-discounts", every(15 * 60_000), { name: "vps-discounts" });
   await vps.close();

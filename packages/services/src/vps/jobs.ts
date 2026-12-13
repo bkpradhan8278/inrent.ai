@@ -34,6 +34,8 @@ import { IsoUrlError, resolveIsoUrl } from "./isoUrl";
 import { nameserversOf } from "./instances";
 import { activeDiscountTerms } from "./orderPrice";
 import { applyNetworkAfterStart, heldIp, networkDiskReplaced, reconcileNetworks, UNASSIGNED_IP } from "./ipPool";
+import { closeIpHoldings, repairIpHoldings } from "./abuse/holdings";
+import { purgeAbuseData } from "./abuse/ingest";
 import { busyVpsJobWhere, getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
 import { nodeStorageOf, STORAGE_FULL_BACKUP_SKIPPED, STORAGE_FULL_SNAPSHOT } from "./storage";
@@ -875,6 +877,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         where: { instanceId: inst.id },
         data: { status: vmGone ? "FREE" : "QUARANTINE", ...UNASSIGNED_IP, releasedAt: new Date() },
       }),
+      closeIpHoldings(prisma, inst.id),
       prisma.vpsInstance.update({
         where: { id: inst.id },
         // The ISO it had in its drive is no longer held by it (so the ISO can be removed).
@@ -1082,10 +1085,13 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     const last = job.attempts >= job.maxAttempts;
     await pushFirewall(driver, inst.driverRef, inst);
     const release = () =>
-      prisma.vpsIpAddress.updateMany({
-        where: { id: { in: removed.map((i) => i.id) }, instanceId: inst.id, isPrimary: false, releasedAt: { not: null } },
-        data: { status: "FREE", ...UNASSIGNED_IP, releasedAt: new Date() },
-      });
+      prisma.$transaction([
+        prisma.vpsIpAddress.updateMany({
+          where: { id: { in: removed.map((i) => i.id) }, instanceId: inst.id, isPrimary: false, releasedAt: { not: null } },
+          data: { status: "FREE", ...UNASSIGNED_IP, releasedAt: new Date() },
+        }),
+        closeIpHoldings(prisma, inst.id, removed.map((i) => i.address)),
+      ]);
     let outcome: GuestNetworkOutcome;
     try {
       outcome = await applyGuestNetwork(inst, driver, inst.driverRef, extra.map((i) => i.address));
@@ -1378,11 +1384,13 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       }
       await refundUnbuiltServer(tx, inst.id);
       await tx.vpsInstance.update({ where: { id: inst.id }, data: { status: "ERROR", lastError: message } });
-      if (!driverRef)
+      if (!driverRef) {
         await tx.vpsIpAddress.updateMany({
           where: { instanceId: inst.id },
           data: { status: "FREE", ...UNASSIGNED_IP, releasedAt: new Date() },
         });
+        await closeIpHoldings(tx, inst.id);
+      }
       return "failed";
     });
     if (outcome !== "failed") return;
@@ -1928,6 +1936,8 @@ export async function vpsJanitor(): Promise<{
   await recoverStaleVpsJobs(new Date(now));
   await retryFailedDeletes(new Date(now));
   await reconcileNetworks(new Date(now));
+  await repairIpHoldings(new Date(now));
+  await purgeAbuseData(new Date(now));
   await reconcileNetworkPolicy();
   const backupsPurged = await purgeBackupsTurnedOff(new Date(now));
   // Customer ISOs are kept CUSTOMER_ISO_TTL_DAYS days.
