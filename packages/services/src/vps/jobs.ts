@@ -33,13 +33,7 @@ import { loadDriversIso } from "./isoAccess";
 import { IsoUrlError, resolveIsoUrl } from "./isoUrl";
 import { nameserversOf } from "./instances";
 import { activeDiscountTerms } from "./orderPrice";
-import {
-  applyNetworkAfterStart,
-  heldIp,
-  networkDiskReplaced,
-  reconcileNetworks,
-  UNASSIGNED_IP,
-} from "./ipPool";
+import { applyNetworkAfterStart, heldIp, networkDiskReplaced, reconcileNetworks, UNASSIGNED_IP } from "./ipPool";
 import { closeIpHoldings, repairIpHoldings } from "./abuse/holdings";
 import { busyVpsJobWhere, getVpsBackupPolicy, VPS_JOB_PRIORITY } from "./lanes";
 import { BACKUPS_KEPT, type ResizePayload } from "./manage";
@@ -138,10 +132,7 @@ async function load(
     include: loadInclude,
   });
   if (!inst) throw new DriverError("Server no longer exists.", false);
-  if (
-    !opts.allowGone &&
-    (inst.deletedAt || inst.status === "DELETING" || inst.status === "DELETED")
-  )
+  if (!opts.allowGone && (inst.deletedAt || inst.status === "DELETING" || inst.status === "DELETED"))
     throw new JobSkipped("server is being deleted");
   if (!inst.node) throw new DriverError("The server is not assigned to a machine.", false);
   return { inst, driver: driverFor(inst.node) };
@@ -179,20 +170,13 @@ async function vmBuilt(instanceId: string): Promise<boolean | "pending"> {
 }
 
 /** The volume of an ISO's ready copy on a node, or a non-retryable error. */
-async function isoVolidOn(
-  nodeId: string | null,
-  isoId: string | null,
-  what: string,
-): Promise<string> {
+async function isoVolidOn(nodeId: string | null, isoId: string | null, what: string): Promise<string> {
   const copy =
     nodeId && isoId
       ? await prisma.vpsNodeIso.findUnique({ where: { nodeId_isoId: { nodeId, isoId } } })
       : null;
   if (!copy || copy.status !== "READY" || !copy.volid)
-    throw new DriverError(
-      `${what} is not available on the machine this server runs on any more.`,
-      false,
-    );
+    throw new DriverError(`${what} is not available on the machine this server runs on any more.`, false);
   return copy.volid;
 }
 
@@ -245,16 +229,10 @@ async function buildSpec(inst: Loaded, rootPassword: string): Promise<VmSpec> {
       ? {}
       : {
           blank: {
-            isoVolid: await isoVolidOn(
-              inst.nodeId,
-              inst.isoId,
-              inst.iso?.name ?? "The server's ISO",
-            ),
+            isoVolid: await isoVolidOn(inst.nodeId, inst.isoId, inst.iso?.name ?? "The server's ISO"),
             windows: inst.iso?.family === "windows",
             // Windows' installer loads the virtio disk and network drivers from a second cdrom.
-            ...(inst.iso?.family === "windows"
-              ? { driversVolid: await driversVolidOn(inst.nodeId) }
-              : {}),
+            ...(inst.iso?.family === "windows" ? { driversVolid: await driversVolidOn(inst.nodeId) } : {}),
           },
         }),
   };
@@ -341,8 +319,7 @@ async function buildVm(
     await advanceProvision(inst.id, "PREPARING_DISK");
     if (job.attempts > 1) ref = await driver.findVm(inst.id, spec.hostname);
     // A blank server's VM is created with its whole configuration (an empty disk, no cloud-init).
-    if (!ref)
-      ref = (spec.blank ? await driver.createBlankVm(spec) : await driver.cloneVm(spec)).ref;
+    if (!ref) ref = (spec.blank ? await driver.createBlankVm(spec) : await driver.cloneVm(spec)).ref;
     await prisma.vpsInstance.update({ where: { id: inst.id }, data: { driverRef: ref } });
   }
   await advanceProvision(inst.id, "CONFIGURING");
@@ -404,8 +381,7 @@ async function applyResizePrice(job: VpsJobRow, instanceId: string, to: ResizePa
     await tx.$queryRaw`SELECT id FROM "VpsInstance" WHERE id = ${instanceId}::uuid FOR UPDATE`;
     // Given up meanwhile (this worker looked dead) and refunded: the new size must not be applied.
     const current = await tx.vpsJob.findUnique({ where: { id: job.id }, select: { status: true } });
-    if (current?.status === "FAILED")
-      throw new DriverError("The resize was given up while it was running.", false);
+    if (current?.status === "FAILED") throw new DriverError("The resize was given up while it was running.", false);
     const row = await tx.vpsInstance.findUniqueOrThrow({
       where: { id: instanceId },
       select: {
@@ -471,12 +447,10 @@ async function applyResizePrice(job: VpsJobRow, instanceId: string, to: ResizePa
  * put back the one the disk holds. Jobs queued before fromImageId was recorded are left as they are.
  */
 async function restoreImage(job: VpsJobRow, instanceId: string) {
-  if (job.kind !== "instance.reinstall" || job.payload.wiped || !("fromImageId" in job.payload))
-    return;
+  if (job.kind !== "instance.reinstall" || job.payload.wiped || !("fromImageId" in job.payload)) return;
   const from = typeof job.payload.fromImageId === "string" ? job.payload.fromImageId : null;
   // An image removed from the catalog since: nothing better to name, keep the row as it is.
-  if (from && !(await prisma.vpsImage.findUnique({ where: { id: from }, select: { id: true } })))
-    return;
+  if (from && !(await prisma.vpsImage.findUnique({ where: { id: from }, select: { id: true } }))) return;
   await prisma.vpsInstance.update({ where: { id: instanceId }, data: { imageId: from } });
 }
 
@@ -555,12 +529,9 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     const ref = await buildVm(job, inst, driver, spec, { start: !held });
     if (held) {
       if (inst.status === "PROVISIONING") {
-        const moved = await setStatus(
-          inst,
-          "SUSPENDED",
-          { suspendedReason: "org", lastError: null },
-          ["PROVISIONING"],
-        );
+        const moved = await setStatus(inst, "SUSPENDED", { suspendedReason: "org", lastError: null }, [
+          "PROVISIONING",
+        ]);
         if (moved) await emitSuspended(inst, "org");
       }
       // Built and left off: nothing boots until the server is resumed.
@@ -571,12 +542,9 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     if (blank) {
       // Nothing of INRENT's runs inside a blank server, so there is no first boot to watch: it is
       // ready once its VM boots the installer. server.ready and the notice go out now.
-      const moved = await setStatus(
-        inst,
-        "RUNNING",
-        { lastError: null, ...(await blankReadyData(inst)) },
-        ["PROVISIONING"],
-      );
+      const moved = await setStatus(inst, "RUNNING", { lastError: null, ...(await blankReadyData(inst)) }, [
+        "PROVISIONING",
+      ]);
       if (moved) {
         await emitServerEvent("server.ready", inst.organizationId, inst.id);
         await sendInstallerNotice(inst, {
@@ -641,10 +609,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         const moved = await setStatus(
           inst,
           "SUSPENDED",
-          {
-            suspendedReason: "org",
-            lastError: "The reinstall was cancelled because the server was suspended.",
-          },
+          { suspendedReason: "org", lastError: "The reinstall was cancelled because the server was suspended." },
           ["REINSTALLING"],
         );
         if (moved) await emitSuspended(inst, "org");
@@ -692,12 +657,9 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     });
     if (held) {
       if (inst.status === "REINSTALLING") {
-        const moved = await setStatus(
-          inst,
-          "SUSPENDED",
-          { suspendedReason: "org", lastError: null },
-          ["REINSTALLING"],
-        );
+        const moved = await setStatus(inst, "SUSPENDED", { suspendedReason: "org", lastError: null }, [
+          "REINSTALLING",
+        ]);
         if (moved) await emitSuspended(inst, "org");
       }
       await advanceProvision(inst.id, "READY");
@@ -750,11 +712,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       body: `The ${user} password of this server was changed from the INRENT console. The new password was shown once to the person who reset it.`,
       link: `/dashboard/vps/${inst.id}`,
       dedupeKey: `vps-password:${inst.id}:${job.id}`,
-      email: {
-        audience: "admins",
-        actionLabel: "Open server",
-        note: "If nobody on your team did this, reset the password again and review who has access to the workspace.",
-      },
+      email: { audience: "admins", actionLabel: "Open server", note: "If nobody on your team did this, reset the password again and review who has access to the workspace." },
     });
     return { user, simulated: driver.simulated };
   },
@@ -792,11 +750,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // next balance check starts it again when the wallet covers it.
     // The other way round, an organization suspended meanwhile holds the server.
     const finalReason =
-      reason === "admin"
-        ? reason
-        : (await organizationSuspended(inst.organizationId))
-          ? "org"
-          : "billing";
+      reason === "admin" ? reason : (await organizationSuspended(inst.organizationId)) ? "org" : "billing";
     const moved = await setStatus(inst, "SUSPENDED", { suspendedReason: finalReason }, [
       "RUNNING",
       "STOPPED",
@@ -808,9 +762,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // fails: the server is never deleted without it.
     if (finalReason === "billing")
       await enforceSuspendedServerLifecycle(new Date(), inst.id).catch((e) =>
-        console.error(
-          `Could not send the suspension notice for server ${inst.id}: ${e instanceof Error ? e.message : String(e)}`,
-        ),
+        console.error(`Could not send the suspension notice for server ${inst.id}: ${e instanceof Error ? e.message : String(e)}`),
       );
     // An organization's suspension sends one notice for the whole workspace instead.
     if (reason === "admin") {
@@ -821,11 +773,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
         body: "The server was powered off by INRENT staff. Its disk is kept. Contact support to find out why and to get it running again.",
         link: `/dashboard/vps/${inst.id}`,
         dedupeKey: `vps-suspended-admin:${inst.id}:${job.id}`,
-        email: {
-          audience: "admins",
-          actionLabel: "Contact support",
-          actionLink: "/dashboard/support",
-        },
+        email: { audience: "admins", actionLabel: "Contact support", actionLink: "/dashboard/support" },
       });
     }
     return { status: "SUSPENDED" };
@@ -856,8 +804,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // Never start a VM whose build did not finish (a bare template clone has no password, keys or
     // network). A build still queued finishes it first; one that gave up needs a reinstall.
     const built = await vmBuilt(inst.id);
-    if (built === "pending")
-      return { skipped: true, reason: "the server's build has not finished" };
+    if (built === "pending") return { skipped: true, reason: "the server's build has not finished" };
     if (!built) {
       await refundUnstartableServer(inst.id);
       await setStatus(inst, "ERROR", {
@@ -1061,10 +1008,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     await driver.restoreSnapshot(inst.driverRef, snap.driverRef, { start: false });
     await restoreSize(driver, inst);
     await driver.setBootMedia(inst.driverRef, inst.id, null);
-    await prisma.vpsInstance.update({
-      where: { id: inst.id },
-      data: { bootMode: "DISK", isoId: null },
-    });
+    await prisma.vpsInstance.update({ where: { id: inst.id }, data: { bootMode: "DISK", isoId: null } });
     await networkDiskReplaced(prisma, inst);
     await driver.startVm(inst.driverRef);
     await prisma.vpsSnapshot.update({ where: { id: snap.id }, data: { status: "READY" } });
@@ -1085,10 +1029,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // The archive's configuration may name an ISO that was attached when it was taken (and may be
     // gone since): a restored server boots its restored disk.
     await driver.setBootMedia(inst.driverRef, inst.id, null);
-    await prisma.vpsInstance.update({
-      where: { id: inst.id },
-      data: { bootMode: "DISK", isoId: null },
-    });
+    await prisma.vpsInstance.update({ where: { id: inst.id }, data: { bootMode: "DISK", isoId: null } });
     // The archive may carry an older firewall (or none with anti-spoofing): push today's before
     // the restored system can send a packet.
     await pushFirewall(driver, inst.driverRef, inst);
@@ -1145,28 +1086,14 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     const release = () =>
       prisma.$transaction([
         prisma.vpsIpAddress.updateMany({
-          where: {
-            id: { in: removed.map((i) => i.id) },
-            instanceId: inst.id,
-            isPrimary: false,
-            releasedAt: { not: null },
-          },
+          where: { id: { in: removed.map((i) => i.id) }, instanceId: inst.id, isPrimary: false, releasedAt: { not: null } },
           data: { status: "FREE", ...UNASSIGNED_IP, releasedAt: new Date() },
         }),
-        closeIpHoldings(
-          prisma,
-          inst.id,
-          removed.map((i) => i.address),
-        ),
+        closeIpHoldings(prisma, inst.id, removed.map((i) => i.address)),
       ]);
     let outcome: GuestNetworkOutcome;
     try {
-      outcome = await applyGuestNetwork(
-        inst,
-        driver,
-        inst.driverRef,
-        extra.map((i) => i.address),
-      );
+      outcome = await applyGuestNetwork(inst, driver, inst.driverRef, extra.map((i) => i.address));
     } catch (e) {
       // The allow-list alone already keeps the server off the address.
       if (last || (e instanceof DriverError && !e.retryable)) await release();
@@ -1174,15 +1101,12 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     }
     await release();
     // The server may only just have started: ask again in a while.
-    if (outcome.retry && !last)
-      throw new DriverError(outcome.note ?? "The server did not answer yet.");
+    if (outcome.retry && !last) throw new DriverError(outcome.note ?? "The server did not answer yet.");
     const ids = { in: extra.map((i) => i.id) };
     await prisma.vpsIpAddress.updateMany({
       // An address set up earlier still is, whatever went wrong this time.
       where: { id: ids, instanceId: inst.id, ...(outcome.applied ? {} : { configuredAt: null }) },
-      data: outcome.applied
-        ? { configuredAt: new Date(), configNote: null }
-        : { configNote: outcome.note },
+      data: outcome.applied ? { configuredAt: new Date(), configNote: null } : { configNote: outcome.note },
     });
     // Only the change this run saw: a newer one has its own job.
     if (outcome.finished)
@@ -1211,16 +1135,12 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     // Queued before a suspension: it would start the server again.
     if (inst.status === "SUSPENDED") throw new JobSkipped("server is suspended");
     if (inst.organization.suspendedAt) throw new JobSkipped("organization suspended");
-    if (inst.status !== "RUNNING" && inst.status !== "STOPPED")
-      throw new JobSkipped(`server is ${inst.status}`);
+    if (inst.status !== "RUNNING" && inst.status !== "STOPPED") throw new JobSkipped(`server is ${inst.status}`);
     let media: BootMedia = null;
     let iso: { id: string; name: string } | null = null;
     if (p.mode !== "DISK") {
       const row = p.isoId
-        ? await prisma.vpsIso.findUnique({
-            where: { id: p.isoId },
-            select: { id: true, name: true, family: true },
-          })
+        ? await prisma.vpsIso.findUnique({ where: { id: p.isoId }, select: { id: true, name: true, family: true } })
         : null;
       if (!row) throw new DriverError("The ISO no longer exists.", false);
       iso = row;
@@ -1259,9 +1179,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
           audience: "admins",
           actionLabel: "Open server",
           ...(entering
-            ? {
-                note: "If nobody on your team did this, exit rescue mode, reset the server's passwords and review who has access to the workspace.",
-              }
+            ? { note: "If nobody on your team did this, exit rescue mode, reset the server's passwords and review who has access to the workspace." }
             : {}),
         },
       });
@@ -1277,8 +1195,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       where: { nodeId_isoId: { nodeId, isoId } },
       include: { iso: true, node: true },
     });
-    if (!copy || copy.status !== "DOWNLOADING")
-      return { skipped: copy ? `copy is ${copy.status}` : "ISO removed" };
+    if (!copy || copy.status !== "DOWNLOADING") return { skipped: copy ? `copy is ${copy.status}` : "ISO removed" };
     // A customer's address is followed again right before the download (it may redirect elsewhere
     // by now), and the hypervisor gets where it ends. Library addresses are staff's.
     let url = copy.iso.url;
@@ -1305,8 +1222,7 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
       url,
       fileName: copy.iso.fileName,
       checksum: copy.iso.checksum || undefined,
-      checksumAlgorithm: (copy.iso.checksumAlgorithm || undefined) as
-        IsoChecksumAlgorithm | undefined,
+      checksumAlgorithm: (copy.iso.checksumAlgorithm || undefined) as IsoChecksumAlgorithm | undefined,
       maxBytes,
       expectedBytes,
     });
@@ -1316,16 +1232,10 @@ export const vpsHandlers: Record<string, (job: VpsJobRow) => Promise<unknown>> =
     });
     if (!done.count) {
       // Removed while it downloaded: the delete job found no file yet, so remove it here.
-      await driverFor(copy.node)
-        .deleteIso(file.volid)
-        .catch(() => undefined);
+      await driverFor(copy.node).deleteIso(file.volid).catch(() => undefined);
       return { skipped: "removed while downloading" };
     }
-    return {
-      volid: file.volid,
-      sizeBytes: file.sizeBytes,
-      simulated: copy.node.driver === "SIMULATOR",
-    };
+    return { volid: file.volid, sizeBytes: file.sizeBytes, simulated: copy.node.driver === "SIMULATOR" };
   },
 
   /** Removes an ISO's copy from one node; the ISO row goes with its last copy. */
@@ -1378,8 +1288,7 @@ interface GuestNetworkOutcome {
   note: string | null;
 }
 
-const TRIES_AGAIN =
-  "INRENT tries again every hour for a day, and whenever the server starts. You can also add it by hand.";
+const TRIES_AGAIN = "INRENT tries again every hour for a day, and whenever the server starts. You can also add it by hand.";
 
 /** The guest's half of network.apply: what can be done inside the server now, and what it answered. */
 async function applyGuestNetwork(
@@ -1389,22 +1298,15 @@ async function applyGuestNetwork(
   extra: string[],
 ): Promise<GuestNetworkOutcome> {
   const later = (note: string | null) => ({ applied: false, finished: false, note });
-  const byHand = (why: string) => ({
-    applied: false,
-    finished: true,
-    note: `${why}, so add this address inside it by hand.`,
-  });
+  const byHand = (why: string) => ({ applied: false, finished: true, note: `${why}, so add this address inside it by hand.` });
   // First-boot setup still writes the network configuration: the first-boot watch queues this again.
-  if (inst.guestSetupStartedAt || inst.status === "PROVISIONING" || inst.status === "REINSTALLING")
-    return later(null);
+  if (inst.guestSetupStartedAt || inst.status === "PROVISIONING" || inst.status === "REINSTALLING") return later(null);
   if (!inst.image) return byHand("You installed this server's system yourself");
   if (inst.status !== "RUNNING" || !(await driver.vmRunning(ref)))
     return later("The server is off. This address is set up when it starts.");
   // The system that would answer is not the server's own.
   if (inst.bootMode !== "DISK")
-    return later(
-      "The server runs from an ISO or the rescue system. This address is set up when it starts from its own disk again.",
-    );
+    return later("The server runs from an ISO or the rescue system. This address is set up when it starts from its own disk again.");
   const result = await driver.setGuestAddresses(ref, inst.id, guestOsOf(inst.image), extra);
   switch (result.state) {
     case "applied":
@@ -1413,16 +1315,12 @@ async function applyGuestNetwork(
       return byHand("INRENT cannot run commands inside this server");
     case "no_agent":
       return {
-        ...later(
-          `The server's guest agent (qemu-guest-agent) did not answer, so this address is not set up inside the server yet. ${TRIES_AGAIN}`,
-        ),
+        ...later(`The server's guest agent (qemu-guest-agent) did not answer, so this address is not set up inside the server yet. ${TRIES_AGAIN}`),
         retry: true,
       };
     case "failed":
       return {
-        ...later(
-          `This address could not be set up inside the server (${result.detail.replace(/\.$/, "")}). ${TRIES_AGAIN}`,
-        ),
+        ...later(`This address could not be set up inside the server (${result.detail.replace(/\.$/, "")}). ${TRIES_AGAIN}`),
         retry: true,
       };
   }
@@ -1438,10 +1336,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
   if (job.kind === "iso.download" || job.kind === "iso.delete") {
     // The copy keeps its state for staff (a failed download can be retried, a failed delete stays
     // "removing" with its error, and is retried by deleting the ISO again).
-    const where = {
-      nodeId: String(job.payload.nodeId ?? ""),
-      isoId: String(job.payload.isoId ?? ""),
-    };
+    const where = { nodeId: String(job.payload.nodeId ?? ""), isoId: String(job.payload.isoId ?? "") };
     await prisma.vpsNodeIso.updateMany({
       where: { ...where, status: job.kind === "iso.download" ? "DOWNLOADING" : "DELETING" },
       data: {
@@ -1463,10 +1358,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
   if (!inst) return;
   const message = error.slice(0, 500);
   // The progress bar shows the step the build stopped at.
-  if (
-    job.kind === "instance.reinstall" ||
-    (job.kind === "instance.provision" && !BUILT.includes(inst.status))
-  )
+  if (job.kind === "instance.reinstall" || (job.kind === "instance.provision" && !BUILT.includes(inst.status)))
     await failProvision(inst.id).catch(() => undefined);
   if (job.kind === "instance.provision") {
     // The customer never got a server: the whole order is refunded and its coupon given back, in one
@@ -1490,10 +1382,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
         return "built";
       }
       await refundUnbuiltServer(tx, inst.id);
-      await tx.vpsInstance.update({
-        where: { id: inst.id },
-        data: { status: "ERROR", lastError: message },
-      });
+      await tx.vpsInstance.update({ where: { id: inst.id }, data: { status: "ERROR", lastError: message } });
       if (!driverRef) {
         await tx.vpsIpAddress.updateMany({
           where: { instanceId: inst.id },
@@ -1513,9 +1402,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       dedupeKey: `vps-failed:${inst.id}`,
       email: { audience: "admins", actionLabel: "Open server" },
     });
-    await emitServerEvent("server.failed", inst.organizationId, inst.id, {
-      operation: "provision",
-    });
+    await emitServerEvent("server.failed", inst.organizationId, inst.id, { operation: "provision" });
     const held = await prisma.vpsIpAddress.count({ where: { instanceId: inst.id } });
     if (held)
       await emailVpsStaff(`vps-build-failed:${job.id}`, {
@@ -1646,18 +1533,13 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       const running = await driverFor(row.node)
         .vmRunning(row.driverRef)
         .catch(() => true);
-      if (!running)
-        await setStatus({ id: inst.id, status: row.status }, "STOPPED", {}, ["RUNNING"]);
+      if (!running) await setStatus({ id: inst.id, status: row.status }, "STOPPED", {}, ["RUNNING"]);
     }
     const mode = String((job.payload as Partial<BootMediaPayload>).mode ?? "");
     await prisma.vpsInstance.update({
       where: { id: inst.id },
       data: {
-        lastError:
-          `${mode === "RESCUE" ? "Starting rescue mode" : mode === "ISO" ? "Booting from the ISO" : "Booting from the disk"} failed: ${message}`.slice(
-            0,
-            500,
-          ),
+        lastError: `${mode === "RESCUE" ? "Starting rescue mode" : mode === "ISO" ? "Booting from the ISO" : "Booting from the disk"} failed: ${message}`.slice(0, 500),
       },
     });
     return;
@@ -1673,8 +1555,7 @@ export async function onVpsJobExhausted(job: VpsJobRow, error: string): Promise<
       await emailVpsStaff(`vps-delete-failed:${job.id}:${new Date().toISOString().slice(0, 10)}`, {
         subject: `[INRENT FAILED] ${inst.name} could not be deleted`,
         title: `${inst.name} could not be deleted`,
-        intro:
-          "Its machine may still be running, and its disk and public IP addresses are not released. The delete is tried again every hour; check the machine it runs on.",
+        intro: "Its machine may still be running, and its disk and public IP addresses are not released. The delete is tried again every hour; check the machine it runs on.",
         body: message,
       });
       if (job.payload.requeued) return;
@@ -1716,7 +1597,9 @@ const CLAIM_LOCK = 0x76707363; // "vpsc"
  * actions (VPS_JOB_PRIORITY.INTERACTIVE), so they start at once even while every other slot is
  * busy with backups on different nodes.
  */
-export async function claimVpsJob(opts: { minPriority?: number } = {}): Promise<VpsJobRow | null> {
+export async function claimVpsJob(
+  opts: { minPriority?: number } = {},
+): Promise<VpsJobRow | null> {
   const minPriority = opts.minPriority ?? 0;
   const { concurrencyPerNode } = await getVpsBackupPolicy();
   const [, rows] = await prisma.$transaction([
@@ -1972,11 +1855,7 @@ async function finishFailedJobs(now: Date): Promise<void> {
     await onVpsJobExhausted(
       { ...j, payload: (j.payload ?? {}) as Record<string, unknown> },
       j.error ?? "The build failed.",
-    ).catch((e) =>
-      console.error(
-        `Could not finish the failed build ${j.id}: ${e instanceof Error ? e.message : String(e)}`,
-      ),
-    );
+    ).catch((e) => console.error(`Could not finish the failed build ${j.id}: ${e instanceof Error ? e.message : String(e)}`));
   await sweepResizeRefunds();
 }
 
@@ -2014,10 +1893,7 @@ async function retryFailedDeletes(now: Date): Promise<void> {
             id: { not: j.id },
             OR: [
               busyVpsJobWhere,
-              {
-                createdAt: { gt: j.createdAt },
-                kind: { notIn: ["network.apply", "firewall.apply", "snapshot.delete"] },
-              },
+              { createdAt: { gt: j.createdAt }, kind: { notIn: ["network.apply", "firewall.apply", "snapshot.delete"] } },
             ],
           },
         });
@@ -2033,14 +1909,9 @@ async function retryFailedDeletes(now: Date): Promise<void> {
             payload: { ...(j.payload as Prisma.JsonObject), requeued: true },
           },
         });
-        if (moved.count)
-          await tx.vpsInstance.update({ where: { id: instanceId }, data: { status: "DELETING" } });
+        if (moved.count) await tx.vpsInstance.update({ where: { id: instanceId }, data: { status: "DELETING" } });
       })
-      .catch((e) =>
-        console.error(
-          `Could not retry the delete of server ${instanceId}: ${e instanceof Error ? e.message : String(e)}`,
-        ),
-      );
+      .catch((e) => console.error(`Could not retry the delete of server ${instanceId}: ${e instanceof Error ? e.message : String(e)}`));
   }
 }
 
