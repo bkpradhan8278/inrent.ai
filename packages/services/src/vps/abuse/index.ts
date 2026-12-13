@@ -4,3 +4,4 @@ export * from "./holdings";
 export * from "./ingest";
 export * from "./risk";
 export * from "./staffEmail";
+export * from "./dashboard";
