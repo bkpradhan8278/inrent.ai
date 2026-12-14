@@ -8,6 +8,8 @@ const TEST_DB = process.env.TEST_DATABASE_URL ?? "postgresql://inrent:inrent@loc
  * don't run the suites at the same time). `pnpm test:integration`.
  */
 export default defineConfig({
+  // Next keeps JSX as-is (tsconfig "preserve"); the page render tests need it compiled.
+  oxc: { jsx: { runtime: "automatic" } },
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname),
