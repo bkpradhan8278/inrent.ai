@@ -96,3 +96,12 @@ describe("firewall policy rules", () => {
     expect(ProxmoxDriver.policyRules({ allowOutboundSmtp: true })).toEqual([]);
   });
 });
+
+describe("blocklist addresses", () => {
+  it("checks public addresses only", async () => {
+    const { isPublicIPv4 } = await import("../../src/vps/abuse/blocklist");
+    for (const ip of ["203.174.23.92", "203.0.113.10", "8.8.8.8", "172.32.0.1", "100.128.0.1"]) expect(isPublicIPv4(ip)).toBe(true);
+    for (const ip of ["192.168.1.210", "10.0.0.5", "172.16.0.1", "172.31.255.255", "127.0.0.1", "169.254.1.1", "100.64.0.1", "0.0.0.0", "224.0.0.1", "nope"])
+      expect(isPublicIPv4(ip)).toBe(false);
+  });
+});

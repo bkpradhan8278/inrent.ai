@@ -260,6 +260,22 @@ function limiter(max: number) {
 // ---------------------------------------------------------------------------------------------
 // Settings
 
+/**
+ * Whether an address can be on a public blocklist at all. Private, loopback, link-local, shared
+ * (CGNAT), "this network" and multicast/reserved addresses never are (staff test servers use LAN
+ * addresses), so they are not checked or shown.
+ */
+export function isPublicIPv4(ip: string): boolean {
+  if (!isIPv4(ip)) return false;
+  const [a, b] = ip.split(".").map(Number) as [number, number];
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  return true;
+}
+
 function parseIps(value: string | undefined | null): string[] {
   return (value ?? "").split(",").map((s) => s.trim()).filter((s) => isIPv4(s));
 }
@@ -394,7 +410,7 @@ async function run(opts: CheckBlocklistsOptions, log: AbuseLog): Promise<Blockli
   };
   const poolIps = (await prisma.vpsIpAddress.findMany({ where: { version: 4 }, select: { address: true } })).map((r) => r.address);
   const pool = new Set(poolIps);
-  const ips = [...new Set([...poolIps, ...(await getBlocklistExtraIps())])].filter((ip) => isIPv4(ip));
+  const ips = [...new Set([...poolIps, ...(await getBlocklistExtraIps())])].filter((ip) => isPublicIPv4(ip));
   const lists = BLOCKLISTS.filter((l) => l.zone || ctx.abuseIpDbKey);
   const limit = limiter(MAX_IN_FLIGHT);
 
@@ -562,12 +578,12 @@ export async function blocklistOverview(): Promise<{
     },
   });
   const inPool = new Set(pool.map((p) => p.address));
-  const extra = (await getBlocklistExtraIps()).filter((ip) => !inPool.has(ip));
-  const all = [...pool.map((p) => p.address), ...extra];
+  const extra = (await getBlocklistExtraIps()).filter((ip) => !inPool.has(ip) && isPublicIPv4(ip));
+  const all = [...pool.map((p) => p.address).filter(isPublicIPv4), ...extra];
   const statuses = await prisma.ipBlocklistStatus.findMany({ where: { ip: { in: all } } });
   const byKey = new Map(statuses.map((s) => [`${s.ip}|${s.list}`, s]));
   const entries: { ip: string; holder: BlocklistOverviewIp["holder"] }[] = [
-    ...pool.map((p) => ({
+    ...pool.filter((p) => isPublicIPv4(p.address)).map((p) => ({
       ip: p.address,
       holder: p.instance
         ? {

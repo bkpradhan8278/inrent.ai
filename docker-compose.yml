@@ -30,6 +30,9 @@ x-app-env: &app-env
   RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
   RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
   RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+  # Abuse monitor blocklist check (optional): AbuseIPDB API key, Spamhaus DQS key.
+  ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
+  SPAMHAUS_DQS_KEY: ${SPAMHAUS_DQS_KEY:-}
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
 services:
