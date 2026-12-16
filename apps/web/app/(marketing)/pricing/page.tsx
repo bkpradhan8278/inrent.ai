@@ -12,14 +12,15 @@ import { safePublicModels } from "@/lib/catalog";
 import { formatCompact, formatPerMillion } from "@/lib/format";
 import { safePlans } from "@/lib/plans";
 import { cn } from "@/lib/utils";
+import { pageMeta } from "@/lib/seo";
 
 export const revalidate = 300;
 
-export const metadata: Metadata = {
-  title: "Pricing",
-  description: "Pay-as-you-go AI API pricing with prepaid credits, and Cloud VPS servers paid monthly from the same wallet. Plans for developers, teams and enterprises.",
-  alternates: { canonical: "/pricing" },
-};
+export const metadata: Metadata = pageMeta({
+  title: "AI API & Cloud VPS pricing in INR",
+  description: "AI API and Cloud VPS prices in Indian rupees: pay-as-you-go model usage from prepaid credits, and servers paid monthly from the same INR wallet.",
+  path: "/pricing",
+});
 
 const FAQ = [
   { q: "How is usage billed?", a: "Each request is charged from your prepaid credit balance using the model's published per-token price, calculated on the server from the tokens the provider reports. Every request shows its cost in the response headers and request logs." },

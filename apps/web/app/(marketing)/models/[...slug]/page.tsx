@@ -13,6 +13,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { safePublicModel, safePublicModels } from "@/lib/catalog";
 import { formatContext, formatDate, formatMs, formatPerMillion } from "@/lib/format";
+import { pageMeta } from "@/lib/seo";
 import { site } from "@/lib/site";
 import { chatSnippets } from "@/lib/snippets";
 
@@ -31,11 +32,11 @@ async function load(params: Promise<{ slug: string[] }>) {
 export async function generateMetadata({ params }: { params: Promise<{ slug: string[] }> }): Promise<Metadata> {
   const model = await load(params);
   if (!model) return { title: "Model not found" };
-  return {
+  return pageMeta({
     title: `${model.displayName} API`,
     description: `${model.displayName} (${model.slug}) through the INRENT API: ${model.description}`,
-    alternates: { canonical: `/models/${model.slug}` },
-  };
+    path: `/models/${model.slug}`,
+  });
 }
 
 function Yes({ on }: { on: boolean | null }) {

@@ -2,8 +2,9 @@ import { Bug, Database, FileKey2, KeyRound, Lock, Network, ScrollText, ShieldChe
 import type { Metadata } from "next";
 import { PageHero } from "@/components/marketing/page-hero";
 import { site } from "@/lib/site";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Security", description: "How INRENT protects API keys, provider credentials, payment data and customer content.", alternates: { canonical: "/security" } };
+export const metadata: Metadata = pageMeta({ title: "Security", description: "How INRENT protects API keys, provider credentials, payment data and customer content.", path: "/security" });
 
 const CONTROLS = [
   { icon: KeyRound, t: "API keys", d: "256-bit random keys; only an HMAC-SHA256 digest (with a server-side pepper) is stored. Keys are shown once, can be scoped, limited, expired, rotated and revoked instantly." },

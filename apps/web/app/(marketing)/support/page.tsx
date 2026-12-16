@@ -5,8 +5,9 @@ import { ContactForm } from "@/components/marketing/forms";
 import { PageHero } from "@/components/marketing/page-hero";
 import { SectionHeading } from "@/components/ui/misc";
 import { FAQ } from "@/lib/faq";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Support & FAQ", description: "Documentation, frequently asked questions and how to contact the INRENT team.", alternates: { canonical: "/support" } };
+export const metadata: Metadata = pageMeta({ title: "Support & FAQ", description: "Documentation, frequently asked questions and how to contact the INRENT team.", path: "/support" });
 
 export default function SupportPage() {
   const jsonLd = { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: FAQ.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) };

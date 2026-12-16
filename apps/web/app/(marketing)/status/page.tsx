@@ -4,9 +4,10 @@ import { Badge } from "@/components/ui/badge";
 import { formatDateTime } from "@/lib/format";
 import { loadStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
+import { pageMeta } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Status", description: "Current status of the INRENT API, gateway, model providers, billing and dashboard.", alternates: { canonical: "/status" } };
+export const metadata: Metadata = pageMeta({ title: "Status", description: "Current status of the INRENT API, gateway, model providers, billing and dashboard.", path: "/status" });
 
 const LABEL: Record<string, { text: string; className: string; dot: string }> = {
   operational: { text: "Operational", className: "text-success", dot: "bg-success" },

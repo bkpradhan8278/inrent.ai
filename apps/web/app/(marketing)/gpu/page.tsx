@@ -6,12 +6,13 @@ import { PageHero } from "@/components/marketing/page-hero";
 import { Badge } from "@/components/ui/badge";
 import Link from "@/components/ui/link";
 import { SectionHeading } from "@/components/ui/misc";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "GPU Cloud — coming soon",
-  description: "Rent GPUs, deploy models and scale inference from the same platform as your AI API. INRENT GPU Cloud is in development — join the waitlist.",
-  alternates: { canonical: "/gpu" },
-};
+export const metadata: Metadata = pageMeta({
+  title: "GPU Cloud India — waitlist",
+  description: "INRENT GPU Cloud is in development: rent GPUs, deploy models and scale inference on the same account as your AI API. Not live yet, so join the waitlist.",
+  path: "/gpu",
+});
 
 const GPUS = ["RTX 4090", "RTX 5090", "L40S", "A100", "H100", "H200", "B200", "B300"];
 

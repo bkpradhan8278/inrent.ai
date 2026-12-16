@@ -3,8 +3,9 @@ import { PageHero } from "@/components/marketing/page-hero";
 import { Badge } from "@/components/ui/badge";
 import { CHANGELOG } from "@/lib/changelog";
 import { formatDate } from "@/lib/format";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Changelog", description: "New models, providers, features and SDK updates on INRENT.", alternates: { canonical: "/changelog" } };
+export const metadata: Metadata = pageMeta({ title: "Changelog", description: "New models, providers, features and SDK updates on INRENT.", path: "/changelog" });
 
 export default function ChangelogPage() {
   return (

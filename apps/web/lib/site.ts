@@ -3,7 +3,9 @@ export const site = {
   name: "INRENT",
   tagline: "One cloud for AI and servers.",
   description:
-    "INRENT is one cloud for AI and servers: an OpenAI-compatible API for leading AI models and KVM Linux servers (Cloud VPS) on one account and one wallet, with routing, billing and observability built in.",
+    "INRENT is an Indian cloud: an OpenAI-compatible API for leading AI models and Linux & Windows Cloud VPS in Noida, on one prepaid wallet billed in INR.",
+  /** Where Cloud VPS servers run (production region in-noida-1). */
+  vpsRegion: "Noida, India",
   url: process.env.NEXT_PUBLIC_APP_URL ?? "https://inrent.ai",
   apiBaseUrl: process.env.NEXT_PUBLIC_API_BASE_URL ?? "https://api.inrent.ai/v1",
   statusUrl: "/status",

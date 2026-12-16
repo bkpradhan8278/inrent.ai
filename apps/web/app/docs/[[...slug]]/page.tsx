@@ -7,6 +7,7 @@ import { TableOfContents } from "@/components/docs/toc";
 import { getAdjacentDocs, getAllDocSlugs, getDoc } from "@/lib/docs";
 import { site } from "@/lib/site";
 import { absoluteUrl } from "@/lib/hosts";
+import { pageMeta } from "@/lib/seo";
 
 export function generateStaticParams() {
   return getAllDocSlugs().map((slug) => ({ slug: slug ? [slug] : [] }));
@@ -22,7 +23,8 @@ async function load(params: Promise<{ slug?: string[] }>) {
 export async function generateMetadata({ params }: { params: Promise<{ slug?: string[] }> }): Promise<Metadata> {
   const doc = await load(params);
   if (!doc) return {};
-  return { title: doc.slug ? doc.title : "Introduction", description: doc.description, alternates: { canonical: absoluteUrl(doc.slug ? `/docs/${doc.slug}` : "/docs") } };
+  // Canonical stays on the docs host (absoluteUrl), as before.
+  return pageMeta({ title: doc.slug ? doc.title : "AI API & Cloud VPS documentation", description: doc.description, path: absoluteUrl(doc.slug ? `/docs/${doc.slug}` : "/docs") });
 }
 
 export default async function DocPage({ params }: { params: Promise<{ slug?: string[] }> }) {

@@ -1,24 +1,39 @@
-import { deletionDelayText, VPS_RENEWAL_REMINDER_DAYS, VPS_TRAFFIC_INCLUDED_GB, VPS_TRAFFIC_SLOW_MBPS, VPS_TRAFFIC_WARN_PCT } from "@inrent/core";
+import { deletionDelayText, isWindowsImage, VPS_RENEWAL_REMINDER_DAYS, VPS_TRAFFIC_INCLUDED_GB, VPS_TRAFFIC_SLOW_MBPS, VPS_TRAFFIC_WARN_PCT } from "@inrent/core";
 import { Activity, ArrowRight, Camera, DatabaseBackup, Gift, Globe, Maximize2, Power, Shield, SlidersHorizontal, SquareTerminal, Terminal, Wallet } from "lucide-react";
 import type { Metadata } from "next";
+import { cache } from "react";
 import { BACKUP_SURCHARGE_PCT, BACKUPS_KEPT, MAX_FIREWALL_RULES } from "@inrent/services/vps";
 import Link from "@/components/ui/link";
 import { PageHero } from "@/components/marketing/page-hero";
-import { safeSuspendedDeleteDays, safeVpsCatalog, safeVpsOffers, type PublicVpsCatalog } from "@/components/marketing/vps-catalog";
+import { cheapestPricedPlan, safeSuspendedDeleteDays, safeVpsCatalog, safeVpsOffers, type PublicVpsCatalog } from "@/components/marketing/vps-catalog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SectionHeading } from "@/components/ui/misc";
 import { discountTerms, offerConditions } from "@/components/vps/discount";
 import { formatCents, formatRam, formatTransfer } from "@/components/vps/format";
+import { pageMeta } from "@/lib/seo";
+import { site } from "@/lib/site";
 
 export const revalidate = 300;
 
-export const metadata: Metadata = {
-  title: "Cloud VPS — Linux servers on your INRENT wallet",
-  description:
-    "KVM Linux servers with root access, a public IPv4 address, cloud firewall, snapshots, daily backups, resizing and a browser console — paid monthly from the same wallet as the INRENT AI API.",
-  alternates: { canonical: "/vps" },
-};
+// One catalog read per render, shared by the metadata and the page.
+const loadCatalog = cache(safeVpsCatalog);
+
+/** "Linux and Windows" only while a Windows image is in the catalog customers order from. */
+function osWords(catalog: PublicVpsCatalog | null, and = "and"): string {
+  return catalog?.images.some(isWindowsImage) ? `Linux ${and} Windows` : "Linux";
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const catalog = await loadCatalog();
+  // A starting price only when a plan has one; never a made-up figure.
+  const from = cheapestPricedPlan(catalog);
+  return pageMeta({
+    title: `Cloud VPS in India (Noida) — ${osWords(catalog, "&")} servers${from ? ` from ${formatCents(from.priceMonthlyCents)}/month` : ""}`,
+    description: `Cloud VPS in ${site.vpsRegion}: ${osWords(catalog)} KVM servers with root access, public IPv4, firewall, snapshots and backups, paid monthly in INR.`,
+    path: "/vps",
+  });
+}
 
 const FACTS = [
   { n: "Monthly", label: "price", body: "One price a month for each size, with a public IPv4 address included. Paid in advance from your wallet, and renewed every month until you delete the server." },
@@ -45,7 +60,7 @@ function imageList(catalog: PublicVpsCatalog | null): string {
 }
 
 export default async function VpsMarketingPage() {
-  const [catalog, allOffers, deleteDays] = await Promise.all([safeVpsCatalog(), safeVpsOffers(), safeSuspendedDeleteDays()]);
+  const [catalog, allOffers, deleteDays] = await Promise.all([loadCatalog(), safeVpsOffers(), safeSuspendedDeleteDays()]);
   // Offers are shown only while servers can actually be ordered.
   const offers = catalog?.orderable ? allOffers : [];
   const custom = catalog?.orderable ? (catalog.custom ?? null) : null;
@@ -53,6 +68,7 @@ export default async function VpsMarketingPage() {
   // Only priced plans: an unpriced plan cannot be ordered, so it is never shown here.
   const plans = catalog?.plans ?? [];
   const orderable = catalog?.orderable ?? false;
+  const windowsImage = catalog?.images.find(isWindowsImage);
   const groups = [
     { key: "SHARED", title: "Shared CPU", note: "vCPUs share physical cores. The best value for most workloads." },
     { key: "DEDICATED", title: "Dedicated CPU", note: "vCPUs are reserved for your server alone, for steady performance." },
@@ -68,6 +84,7 @@ export default async function VpsMarketingPage() {
       : null;
 
   const included: Array<[string, string]> = [
+    ["Location", `${site.vpsRegion}. Every server runs in our Noida region and is billed in Indian rupees (INR).`],
     ["Virtualisation", "KVM on INRENT-operated hardware. Your own kernel, your own root, your own firewall rules."],
     ["Images", `${imageList(catalog)} Your SSH keys are added at first boot.`],
     ["Network", `One public IPv4 address is included with every server. ${extraIpText ? `${extraIpText} ` : ""}Inbound traffic is filtered by the server's firewall. Outbound is open except port 25 (SMTP), which is blocked to stop spam and opened on request through support.`],
@@ -84,10 +101,10 @@ export default async function VpsMarketingPage() {
         eyebrow="Cloud VPS"
         title={
           <>
-            Linux servers, <span className="text-gradient">next to your AI.</span>
+            {windowsImage ? "Linux & Windows servers" : "Linux servers"}, <span className="text-gradient">next to your AI.</span>
           </>
         }
-        description="KVM virtual servers with root access and a public IPv4 address, created and managed in the same console and paid from the same wallet as the INRENT AI API. One monthly price, with the address included."
+        description={`${windowsImage ? `Linux and ${windowsImage.name}` : "Linux"} KVM servers in ${site.vpsRegion}, with root access and a public IPv4 address, created and managed in the same console and paid from the same wallet as the INRENT AI API. One monthly price in rupees, with the address included.`}
       >
         <div className="flex flex-wrap items-center gap-3">
           <Button asChild size="lg">

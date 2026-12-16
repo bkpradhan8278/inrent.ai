@@ -19,16 +19,11 @@ export const metadata: Metadata = {
   description: site.description,
   applicationName: "INRENT",
   keywords: ["unified AI API", "OpenAI compatible API", "LLM API", "AI model API", "AI inference API", "LLM router", "AI gateway", "cloud VPS", "Linux VPS", "KVM VPS", "GPU cloud"],
-  openGraph: {
-    type: "website",
-    siteName: "INRENT",
-    title: "INRENT — One cloud for AI and servers",
-    description: site.description,
-    url: site.url,
-  },
-  twitter: { card: "summary_large_image", title: "INRENT — One cloud for AI and servers", description: site.description },
-  alternates: { canonical: "/" },
-  robots: { index: true, follow: true },
+  // Pages set their own title, description, canonical URL and share cards (lib/seo.ts pageMeta);
+  // these defaults only cover pages that don't. No canonical or robots here: a page without its
+  // own must not claim to be the home page, and indexing is the default.
+  openGraph: { type: "website", siteName: "INRENT", locale: "en_IN" },
+  twitter: { card: "summary_large_image" },
 };
 
 export const viewport: Viewport = {
@@ -50,7 +45,7 @@ const jsonLd = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const docs = getDocsNav().flatMap((s) => s.pages.map((p) => ({ title: p.title, href: p.href, section: s.title })));
   return (
-    <html lang="en" data-theme="dark" className={`${sans.variable} ${display.variable} ${mono.variable}`} suppressHydrationWarning>
+    <html lang="en-IN" data-theme="dark" className={`${sans.variable} ${display.variable} ${mono.variable}`} suppressHydrationWarning>
       <head>
         {/* Sets data-theme from the saved preference before first paint (no flash of the wrong theme). */}
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />

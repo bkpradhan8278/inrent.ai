@@ -1,4 +1,5 @@
 import { ArrowRight, Building2, Check, KeyRound, Server, ShieldCheck } from "lucide-react";
+import type { Metadata } from "next";
 import Link from "@/components/ui/link";
 import { CodeTabs } from "@/components/ui/code-block";
 import { Button } from "@/components/ui/button";
@@ -19,10 +20,14 @@ import { Terminal } from "@/components/marketing/terminal";
 import { Reveal } from "@/components/motion";
 import { safeVpsCatalog } from "@/components/marketing/vps-catalog";
 import { safePublicModels } from "@/lib/catalog";
+import { pageMeta } from "@/lib/seo";
 import { site } from "@/lib/site";
 import { chatSnippets } from "@/lib/snippets";
 
 export const revalidate = 300;
+
+// The only page whose canonical is "/".
+export const metadata: Metadata = pageMeta({ title: "INRENT — AI API and Cloud VPS in India, billed in INR", description: site.description, path: "/", absoluteTitle: true });
 
 /** What a Cloud VPS includes today (see packages/services/src/vps and docs/cloud-vps.md). */
 const VPS_POINTS = [
@@ -94,6 +99,9 @@ export default async function HomePage() {
                 </li>
               ))}
             </ul>
+            <p className="rise text-[13px] text-fg-subtle" style={{ animationDelay: "320ms" }}>
+              Indian cloud · prices in ₹ (INR) · Cloud VPS in {site.vpsRegion}
+            </p>
           </div>
           <div className="rise mx-auto w-full min-w-0 max-w-[640px]" style={{ animationDelay: "140ms" }}>
             <HeroRouting />

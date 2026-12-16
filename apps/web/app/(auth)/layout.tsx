@@ -1,6 +1,10 @@
+import type { Metadata } from "next";
 import Link from "@/components/ui/link";
 import { Logo } from "@/components/brand/logo";
 import { ThemeToggle } from "@/components/theme";
+
+// Sign-in, sign-up, password and invite pages are never search results.
+export const metadata: Metadata = { robots: { index: false } };
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (

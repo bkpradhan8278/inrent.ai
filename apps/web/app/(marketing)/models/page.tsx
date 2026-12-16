@@ -1,18 +1,25 @@
 import type { Metadata } from "next";
+import { cache } from "react";
 import { ModelExplorer } from "@/components/marketing/model-explorer";
 import { Eyebrow } from "@/components/ui/misc";
 import { safePublicModels } from "@/lib/catalog";
+import { modelsTitle, pageMeta } from "@/lib/seo";
 
 export const revalidate = 120;
 
-export const metadata: Metadata = {
-  title: "Models",
-  description: "Explore AI models available through the INRENT API — capabilities, context length, providers and verified pricing.",
-  alternates: { canonical: "/models" },
-};
+// One catalog read per render, shared by the metadata and the page.
+const loadModels = cache(safePublicModels);
+
+export async function generateMetadata(): Promise<Metadata> {
+  return pageMeta({
+    title: modelsTitle(await loadModels()),
+    description: "Browse AI models on one OpenAI-compatible API: capabilities, context length, providers and verified per-token prices in INR, paid from a prepaid wallet.",
+    path: "/models",
+  });
+}
 
 export default async function ModelsPage() {
-  const models = await safePublicModels();
+  const models = await loadModels();
   return (
     <div className="container-page py-14">
       <div className="mb-10 flex flex-col gap-4">

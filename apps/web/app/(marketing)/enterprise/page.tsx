@@ -6,12 +6,13 @@ import { PageHero } from "@/components/marketing/page-hero";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SectionHeading } from "@/components/ui/misc";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "Enterprise",
-  description: "INRENT for enterprises: spend controls, RBAC, audit logs, data controls and dedicated infrastructure options. Designed for enterprise security.",
-  alternates: { canonical: "/enterprise" },
-};
+export const metadata: Metadata = pageMeta({
+  title: "Enterprise AI API — spend controls, RBAC and audit logs",
+  description: "INRENT for enterprises: spend controls, RBAC, audit logs, data controls and custom routing today, with SSO and dedicated deployments on the roadmap.",
+  path: "/enterprise",
+});
 
 const ITEMS = [
   { icon: Wallet, title: "Spend controls", body: "Organization caps, project budgets, per-key limits and member budgets.", state: "available" },

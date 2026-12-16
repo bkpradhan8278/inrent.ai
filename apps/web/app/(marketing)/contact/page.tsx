@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import { ContactForm } from "@/components/marketing/forms";
 import { PageHero } from "@/components/marketing/page-hero";
 import { site } from "@/lib/site";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Contact", description: "Contact the INRENT team for support, sales, partnerships or security.", alternates: { canonical: "/contact" } };
+export const metadata: Metadata = pageMeta({ title: "Contact", description: "Contact the INRENT team for support, sales, partnerships or security.", path: "/contact" });
 
 export default async function ContactPage({ searchParams }: { searchParams: Promise<{ topic?: string }> }) {
   const { topic } = await searchParams;

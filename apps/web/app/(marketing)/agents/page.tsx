@@ -4,12 +4,13 @@ import Link from "@/components/ui/link";
 import { PageHero } from "@/components/marketing/page-hero";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "Agents — preview",
-  description: "Define versioned agents with a model, system prompt, MCP tools, budget and step limits. Hosted agent runtime is on the roadmap.",
-  alternates: { canonical: "/agents" },
-};
+export const metadata: Metadata = pageMeta({
+  title: "AI agents — preview",
+  description: "Define versioned AI agents on INRENT with a model, system prompt, MCP tools, budget and step limits. The hosted agent runtime is on the roadmap.",
+  path: "/agents",
+});
 
 export default function AgentsPage() {
   return (

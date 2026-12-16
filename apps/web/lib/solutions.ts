@@ -3,6 +3,9 @@ export interface Solution {
   title: string;
   headline: string;
   description: string;
+  /** Search-result title and description, when they differ from the page's own. */
+  metaTitle?: string;
+  metaDescription?: string;
   points: Array<{ title: string; body: string }>;
   faq: Array<{ q: string; a: string }>;
 }
@@ -11,6 +14,8 @@ export interface Solution {
 export const SOLUTIONS: Solution[] = [
   {
     slug: "unified-ai-api",
+    metaTitle: "Unified AI API — one OpenAI-compatible API, billed in INR",
+    metaDescription: "One OpenAI-compatible API for models from many providers: one key, one prepaid wallet in INR, consistent errors and request-level observability.",
     title: "Unified AI API",
     headline: "One integration for many AI model providers.",
     description: "Integrate once against a single, OpenAI-compatible API and reach models from multiple providers — with one key, one bill, consistent errors and request-level observability.",
@@ -27,6 +32,7 @@ export const SOLUTIONS: Solution[] = [
   },
   {
     slug: "openai-compatible-api",
+    metaTitle: "OpenAI-compatible API — change the base URL, keep your code",
     title: "OpenAI-compatible API",
     headline: "Change the base URL. Keep your code.",
     description: "INRENT implements the OpenAI API format, so the official OpenAI SDKs and most OpenAI-compatible tools work by switching the base URL and API key.",
@@ -43,6 +49,7 @@ export const SOLUTIONS: Solution[] = [
   },
   {
     slug: "llm-routing",
+    metaTitle: "LLM routing & fallback across AI providers",
     title: "LLM routing & fallback",
     headline: "Route by cost, latency or quality — and fail over automatically.",
     description: "INRENT ranks eligible providers for each request using your routing policy, skips unhealthy endpoints and retries on the next provider when one fails.",
@@ -59,6 +66,8 @@ export const SOLUTIONS: Solution[] = [
   },
   {
     slug: "ai-model-api",
+    metaTitle: "AI model API — one catalog, one request format",
+    metaDescription: "Browse the INRENT AI model catalog, compare capabilities and prices in INR, then call any enabled model with the same OpenAI-compatible request format.",
     title: "AI model API",
     headline: "Frontier, open-weight and self-hosted models through one API.",
     description: "Browse the catalog, compare capabilities and prices, then call any enabled model with the same request format.",
@@ -72,6 +81,7 @@ export const SOLUTIONS: Solution[] = [
   },
   {
     slug: "ai-inference-api",
+    metaTitle: "AI inference API with budgets, rate limits and logs",
     title: "AI inference API",
     headline: "Production inference with guardrails built in.",
     description: "Rate limits, credit checks, budgets, request logging and webhooks wrap every inference call — so you ship features, not plumbing.",

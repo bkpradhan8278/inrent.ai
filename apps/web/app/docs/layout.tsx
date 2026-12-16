@@ -7,7 +7,7 @@ import { getDocsNav, getSearchIndex } from "@/lib/docs";
 
 export const metadata: Metadata = {
   title: { default: "Documentation", template: "%s · INRENT Docs" },
-  description: "Guides and API reference for the INRENT unified AI API.",
+  description: "Guides and API reference for INRENT: the OpenAI-compatible AI API, Cloud VPS servers, billing in INR, keys, routing, SDKs and the CLI.",
 };
 
 export default function DocsLayout({ children }: { children: React.ReactNode }) {

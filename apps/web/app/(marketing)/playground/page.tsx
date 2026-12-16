@@ -7,8 +7,13 @@ import { toPlaygroundModels } from "@/lib/playground-models";
 import { getSession } from "@/lib/session";
 import { site } from "@/lib/site";
 import { hrefFor } from "@/lib/hosts";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Playground", description: "Test any model in the INRENT catalog, tune parameters and export the request as code.", alternates: { canonical: "/playground" } };
+export const metadata: Metadata = pageMeta({
+  title: "AI playground — try models in your browser",
+  description: "AI playground: test any model in the INRENT catalog in your browser, tune parameters and export the request as code for the OpenAI-compatible API.",
+  path: "/playground",
+});
 
 export default async function PublicPlaygroundPage({ searchParams }: { searchParams: Promise<{ model?: string }> }) {
   const { model } = await searchParams;

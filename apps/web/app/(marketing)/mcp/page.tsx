@@ -6,12 +6,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
 import { SectionHeading } from "@/components/ui/misc";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMeta({
   title: "MCP — connect AI models to tools",
-  description: "Register Model Context Protocol servers with least-privilege permissions, explicit approvals and audit logs.",
-  alternates: { canonical: "/mcp" },
-};
+  description: "Register Model Context Protocol (MCP) servers for your organization on INRENT, with least-privilege tool permissions, explicit approvals and audit logs.",
+  path: "/mcp",
+});
 
 const SERVERS = ["GitHub", "Slack", "Notion", "Google Drive", "Postgres", "Filesystem", "Custom MCP"];
 

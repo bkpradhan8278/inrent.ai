@@ -6,6 +6,7 @@ import { PageHero } from "@/components/marketing/page-hero";
 import { Button } from "@/components/ui/button";
 import { CodeTabs } from "@/components/ui/code-block";
 import { SectionHeading } from "@/components/ui/misc";
+import { pageMeta } from "@/lib/seo";
 import { chatSnippets } from "@/lib/snippets";
 import { getSolution, SOLUTIONS } from "@/lib/solutions";
 
@@ -16,7 +17,7 @@ export function generateStaticParams() {
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const s = getSolution((await params).slug);
   if (!s) return {};
-  return { title: s.title, description: s.description, alternates: { canonical: `/solutions/${s.slug}` } };
+  return pageMeta({ title: s.metaTitle ?? s.title, description: s.metaDescription ?? s.description, path: `/solutions/${s.slug}` });
 }
 
 export default async function SolutionPage({ params }: { params: Promise<{ slug: string }> }) {

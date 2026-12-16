@@ -3,8 +3,9 @@ import Link from "@/components/ui/link";
 import { PageHero } from "@/components/marketing/page-hero";
 import { RoadmapTimeline } from "@/components/marketing/roadmap";
 import { Button } from "@/components/ui/button";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "About", description: "INRENT is building AI infrastructure without the infrastructure: one API for AI models, plus Linux servers, on one wallet today; GPU compute next.", alternates: { canonical: "/about" } };
+export const metadata: Metadata = pageMeta({ title: "About", description: "INRENT is building AI infrastructure without the infrastructure: one API for AI models, plus Linux servers, on one wallet today; GPU compute next.", path: "/about" });
 
 export default function AboutPage() {
   return (

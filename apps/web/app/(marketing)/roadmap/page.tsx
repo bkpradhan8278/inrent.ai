@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { PageHero } from "@/components/marketing/page-hero";
 import { RoadmapTimeline } from "@/components/marketing/roadmap";
+import { pageMeta } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Roadmap", description: "From a unified AI API and Cloud VPS today to GPU Cloud and AI infrastructure marketplaces — the INRENT roadmap.", alternates: { canonical: "/roadmap" } };
+export const metadata: Metadata = pageMeta({ title: "Roadmap", description: "From a unified AI API and Cloud VPS today to GPU Cloud and AI infrastructure marketplaces — the INRENT roadmap.", path: "/roadmap" });
 
 export default function RoadmapPage() {
   return (
