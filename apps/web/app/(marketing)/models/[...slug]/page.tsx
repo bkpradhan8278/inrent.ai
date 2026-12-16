@@ -39,7 +39,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     description: `${model.displayName} (${model.slug}) through the INRENT API: ${model.description}`,
     path: `/models/${model.slug}`,
   });
-  // A model that is not enabled or has no published price stays out of search results (and the sitemap).
+  // A model that is not enabled, or served with INRENT credits but unpriced, stays out of search results (and the sitemap).
   return isIndexableModel(model) ? meta : { ...meta, robots: { index: false, follow: true } };
 }
 

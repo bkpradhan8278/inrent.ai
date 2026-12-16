@@ -25,7 +25,7 @@ const LEGAL_PAGES: Array<[path: string, updated: string]> = [
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const staticPaths = ["", "/models", "/pricing", "/docs/api-reference", "/playground", "/vps", "/gpu", "/enterprise", "/mcp", "/agents", "/changelog", "/roadmap", "/status", "/support", "/about", "/contact", "/security"];
   const newestRelease = CHANGELOG.map((e) => e.date).sort().at(-1);
-  // Only models whose page shows an enabled model with a published price; the rest are noindex.
+  // Only models customers can use (priced, when served with INRENT credits); the rest are noindex.
   const models = (await safePublicModels()).filter(isIndexableModel);
   return [
     ...staticPaths.map((p) => ({

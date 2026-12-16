@@ -9,7 +9,7 @@ import { SectionHeading } from "@/components/ui/misc";
 import { pageMeta } from "@/lib/seo";
 
 export const metadata: Metadata = pageMeta({
-  title: "GPU Cloud India — waitlist",
+  title: "GPU Cloud — waitlist",
   description: "INRENT GPU Cloud is in development: rent GPUs, deploy models and scale inference on the same account as your AI API. Not live yet, so join the waitlist.",
   path: "/gpu",
 });

@@ -8,13 +8,18 @@ import { FAQ, supportFaq } from "@/lib/faq";
 import { absoluteUrl } from "@/lib/hosts";
 import { LEGAL } from "@/lib/legal";
 import { llmsTxt } from "@/lib/llms";
-import { isIndexableModel, modelsTitle, pageMeta } from "@/lib/seo";
+import { isIndexableModel, modelsTitle, pageMeta, vpsTitle } from "@/lib/seo";
 import { site } from "@/lib/site";
 
-// The sitemap reads the model catalog; these are the three kinds of model page.
+// The sitemap reads the model catalog; these are the four kinds of model page.
 const model = (slug: string, availability: PublicModel["availability"], input: string | null, lastVerifiedAt: string | null = null) =>
   ({ slug, isDevOnly: false, availability, pricing: input === null ? null : { input, output: input, cachedInput: null, perImage: null, source: null, lastVerifiedAt } }) as PublicModel;
-const CATALOG = [model("acme/priced", "platform", "12.5", "2026-12-01T00:00:00.000Z"), model("acme/unpriced", "byok", null), model("acme/off", "unavailable", null)];
+const CATALOG = [
+  model("acme/priced", "platform", "12.5", "2026-12-01T00:00:00.000Z"),
+  model("acme/byok", "byok", null),
+  model("acme/off", "unavailable", null),
+  model("acme/platform-unpriced", "platform", null),
+];
 vi.mock("@/lib/catalog", () => ({ safePublicModels: async () => CATALOG }));
 
 const ROOT = path.join(__dirname, "..");
@@ -78,23 +83,42 @@ describe("page metadata", () => {
     expect(site.description).toMatch(/India/);
     expect(site.description).toMatch(/INR/);
   });
+
+  it("the site description does not name Windows: it is static, and Windows depends on the catalog", () => {
+    expect(site.description).not.toMatch(/Windows/i);
+  });
+
+  it("the GPU Cloud title claims no location for a product that is not live", () => {
+    expect(read("app/(marketing)/gpu/page.tsx")).not.toMatch(/title: "[^"]*India/);
+  });
 });
 
 describe("models title", () => {
+  const m = (vendor: string, availability: PublicModel["availability"] = "platform", isDevOnly = false) => ({ vendor, availability, isDevOnly });
+
   it("names only model families whose vendor is in the catalog", () => {
-    expect(modelsTitle([{ vendor: "openai", isDevOnly: false }, { vendor: "deepseek", isDevOnly: false }, { vendor: "qwen", isDevOnly: false }])).toBe("AI models API — GPT, DeepSeek");
+    expect(modelsTitle([m("openai"), m("deepseek", "byok"), m("qwen")])).toBe("AI models API — GPT, DeepSeek");
   });
 
   it("ignores dev-only models and falls back to no names", () => {
-    expect(modelsTitle([{ vendor: "anthropic", isDevOnly: true }])).toBe("AI models API");
+    expect(modelsTitle([m("anthropic", "platform", true)])).toBe("AI models API");
     expect(modelsTitle([])).toBe("AI models API");
+  });
+
+  it("does not name a family whose models are all not yet enabled", () => {
+    expect(modelsTitle([m("openai"), m("anthropic", "unavailable"), m("anthropic", "unavailable")])).toBe("AI models API — GPT");
   });
 });
 
 describe("model indexing", () => {
-  it("indexes a model only while its page shows it enabled with a published input price", () => {
-    expect(CATALOG.map(isIndexableModel)).toEqual([true, false, false]);
+  it("indexes a usable model: with your own key, or with INRENT credits at a published price", () => {
+    expect(CATALOG.map(isIndexableModel)).toEqual([true, true, false, false]);
     expect(isIndexableModel({ ...CATALOG[0]!, isDevOnly: true })).toBe(false);
+  });
+
+  it("counts a per-image price as published, for image models", () => {
+    const image = model("acme/image", "platform", null);
+    expect(isIndexableModel({ ...image, pricing: { input: null, output: null, cachedInput: null, perImage: "3.5", source: null, lastVerifiedAt: null } })).toBe(true);
   });
 
   it("the model page marks the others noindex with the same rule", () => {
@@ -103,10 +127,13 @@ describe("model indexing", () => {
 });
 
 describe("sitemap", () => {
-  it("lists only indexable models, with their price verification date", async () => {
+  it("lists only indexable models, with their price verification date when they have one", async () => {
     const entries = await sitemap();
     const models = entries.filter((e) => e.url.includes("/models/"));
-    expect(models).toEqual([{ url: absoluteUrl("/models/acme/priced"), lastModified: "2026-12-01T00:00:00.000Z", changeFrequency: "weekly", priority: 0.5 }]);
+    expect(models).toEqual([
+      { url: absoluteUrl("/models/acme/priced"), lastModified: "2026-12-01T00:00:00.000Z", changeFrequency: "weekly", priority: 0.5 },
+      { url: absoluteUrl("/models/acme/byok"), changeFrequency: "weekly", priority: 0.5 },
+    ]);
   });
 
   it("dates only what has a real date: legal pages and the changelog", async () => {
@@ -164,5 +191,21 @@ describe("support FAQ", () => {
 
   it("never promises payment methods or invoices that are not live", () => {
     for (const f of supportFaq([{ name: "Windows Server 2022", family: "windows" }])) expect(`${f.q} ${f.a}`).not.toMatch(/\b(UPI|GST|card)\b/i);
+  });
+});
+
+describe("Cloud VPS title", () => {
+  it("puts the starting price next to Linux only, and names Windows only while it is in the catalog", () => {
+    expect(vpsTitle({ fromCents: 52900, windows: true })).toBe("Cloud VPS in India (Noida) — Linux servers from ₹529/month, Windows too");
+    expect(vpsTitle({ fromCents: 52900, windows: false })).toBe("Cloud VPS in India (Noida) — Linux servers from ₹529/month");
+  });
+
+  it("names no price without a priced plan", () => {
+    expect(vpsTitle({ fromCents: null, windows: true })).toBe("Cloud VPS in India (Noida) — Linux & Windows servers");
+    expect(vpsTitle({ fromCents: null, windows: false })).toBe("Cloud VPS in India (Noida) — Linux servers");
+  });
+
+  it("the /vps page builds its title from the catalog with vpsTitle", () => {
+    expect(read("app/(marketing)/vps/page.tsx")).toMatch(/title: vpsTitle\(\{ fromCents: cheapestPricedPlan\(catalog\)/);
   });
 });

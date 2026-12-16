@@ -15,6 +15,19 @@ const isDev = process.env.NODE_ENV !== "production";
 const rootHost = (process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? "").trim().replace(/:\d+$/, "");
 // HTTPS-only directives apply when the app is served over https (not for local production builds on http://localhost).
 const servedOverHttps = (process.env.NEXT_PUBLIC_APP_URL ?? "https://inrent.ai").startsWith("https://");
+// www.<root> is an alias of the root host. Redirected here as well as in proxy.ts, so the paths the
+// proxy matcher skips (robots.txt, sitemap.xml, llms.txt, images, /api/…) leave www too.
+// Next matches `has` host against the lower-cased hostname without its port; the target keeps the port.
+const wwwRedirect = rootHost
+  ? [
+      {
+        source: "/:path*",
+        has: [{ type: "host" as const, value: `www\\.${rootHost.toLowerCase().replaceAll(".", "\\.")}` }],
+        destination: `${servedOverHttps ? "https:" : "http:"}//${(process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? "").trim().toLowerCase()}/:path*`,
+        permanent: true,
+      },
+    ]
+  : [];
 const apiOrigin = (() => {
   try {
     return new URL(process.env.NEXT_PUBLIC_API_BASE_URL ?? "https://api.inrent.ai/v1").origin;
@@ -78,6 +91,7 @@ const nextConfig: NextConfig = {
   },
   async redirects() {
     return [
+      ...wwwRedirect,
       // Marketing shortcut only: on the docs host, /api is the "API overview" page (/docs/api).
       { source: "/api", missing: [{ type: "host", value: "docs\\..*" }], destination: "/docs/api-reference", permanent: false },
       { source: "/faq", destination: "/support#faq", permanent: false },

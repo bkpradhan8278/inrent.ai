@@ -13,7 +13,7 @@ import { SectionHeading } from "@/components/ui/misc";
 import { discountTerms, offerConditions } from "@/components/vps/discount";
 import { formatCents, formatRam, formatTransfer } from "@/components/vps/format";
 import { vpsOffersJsonLd } from "@/lib/json-ld";
-import { pageMeta } from "@/lib/seo";
+import { pageMeta, vpsTitle } from "@/lib/seo";
 import { site } from "@/lib/site";
 
 export const revalidate = 300;
@@ -22,16 +22,14 @@ export const revalidate = 300;
 const loadCatalog = cache(safeVpsCatalog);
 
 /** "Linux and Windows" only while a Windows image is in the catalog customers order from. */
-function osWords(catalog: PublicVpsCatalog | null, and = "and"): string {
-  return catalog?.images.some(isWindowsImage) ? `Linux ${and} Windows` : "Linux";
+function osWords(catalog: PublicVpsCatalog | null): string {
+  return catalog?.images.some(isWindowsImage) ? "Linux and Windows" : "Linux";
 }
 
 export async function generateMetadata(): Promise<Metadata> {
   const catalog = await loadCatalog();
-  // A starting price only when a plan has one; never a made-up figure.
-  const from = cheapestPricedPlan(catalog);
   return pageMeta({
-    title: `Cloud VPS in India (Noida) — ${osWords(catalog, "&")} servers${from ? ` from ${formatCents(from.priceMonthlyCents)}/month` : ""}`,
+    title: vpsTitle({ fromCents: cheapestPricedPlan(catalog)?.priceMonthlyCents ?? null, windows: catalog?.images.some(isWindowsImage) ?? false }),
     description: `Cloud VPS in ${site.vpsRegion}: ${osWords(catalog)} KVM servers with root access, public IPv4, firewall, snapshots and backups, paid monthly in INR.`,
     path: "/vps",
   });

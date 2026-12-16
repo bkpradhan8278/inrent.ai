@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import type { PublicModel } from "@inrent/services";
+import { formatCents } from "@/components/vps/format";
 import { site } from "@/lib/site";
 
 /**
@@ -25,7 +26,7 @@ export function pageMeta({ title, description, path, absoluteTitle = false }: { 
   };
 }
 
-/** Model families named in the /models title, in this order, each only while its vendor has a model in the catalog. */
+/** Model families named in the /models title, in this order, each only while its vendor has a usable model in the catalog. */
 const TITLE_FAMILIES: Array<[vendor: string, family: string]> = [
   ["openai", "GPT"],
   ["anthropic", "Claude"],
@@ -34,16 +35,33 @@ const TITLE_FAMILIES: Array<[vendor: string, family: string]> = [
   ["deepseek", "DeepSeek"],
 ];
 
-export function modelsTitle(models: Array<Pick<PublicModel, "vendor" | "isDevOnly">>): string {
-  const vendors = new Set(models.filter((m) => !m.isDevOnly).map((m) => m.vendor));
+/** A model a customer can call: served with INRENT credits or with their own provider key. */
+function isUsable(model: Pick<PublicModel, "isDevOnly" | "availability">): boolean {
+  return !model.isDevOnly && model.availability !== "unavailable";
+}
+
+export function modelsTitle(models: Array<Pick<PublicModel, "vendor" | "isDevOnly" | "availability">>): string {
+  const vendors = new Set(models.filter(isUsable).map((m) => m.vendor));
   const families = TITLE_FAMILIES.filter(([v]) => vendors.has(v)).map(([, f]) => f);
   return families.length ? `AI models API — ${families.join(", ")}` : "AI models API";
 }
 
 /**
- * Whether a model page is worth indexing: the same rule the page shows, so a page that says
- * "Not yet enabled" or "Input price Not published" stays out of the sitemap and search results.
+ * Whether a model page is worth indexing: the model is usable (with INRENT credits or the
+ * customer's own provider key), and a model served with INRENT credits also shows a price (per
+ * token or per image). A page that says "Not yet enabled" stays out of the sitemap and search results.
  */
 export function isIndexableModel(model: Pick<PublicModel, "isDevOnly" | "availability" | "pricing">): boolean {
-  return !model.isDevOnly && model.availability !== "unavailable" && Boolean(model.pricing?.input);
+  if (!isUsable(model)) return false;
+  return model.availability !== "platform" || Boolean(model.pricing?.input || model.pricing?.perImage);
+}
+
+/**
+ * The /vps title. A starting price only when a plan has one (never a made-up figure), and next to
+ * Linux only: the plan price is the Linux price, while Windows adds a licence and may need a larger
+ * size. Windows is named only while a Windows image is in the catalog.
+ */
+export function vpsTitle({ fromCents, windows }: { fromCents: number | null; windows: boolean }): string {
+  if (fromCents === null) return `Cloud VPS in India (Noida) — ${windows ? "Linux & Windows" : "Linux"} servers`;
+  return `Cloud VPS in India (Noida) — Linux servers from ${formatCents(fromCents)}/month${windows ? ", Windows too" : ""}`;
 }

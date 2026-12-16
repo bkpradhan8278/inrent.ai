@@ -113,6 +113,23 @@ describe("www alias", () => {
     expect(res.headers.get("location")).toBe("https://docs.inrent.ai/quickstart");
   });
 
+  async function redirectsFor(rootDomain: string, appUrl: string) {
+    vi.resetModules();
+    vi.stubEnv("NEXT_PUBLIC_ROOT_DOMAIN", rootDomain);
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", appUrl);
+    const redirects = (await import("@/next.config")).default.redirects;
+    return redirects ? await redirects() : [];
+  }
+
+  it("also redirects www in next.config, for the files and /api paths the proxy does not see", async () => {
+    const redirects = await redirectsFor("inrent.ai", "https://inrent.ai");
+    // First, so www.inrent.ai/api leaves www before the /api shortcut applies.
+    expect(redirects[0]).toEqual({ source: "/:path*", has: [{ type: "host", value: "www\\.inrent\\.ai" }], destination: "https://inrent.ai/:path*", permanent: true });
+    const local = await redirectsFor("inrent.localhost:3000", "http://inrent.localhost:3000");
+    expect(local[0]).toMatchObject({ has: [{ type: "host", value: "www\\.inrent\\.localhost" }], destination: "http://inrent.localhost:3000/:path*" });
+    expect((await redirectsFor("", "http://localhost:3000")).some((r) => r.has?.some((h) => h.type === "host"))).toBe(false);
+  });
+
   it("serves the root host itself, and does nothing on a single host", async () => {
     expect((await proxyFor("inrent.ai", "https://inrent.ai"))(get("https://inrent.ai/vps")).headers.get("location")).toBeNull();
     const single = await proxyFor("", "http://localhost:3000");
