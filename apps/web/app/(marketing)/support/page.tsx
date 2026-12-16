@@ -1,5 +1,6 @@
 import { BookOpen, LifeBuoy, MessageSquare, ScrollText } from "lucide-react";
 import type { Metadata } from "next";
+import { JsonLd } from "@/components/json-ld";
 import Link from "@/components/ui/link";
 import { ContactForm } from "@/components/marketing/forms";
 import { PageHero } from "@/components/marketing/page-hero";
@@ -52,7 +53,7 @@ export default function SupportPage() {
           <ContactForm />
         </div>
       </section>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+      <JsonLd data={jsonLd} />
     </>
   );
 }

@@ -5,7 +5,7 @@ import { footerNav, site } from "@/lib/site";
 export function SiteFooter() {
   return (
     <footer className="relative border-t border-border bg-bg">
-      <div className="container-page grid gap-12 py-16 md:grid-cols-[1.2fr_repeat(4,1fr)]">
+      <div className="container-page grid gap-12 py-16 md:grid-cols-3 lg:grid-cols-[1.2fr_repeat(5,1fr)]">
         <div className="flex flex-col gap-4">
           <Logo />
           <p className="max-w-xs text-sm leading-relaxed text-fg-subtle">AI infrastructure, without the infrastructure. One API for leading AI models, plus Linux servers, on the same account and wallet. GPU Cloud is next.</p>

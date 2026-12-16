@@ -2,10 +2,12 @@ import { ArrowRight, Check } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "@/components/ui/link";
 import { notFound } from "next/navigation";
+import { JsonLd } from "@/components/json-ld";
 import { PageHero } from "@/components/marketing/page-hero";
 import { Button } from "@/components/ui/button";
 import { CodeTabs } from "@/components/ui/code-block";
 import { SectionHeading } from "@/components/ui/misc";
+import { breadcrumbJsonLd } from "@/lib/json-ld";
 import { pageMeta } from "@/lib/seo";
 import { chatSnippets } from "@/lib/snippets";
 import { getSolution, SOLUTIONS } from "@/lib/solutions";
@@ -67,7 +69,9 @@ export default async function SolutionPage({ params }: { params: Promise<{ slug:
           </dl>
         </div>
       </section>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+      <JsonLd data={jsonLd} />
+      {/* No /solutions index page exists, so the trail is Home › this page. */}
+      <JsonLd data={breadcrumbJsonLd([{ name: "Home", path: "/" }, { name: s.title, path: `/solutions/${s.slug}` }])} />
     </>
   );
 }

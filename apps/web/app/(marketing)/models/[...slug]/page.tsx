@@ -4,6 +4,7 @@ import Link from "@/components/ui/link";
 import { notFound } from "next/navigation";
 import { CAPABILITIES, INTEGRATION_MODE_INFO, MODALITIES } from "@inrent/core";
 import { VendorMark } from "@/components/brand/icons";
+import { JsonLd } from "@/components/json-ld";
 import { AvailabilityBadge } from "@/components/marketing/model-card";
 import { MiniPlayground } from "@/components/playground/mini-playground";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +14,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { safePublicModel, safePublicModels } from "@/lib/catalog";
 import { formatContext, formatDate, formatMs, formatPerMillion } from "@/lib/format";
+import { breadcrumbJsonLd } from "@/lib/json-ld";
 import { pageMeta } from "@/lib/seo";
 import { site } from "@/lib/site";
 import { chatSnippets } from "@/lib/snippets";
@@ -201,7 +203,10 @@ export default async function ModelPage({ params }: { params: Promise<{ slug: st
             <div id="api" className="scroll-mt-24">
               <h2 className="text-lg font-semibold text-fg">API</h2>
               <p className="mt-1 text-sm text-fg-subtle">
-                OpenAI-compatible. Use model <code className="font-mono text-fg-muted">{model.slug}</code> with base URL <code className="font-mono text-fg-muted">{site.apiBaseUrl}</code>.
+                <Link href="/solutions/openai-compatible-api" className="text-accent hover:underline">
+                  OpenAI-compatible
+                </Link>
+                . Use model <code className="font-mono text-fg-muted">{model.slug}</code> with base URL <code className="font-mono text-fg-muted">{site.apiBaseUrl}</code>.
               </p>
               <div className="mt-4">
                 <CodeTabs tabs={isEmbedding ? embeddingSnippets : chatSnippets(model.slug)} title={isEmbedding ? "embeddings" : "chat.completions"} />
@@ -238,6 +243,13 @@ export default async function ModelPage({ params }: { params: Promise<{ slug: st
                 </p>
               )}
             </div>
+            <p className="-mt-3 px-1 text-xs text-fg-subtle">
+              Compare model prices and how prepaid INR credits work on the{" "}
+              <Link href="/pricing" className="text-accent hover:underline">
+                pricing page
+              </Link>
+              .
+            </p>
             <div className="panel rounded-xl p-5">
               <h2 className="text-sm font-semibold text-fg">License & usage</h2>
               <dl className="mt-3 space-y-2 text-sm">
@@ -277,6 +289,13 @@ export default async function ModelPage({ params }: { params: Promise<{ slug: st
           </section>
         ) : null}
       </div>
+      <JsonLd
+        data={breadcrumbJsonLd([
+          { name: "Home", path: "/" },
+          { name: "Models", path: "/models" },
+          { name: model.displayName, path: `/models/${model.slug}` },
+        ])}
+      />
     </div>
   );
 }

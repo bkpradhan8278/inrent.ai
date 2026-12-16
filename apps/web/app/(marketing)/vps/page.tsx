@@ -3,6 +3,7 @@ import { Activity, ArrowRight, Camera, DatabaseBackup, Gift, Globe, Maximize2, P
 import type { Metadata } from "next";
 import { cache } from "react";
 import { BACKUP_SURCHARGE_PCT, BACKUPS_KEPT, MAX_FIREWALL_RULES } from "@inrent/services/vps";
+import { JsonLd } from "@/components/json-ld";
 import Link from "@/components/ui/link";
 import { PageHero } from "@/components/marketing/page-hero";
 import { cheapestPricedPlan, safeSuspendedDeleteDays, safeVpsCatalog, safeVpsOffers, type PublicVpsCatalog } from "@/components/marketing/vps-catalog";
@@ -11,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { SectionHeading } from "@/components/ui/misc";
 import { discountTerms, offerConditions } from "@/components/vps/discount";
 import { formatCents, formatRam, formatTransfer } from "@/components/vps/format";
+import { vpsOffersJsonLd } from "@/lib/json-ld";
 import { pageMeta } from "@/lib/seo";
 import { site } from "@/lib/site";
 
@@ -252,7 +254,20 @@ export default async function VpsMarketingPage() {
       </section>
 
       <section className="container-page grid gap-12 py-20 lg:grid-cols-[0.8fr_1.2fr]">
-        <SectionHeading eyebrow="The details" title="How Cloud VPS works." description="What you get, how it is paid and what happens when a renewal is not." />
+        <div className="flex flex-col gap-4">
+          <SectionHeading eyebrow="The details" title="How Cloud VPS works." description="What you get, how it is paid and what happens when a renewal is not." />
+          <p className="text-[13.5px] leading-relaxed text-fg-muted">
+            Step-by-step guides are in the{" "}
+            <Link href="/docs/cloud-vps" className="text-accent hover:underline">
+              Cloud VPS docs
+            </Link>
+            . How the prepaid INR wallet works, with AI model prices, is on the{" "}
+            <Link href="/pricing" className="text-accent hover:underline">
+              pricing page
+            </Link>
+            .
+          </p>
+        </div>
         <dl className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface">
           {included.map(([k, v]) => (
             <div key={k} className="grid gap-1 px-5 py-4 sm:grid-cols-[150px_1fr] sm:gap-6">
@@ -289,6 +304,8 @@ export default async function VpsMarketingPage() {
           </div>
         </div>
       </section>
+      {/* The size table above as Products with INR Offers; nothing while no plan has a price. */}
+      <JsonLd data={vpsOffersJsonLd(plans, orderable)} />
     </>
   );
 }

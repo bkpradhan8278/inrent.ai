@@ -1,3 +1,5 @@
+import { SOLUTIONS } from "./solutions";
+
 /** Public site configuration. Endpoints come from the environment, never hard-coded in UI. */
 export const site = {
   name: "INRENT",
@@ -68,6 +70,11 @@ export const footerNav: Array<{ title: string; links: NavLink[] }> = [
       { label: "MCP", href: "/mcp" },
       { label: "Agents", href: "/agents", badge: "Preview" },
     ],
+  },
+  {
+    // Server-rendered links to every solution page: the header's Solutions menu is client-only.
+    title: "Solutions",
+    links: [...SOLUTIONS.map((s) => ({ label: s.title, href: `/solutions/${s.slug}` })), { label: "Enterprise", href: "/enterprise" }],
   },
   {
     title: "Developers",

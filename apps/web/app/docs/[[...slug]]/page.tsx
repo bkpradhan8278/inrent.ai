@@ -3,10 +3,12 @@ import type { Metadata } from "next";
 import Link from "@/components/ui/link";
 import { notFound } from "next/navigation";
 import { Markdown } from "@/components/docs/markdown";
+import { JsonLd } from "@/components/json-ld";
 import { TableOfContents } from "@/components/docs/toc";
 import { getAdjacentDocs, getAllDocSlugs, getDoc } from "@/lib/docs";
 import { site } from "@/lib/site";
 import { absoluteUrl } from "@/lib/hosts";
+import { breadcrumbJsonLd, techArticleJsonLd } from "@/lib/json-ld";
 import { pageMeta } from "@/lib/seo";
 
 export function generateStaticParams() {
@@ -31,6 +33,7 @@ export default async function DocPage({ params }: { params: Promise<{ slug?: str
   const doc = await load(params);
   if (!doc) notFound();
   const { prev, next } = getAdjacentDocs(doc.slug);
+  const path = doc.slug ? `/docs/${doc.slug}` : "/docs";
   return (
     <div className="grid gap-10 xl:grid-cols-[minmax(0,1fr)_200px]">
       <article className="min-w-0 max-w-3xl">
@@ -67,6 +70,9 @@ export default async function DocPage({ params }: { params: Promise<{ slug?: str
       <aside className="hidden xl:block">
         <TableOfContents headings={doc.headings} />
       </aside>
+      <JsonLd data={techArticleJsonLd({ title: doc.title, description: doc.description, section: doc.section, path })} />
+      {/* Docs › page. Sections have no page of their own, and a breadcrumb step needs a URL. */}
+      {doc.slug ? <JsonLd data={breadcrumbJsonLd([{ name: "Docs", path: "/docs" }, { name: doc.title, path }])} /> : null}
     </div>
   );
 }

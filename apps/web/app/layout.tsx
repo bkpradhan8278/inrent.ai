@@ -1,9 +1,11 @@
 import type { Metadata, Viewport } from "next";
 import { Funnel_Display, Geist, JetBrains_Mono } from "next/font/google";
 import { CommandPalette } from "@/components/command-palette-host";
+import { JsonLd } from "@/components/json-ld";
 import { MotionProvider } from "@/components/motion";
 import { ThemedToaster } from "@/components/theme";
 import { getDocsNav } from "@/lib/docs-structure";
+import { siteJsonLd } from "@/lib/json-ld";
 import { site } from "@/lib/site";
 import { themeInitScript } from "@/lib/theme";
 import "./globals.css";
@@ -34,14 +36,6 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
-const jsonLd = {
-  "@context": "https://schema.org",
-  "@graph": [
-    { "@type": "Organization", name: "INRENT", url: site.url, logo: `${site.url}/brand/logo-512.png` },
-    { "@type": "WebSite", name: "INRENT", url: site.url },
-  ],
-};
-
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const docs = getDocsNav().flatMap((s) => s.pages.map((p) => ({ title: p.title, href: p.href, section: s.title })));
   return (
@@ -57,7 +51,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <MotionProvider>{children}</MotionProvider>
         <CommandPalette docs={docs} />
         <ThemedToaster />
-        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+        <JsonLd data={siteJsonLd()} />
       </body>
     </html>
   );
