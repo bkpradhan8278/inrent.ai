@@ -39,3 +39,11 @@ export function modelsTitle(models: Array<Pick<PublicModel, "vendor" | "isDevOnl
   const families = TITLE_FAMILIES.filter(([v]) => vendors.has(v)).map(([, f]) => f);
   return families.length ? `AI models API — ${families.join(", ")}` : "AI models API";
 }
+
+/**
+ * Whether a model page is worth indexing: the same rule the page shows, so a page that says
+ * "Not yet enabled" or "Input price Not published" stays out of the sitemap and search results.
+ */
+export function isIndexableModel(model: Pick<PublicModel, "isDevOnly" | "availability" | "pricing">): boolean {
+  return !model.isDevOnly && model.availability !== "unavailable" && Boolean(model.pricing?.input);
+}

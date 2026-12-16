@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
-import { hrefFor, internalPath, sectionForHost, sectionOf, sectionOrigin } from "@/lib/hosts";
+import { hrefFor, internalPath, isWwwHost, sectionForHost, sectionOf, sectionOrigin } from "@/lib/hosts";
 import { ORG_COOKIE, PROJECT_COOKIE, WORKSPACE_COOKIE_OPTS } from "@/lib/workspace-cookies";
 
 /**
@@ -12,7 +12,8 @@ import { ORG_COOKIE, PROJECT_COOKIE, WORKSPACE_COOKIE_OPTS } from "@/lib/workspa
  * Subdomains: each host serves its section. Section paths are rewritten to internal routes
  * (app.inrent.ai/keys → /dashboard/keys); paths that belong to another section are redirected to
  * that section's host, so old links and bookmarks keep working. Redirects are temporary (307) so
- * turning subdomains off never leaves browsers holding stale permanent redirects.
+ * turning subdomains off never leaves browsers holding stale permanent redirects. The one permanent
+ * redirect is www.inrent.ai → inrent.ai (308), so search engines keep a single copy of each page.
  */
 const hasSession = (request: NextRequest) => Boolean(getSessionCookie(request, { cookiePrefix: "inrent" }));
 
@@ -44,7 +45,8 @@ function switchWorkspace(request: NextRequest, internal: string) {
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
-  const section = sectionForHost(request.headers.get("host"));
+  const host = request.headers.get("host");
+  const section = sectionForHost(host);
 
   if (section === null) {
     if (/^\/(dashboard|admin)(\/|$)/.test(pathname) && !hasSession(request)) return signIn(request, pathname + search);
@@ -57,6 +59,8 @@ export function proxy(request: NextRequest) {
   if (section === "www" || section === "auth") {
     if (section === "auth" && pathname === "/") return NextResponse.redirect(hrefFor("/sign-in"), 307);
     if (target !== section) return NextResponse.redirect(hrefFor(pathname + search), 307);
+    // www is an alias of the root host: the same path and query, permanently, on the canonical host.
+    if (isWwwHost(host)) return NextResponse.redirect(`${sectionOrigin("www")}${pathname}${search}`, 308);
     return NextResponse.next();
   }
 

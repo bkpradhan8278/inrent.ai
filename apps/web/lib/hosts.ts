@@ -77,6 +77,11 @@ export function sectionForHost(host: string | null): Section | null {
   return null;
 }
 
+/** True for www.<root domain>: an alias of the root host, which proxy.ts redirects to the root. */
+export function isWwwHost(host: string | null): boolean {
+  return subdomainsEnabled && host !== null && host.toLowerCase() === `www.${ROOT}`;
+}
+
 /**
  * Public URL for an internal app path (may carry ?query and #hash). Absolute when subdomains are
  * on, so links work from any section; unchanged for external URLs, anchors and single-host mode.

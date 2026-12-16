@@ -18,6 +18,7 @@ describe("proxy matcher", () => {
       "/brand/logo.svg",
       "/robots.txt",
       "/sitemap.xml",
+      "/llms.txt",
     ]) {
       expect(runsProxy(path), path).toBe(false);
     }

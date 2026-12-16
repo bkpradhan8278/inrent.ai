@@ -5,13 +5,18 @@ import Link from "@/components/ui/link";
 import { ContactForm } from "@/components/marketing/forms";
 import { PageHero } from "@/components/marketing/page-hero";
 import { SectionHeading } from "@/components/ui/misc";
-import { FAQ } from "@/lib/faq";
+import { safeVpsCatalog } from "@/components/marketing/vps-catalog";
+import { supportFaq } from "@/lib/faq";
 import { pageMeta } from "@/lib/seo";
 
 export const metadata: Metadata = pageMeta({ title: "Support & FAQ", description: "Documentation, frequently asked questions and how to contact the INRENT team.", path: "/support" });
 
-export default function SupportPage() {
-  const jsonLd = { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: FAQ.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) };
+// The Windows question follows the Cloud VPS image catalog (lib/faq.ts).
+export const revalidate = 300;
+
+export default async function SupportPage() {
+  const faq = supportFaq((await safeVpsCatalog())?.images ?? []);
+  const jsonLd = { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: faq.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) };
   return (
     <>
       <PageHero eyebrow="Support" title="How can we help?" description="Most answers are in the docs. When you need a person, open a ticket — real people on our team read and reply to every message." />
@@ -33,7 +38,7 @@ export default function SupportPage() {
         <div className="container-page grid gap-10 py-20 lg:grid-cols-[0.7fr_1.3fr]">
           <SectionHeading eyebrow="FAQ" title="Frequently asked questions" />
           <div className="flex flex-col gap-2">
-            {FAQ.map((f) => (
+            {faq.map((f) => (
               <details key={f.q} className="group rounded-xl border border-border bg-surface px-5 py-4 open:bg-surface-2">
                 <summary className="cursor-pointer list-none font-medium text-fg marker:hidden">
                   <span className="flex items-center justify-between gap-4">

@@ -15,7 +15,7 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { safePublicModel, safePublicModels } from "@/lib/catalog";
 import { formatContext, formatDate, formatMs, formatPerMillion } from "@/lib/format";
 import { breadcrumbJsonLd } from "@/lib/json-ld";
-import { pageMeta } from "@/lib/seo";
+import { isIndexableModel, pageMeta } from "@/lib/seo";
 import { site } from "@/lib/site";
 import { chatSnippets } from "@/lib/snippets";
 
@@ -34,11 +34,13 @@ async function load(params: Promise<{ slug: string[] }>) {
 export async function generateMetadata({ params }: { params: Promise<{ slug: string[] }> }): Promise<Metadata> {
   const model = await load(params);
   if (!model) return { title: "Model not found" };
-  return pageMeta({
+  const meta = pageMeta({
     title: `${model.displayName} API`,
     description: `${model.displayName} (${model.slug}) through the INRENT API: ${model.description}`,
     path: `/models/${model.slug}`,
   });
+  // A model that is not enabled or has no published price stays out of search results (and the sitemap).
+  return isIndexableModel(model) ? meta : { ...meta, robots: { index: false, follow: true } };
 }
 
 function Yes({ on }: { on: boolean | null }) {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
 
 // lib/hosts reads its configuration when the module loads, so each mode imports a fresh copy.
 async function load(rootDomain: string, appUrl: string) {
@@ -80,5 +81,43 @@ describe("subdomain routing", () => {
     for (const bad of ["https://evil.example/", "https://app.inrent.ai.evil.com/", "//evil.example", "/\\evil.example", "javascript:alert(1)", "http://app.inrent.ai/keys", "", null]) {
       expect(h.safeRedirect(bad)).toBe("https://app.inrent.ai/");
     }
+  });
+});
+
+describe("www alias", () => {
+  async function proxyFor(rootDomain: string, appUrl: string) {
+    vi.resetModules();
+    vi.stubEnv("NEXT_PUBLIC_ROOT_DOMAIN", rootDomain);
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", appUrl);
+    return (await import("@/proxy")).proxy;
+  }
+  const get = (url: string) => new NextRequest(url, { headers: { host: new URL(url).host } });
+
+  it("permanently redirects www to the root host with the same path and query", async () => {
+    const proxy = await proxyFor("inrent.ai", "https://inrent.ai");
+    for (const [from, to] of [
+      ["https://www.inrent.ai/", "https://inrent.ai/"],
+      ["https://www.inrent.ai/vps?plan=small&utm_source=x", "https://inrent.ai/vps?plan=small&utm_source=x"],
+      ["https://WWW.inrent.ai/models/openai/gpt-4.1", "https://inrent.ai/models/openai/gpt-4.1"],
+    ]) {
+      const res = proxy(get(from!));
+      expect(res.status, from).toBe(308);
+      expect(res.headers.get("location"), from).toBe(to);
+    }
+  });
+
+  it("still sends other sections' paths straight to their own host", async () => {
+    const proxy = await proxyFor("inrent.ai", "https://inrent.ai");
+    const res = proxy(get("https://www.inrent.ai/docs/quickstart"));
+    expect(res.status).toBe(307);
+    expect(res.headers.get("location")).toBe("https://docs.inrent.ai/quickstart");
+  });
+
+  it("serves the root host itself, and does nothing on a single host", async () => {
+    expect((await proxyFor("inrent.ai", "https://inrent.ai"))(get("https://inrent.ai/vps")).headers.get("location")).toBeNull();
+    const single = await proxyFor("", "http://localhost:3000");
+    expect(single(get("http://www.localhost:3000/vps")).headers.get("location")).toBeNull();
+    const h = await import("@/lib/hosts");
+    expect(h.isWwwHost("www.localhost:3000")).toBe(false);
   });
 });
